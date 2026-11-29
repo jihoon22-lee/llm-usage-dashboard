@@ -215,7 +215,10 @@ def create_app(config=None):
         fallback = (
             '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
             f'<meta name="llm-refresh" content="{refresh_sec}">'
-            f'<title>LLM Usage</title><link rel="icon" href="/assets/icon.svg?v={version}"></head>'
+            '<title>LLM Usage</title>'
+            '<link rel="manifest" href="/manifest.json">'
+            f'<link rel="icon" href="/assets/icon.svg?v={version}">'
+            '<link rel="apple-touch-icon" href="/assets/icon-192.png"></head>'
             '<body><div id="root">Frontend bundle not built. Run npm run build in frontend/.</div></body></html>'
         )
         return Response(fallback, mimetype='text/html; charset=utf-8')
