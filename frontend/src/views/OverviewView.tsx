@@ -239,7 +239,7 @@ export function OverviewView({
               </p>
             </div>
             <span className="text-[11px] text-[var(--muted)] tabular">
-              {overview.recent.start} ~ {overview.recent.days[overview.recent.days.length - 1] || ''}
+              {overview.recent.start.slice(0, 10)} ~ {overview.recent.days[overview.recent.days.length - 1] || ''}
             </span>
           </div>
           <RecentServicesChart

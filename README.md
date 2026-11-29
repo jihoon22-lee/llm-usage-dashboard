@@ -5,14 +5,14 @@ Linux/WSL에서 실행하며 Tailscale 소유자 계정으로만 접근합니다
 
 A self-hosted dashboard for LLM quotas and usage. Linux/WSL, private Tailscale access, local-first collection. Korean UI and documentation. Independent project; not an official provider product.
 
-현재 릴리스: **[v0.15.1](https://github.com/jihoon22-lee/llm-usage-dashboard/releases/tag/v0.15.1)** · [변경 기록](CHANGELOG.md)
+현재 릴리스: **[v0.16.0](https://github.com/jihoon22-lee/llm-usage-dashboard/releases/tag/v0.16.0)** · [변경 기록](CHANGELOG.md)
 
 수집 기준: [클라우드 누계 대조·한국시간 미배분량·선택적 telemetry](docs/collection-reconciliation.md).
 
 ## 기능
 
 - **React 19 + TypeScript + Tailwind v4 대시보드:** Light/Dark/System 모드와 4종 강조색(Emerald·Blue·Violet·Amber), 헤더 원클릭 테마 전환, 로컬 번들 OFL 가변 폰트(외부 CDN 없음, 엄격 CSP `style-src 'self'`)
-- **개요 · 한도 · 사용량 · 리포트 4탭 + 진단/설정:** 기본 화면인 개요에 실시간 구독 한도 요약, 오늘·이번 주·최근 30일 사용량 스파크라인, 상위 모델·프로젝트, 지난달 구독 효율, 관측된 사실 표시
+- **개요 · 한도 · 사용량 · 리포트 4탭 + 진단/설정:** 기본 화면인 개요에 24시간 만료 임박 알림, 실시간 구독 한도 요약, 오늘·이번 주·최근 30일 스파크라인 및 30일 서비스별 일간 스택 차트, 상위 모델·프로젝트, 이번 달 기준 구독 효율, 클릭 가능한 관측 사실 표시
 - **사용량 목적별 4개 하위 탭:** `추이 · 모델`, `프로젝트 · 세션`, `효율 · 패턴 · 시뮬레이터`, 조건부 `Codex 클라우드 · 소비`
 - **세션 심층 분석:** 세션 드로어에서 메인·서브 에이전트·Advisor 호출 트리, 추론 강도(`effort`)·속도(`speed`) 분포, 시간대별 캐시 적중률·평균 컨텍스트 확인
 - **프로젝트 별칭 · 비파괴 병합:** 원본 DB를 유지한 채 여러 디렉터리 이름을 하나의 프로젝트로 통합 집계 및 월 예산 평가
@@ -70,7 +70,7 @@ Python 3.11+, uv 0.12.23, Node 24(프런트엔드 빌드용), Git, systemd가 �
 서버 경로·홈에는 ASCII 영문자·숫자·`_ . / -`만 사용할 수 있습니다. 먼저 [설치 안내](docs/setup.md)를 확인하세요.
 
 ```bash
-git clone --branch v0.15.1 https://github.com/jihoon22-lee/llm-usage-dashboard.git
+git clone --branch v0.16.0 https://github.com/jihoon22-lee/llm-usage-dashboard.git
 cd llm-usage-dashboard
 git switch -c main
 uv sync --locked --no-dev
@@ -79,7 +79,7 @@ uv sync --locked --no-dev
 sudo ./install.sh --owner "$USER"
 ```
 
-v0.15.1의 고정된 설치 절차입니다. 태그 clone의 detached HEAD에서 설치·업데이트용 로컬 main을 생성합니다. 개발 최신 코드는 원격 main을 사용하세요. 기존 v0.1.0에는 uv.lock이 없으며, 업데이트는 [의존성 전환 안내](docs/operations.md)를 따릅니다.
+v0.16.0의 고정된 설치 절차입니다. 태그 clone의 detached HEAD에서 설치·업데이트용 로컬 main을 생성합니다. 개발 최신 코드는 원격 main을 사용하세요. 기존 v0.1.0에는 uv.lock이 없으며, 업데이트는 [의존성 전환 안내](docs/operations.md)를 따릅니다.
 
 수집은 로컬 기록을 읽고 기존 인증으로 계정 한도를 조회합니다. Windows와 상태줄 연결은 [명시적으로 선택](docs/setup.md)합니다.
 설치기가 출력하는 개인 Tailscale 주소로 접속합니다. Funnel로 인터넷에 공개하지 않습니다.
