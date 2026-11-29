@@ -42,6 +42,18 @@ def healthy(seconds=60):
     return False
 
 
+def build_frontend(owner):
+    frontend = PROJECT / 'frontend'
+    if not (frontend / 'package.json').is_file() or (PROJECT / 'llm_usage/web/dist/index.html').is_file():
+        return
+    # sudo's secure_path may only contain the system Node. Set PATH after
+    # dropping privileges so a service owner's local Node installation works.
+    path = str(Path(owner.pw_dir) / '.local/bin') + os.pathsep + os.environ.get('PATH', os.defpath)
+    npm = ['sudo', '-H', '-u', owner.pw_name, '--', '/usr/bin/env', 'PATH=' + path, 'npm']
+    subprocess.run([*npm, 'ci', '--no-audit', '--no-fund'], cwd=frontend, check=True)
+    subprocess.run([*npm, 'run', 'build'], cwd=frontend, check=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--owner', help='Non-root service owner (defaults to SUDO_USER)')
@@ -149,16 +161,13 @@ MemoryHigh=512M
 MemoryMax=1024M
 Nice=10
 '''
+    build_frontend(owner)
     for name, content in [('llm-usage.service', web), ('llm-usage-collector.service', collector)]:
         dest = UNITS / name
         if dest.exists():
             shutil.copy2(dest, backup / name)
         dest.write_text(content)
         dest.chmod(0o644)
-    frontend = PROJECT / 'frontend'
-    if (frontend / 'package.json').is_file() and not (PROJECT / 'llm_usage/web/dist/index.html').is_file():
-        subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=frontend, check=True)
-        subprocess.run(['npm', 'run', 'build'], cwd=frontend, check=True)
     run('systemctl', 'daemon-reload')
     run('systemctl', 'enable', 'llm-usage.service')
     run('systemctl', 'restart', 'llm-usage.service')

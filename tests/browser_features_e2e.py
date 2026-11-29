@@ -56,18 +56,42 @@ with sync_playwright() as p:
     page.locator('#btn-manual-backup').click()
     expect(page.get_by_text('백업 완료:')).to_be_visible()
     page.locator('#selective-refresh-target').select_option('local')
-    page.locator('#btn-selective-refresh').click()
+    expect(page.locator('#view-status td').get_by_text('원본 대조', exact=True)).to_be_visible()
+    page.route('**/api/collection', lambda r: r.fulfill(json={'completed_id': 100}))
+    with page.expect_response('**/api/refresh'):
+        page.locator('#btn-selective-refresh').click()
+    with page.expect_response('**/api/refresh'):
+        page.keyboard.press('r')
+    expect(page.locator('#btn-selective-refresh')).to_be_enabled()
 
     # 5. Settings categorized tabs: Project aliases + JSON export/import
+    page.route('**/api/config', lambda r: r.fulfill(status=503, json={'error': 'fixture read failed'}), times=1)
     page.locator('#btn-settings').click()
     expect(page.locator('#settings-dialog')).to_be_visible()
     page.get_by_role('button', name='구독 · 예산 · 별칭').click()
+    expect(page.get_by_role('button', name='설정 다시 불러오기')).to_be_visible()
+    expect(page.get_by_role('button', name='구독 · 계정 설정 저장')).to_have_count(0)
+    page.get_by_role('button', name='설정 다시 불러오기').click()
+    page.get_by_role('button', name='구독 · 예산 · 별칭').click()
     expect(page.locator('#project-aliases-section')).to_be_visible()
+    page.get_by_text('기록된 구독료 변경 이력', exact=False).click()
+    expect(page.locator('#settings-dialog details')).to_contain_text('2026.01.01 09:00까지 $19')
     page.get_by_role('button', name='별칭 추가').click()
     page.get_by_placeholder('원본 폴더명').last.fill('fixture-project')
     page.get_by_placeholder('통합 프로젝트명').last.fill('Unified Project')
     page.get_by_role('button', name='별칭 저장').click()
     expect(page.get_by_text('프로젝트 별칭을 저장했습니다.')).to_be_visible()
+
+    page.get_by_role('button', name='모델 단가', exact=True).click()
+    page.get_by_placeholder('모델명', exact=True).fill('review-new')
+    page.get_by_placeholder('입력', exact=True).fill('7')
+    page.get_by_role('button', name='저장', exact=True).click()
+    expect(page.get_by_text('새 모델은 입력·출력 단가를 모두 입력하세요.')).to_be_visible()
+    page.get_by_placeholder('모델명', exact=True).fill('gpt-test')
+    with page.expect_response('**/api/config/pricing') as saved:
+        page.get_by_role('button', name='저장', exact=True).click()
+    assert saved.value.ok and 'output' not in saved.value.request.post_data_json
+    expect(page.get_by_text('모델 단가를 저장했습니다.')).to_be_visible()
 
     # Export/import tab
     page.get_by_role('button', name='백업 · 복원').click()
@@ -100,6 +124,16 @@ with sync_playwright() as p:
     codex = page.locator('.limit-card[data-route="codex"]')
     expect(codex).not_to_contain_text('현재 가용')
     expect(codex).to_contain_text('수집 실패')
+
+    page.goto(URL + '?view=usage&scope=route:antigravity')
+    expect(page.locator('#rows tr').first).to_be_visible()
+    page.locator('#tab-reports').click()
+    cells = page.locator('svg[aria-label="최근 26주 활동 달력"] rect title')
+    expect(cells.last).to_be_attached()
+    from_scope = cells.all_text_contents()
+    page.goto(URL + '?view=reports')
+    expect(cells.last).to_be_attached()
+    assert from_scope == cells.all_text_contents()
 
     assert not errors, errors
     browser.close()

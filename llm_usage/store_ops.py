@@ -560,12 +560,11 @@ def storage_row(store, checked=None):
     )
 
 
-def usage_live(store, c, rows, now):
+def live_sources(store, c, now_ts):
     """Source freshness and availability change with wall time, so they are
     computed on every call instead of being cached with the body."""
     from .store import ONE_TIME_SOURCES, STATUS_LINE_SOURCES
 
-    now_ts = now.timestamp()
     # The last success lets the page tell a single failed poll from a lasting failure.
     health = dict(c.execute('SELECT name,last_success FROM source_health').fetchall())
     sources = [dict(r, last_success=health.get(r['name'])) for r in c.execute('SELECT * FROM sources ORDER BY name')]
@@ -684,6 +683,12 @@ def usage_live(store, c, rows, now):
                     )
                 ),
             )
+    return sources
+
+
+def usage_live(store, c, rows, now):
+    now_ts = now.timestamp()
+    sources = live_sources(store, c, now_ts)
     unavailable_routes = [
         dict(route=source['name'].removesuffix('-records'), detail=source['detail'])
         for source in sources

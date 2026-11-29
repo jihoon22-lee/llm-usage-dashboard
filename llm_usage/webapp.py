@@ -19,6 +19,7 @@ from .config import (
     config_path,
     ended_routes,
     local_path,
+    recover_import,
     settings,
     update_local,
 )
@@ -82,6 +83,7 @@ def create_app(config=None):
         if not config.get('config_file') or not config.get('database'):
             return
         lp = local_path(config)
+        recover_import(lp)
         try:
             st = lp.stat()
             sig = (st.st_mtime_ns, st.st_size, st.st_ino)
@@ -574,18 +576,21 @@ def create_app(config=None):
                 store.save_state(c, 'refresh_request_id', request_id)
         return jsonify(accepted=True, requested=requested, request_id=request_id, targets=targets or ['all']), 202
 
-    def persist(patch):
+    def persist(patch, *, pricing=None):
         with config_lock:
             try:
                 if config.get('config_file'):
-                    update_local(patch, config)
+                    update_local(patch, config, pricing=pricing)
                     try:
                         st = local_path(config).stat()
                         local_sig[0] = (st.st_mtime_ns, st.st_size, st.st_ino)
                     except OSError:
                         local_sig[0] = None
                 else:
-                    config.update(patch(dict(config)) if callable(patch) else patch)
+                    changes = patch(dict(config)) if callable(patch) else dict(patch)
+                    if pricing is not None:
+                        changes['pricing'] = pricing
+                    config.update(changes)
             except (OSError, ValueError):
                 abort(500, description='설정을 저장하지 못했습니다. 저장 상태와 권한을 확인하세요.')
             store.thresholds = {**Store.DEFAULT_THRESHOLDS, **(config.get('thresholds') or {})}

@@ -142,6 +142,9 @@ def simulate(
     priced_tokens = 0
     total_tokens = 0
     unpriced_targets = set()
+    unpriced_routes = set()
+    unpriced_baseline_routes = set()
+    unpriced_shifted_tokens = 0.0
     by_route = {}
     rule_stats = {
         (s['from_model'], s['to_model']): dict(
@@ -152,6 +155,7 @@ def simulate(
             baseline_cost=0.0,
             simulated_cost=0.0,
             target_priced=True,
+            source_priced=True,
         )
         for s in substitutions
     }
@@ -164,20 +168,16 @@ def simulate(
         )
         route_entry['tokens'] += tokens
         base_rate = rate_for(row['model'], pricing, row['day']) if pricing else None
-        if not base_rate:
-            continue
-        base_cost = estimate(row, base_rate)
-        baseline_total += base_cost
-        priced_tokens += tokens
-        route_entry['baseline_cost'] += base_cost
-        route_entry['priced'] = True
+        base_cost = estimate(row, base_rate) if base_rate else None
+        if base_cost is None:
+            unpriced_baseline_routes.add(row['route'])
+        else:
+            baseline_total += base_cost
+            priced_tokens += tokens
+            route_entry['baseline_cost'] += base_cost
+            route_entry['priced'] = True
 
-        rules = by_src.get(row['model'])
-        if not rules:
-            simulated_total += base_cost
-            route_entry['simulated_cost'] += base_cost
-            continue
-
+        rules = by_src.get(row['model'], ())
         remaining_ratio = 1.0
         row_sim_cost = 0.0
         for rule in rules:
@@ -186,8 +186,10 @@ def simulate(
             dst_rate = rate_for(rule['to_model'], pricing, row['day']) if pricing else None
             stat = rule_stats[(rule['from_model'], rule['to_model'])]
             stat['shifted_tokens'] += round(tokens * ratio)
-            part_base = base_cost * ratio
-            stat['baseline_cost'] += part_base
+            if base_cost is None:
+                stat['source_priced'] = False
+            else:
+                stat['baseline_cost'] += base_cost * ratio
             if dst_rate:
                 part_sim = estimate(row, dst_rate) * ratio
                 stat['simulated_cost'] += part_sim
@@ -195,17 +197,24 @@ def simulate(
             else:
                 unpriced_targets.add(rule['to_model'])
                 stat['target_priced'] = False
-                stat['simulated_cost'] += part_base
-                row_sim_cost += part_base
-        row_sim_cost += base_cost * remaining_ratio
+                unpriced_routes.add(row['route'])
+                unpriced_shifted_tokens += tokens * ratio
+        if base_cost is not None:
+            row_sim_cost += base_cost * remaining_ratio
+        elif remaining_ratio > 1e-12:
+            unpriced_routes.add(row['route'])
         simulated_total += row_sim_cost
         route_entry['simulated_cost'] += row_sim_cost
 
-    baseline_monthly = baseline_total * scale_to_month if priced_tokens else None
-    simulated_monthly = simulated_total * scale_to_month if priced_tokens else None
-    savings_period = (baseline_total - simulated_total) if priced_tokens else None
-    savings_monthly = (baseline_monthly - simulated_monthly) if priced_tokens else None
-    savings_pct = (savings_period / baseline_total * 100.0) if priced_tokens and baseline_total > 0 else None
+    baseline_known = bool(total_tokens) and not unpriced_baseline_routes
+    baseline_monthly = baseline_total * scale_to_month if baseline_known else None
+    simulation_known = bool(total_tokens) and not unpriced_routes
+    simulated_monthly = simulated_total * scale_to_month if simulation_known else None
+    savings_period = (baseline_total - simulated_total) if simulation_known and baseline_known else None
+    savings_monthly = (baseline_monthly - simulated_monthly) if simulation_known and baseline_known else None
+    savings_pct = (
+        (savings_period / baseline_total * 100.0) if savings_period is not None and baseline_total > 0 else None
+    )
 
     sub_prices = {
         r: float(v)
@@ -242,10 +251,18 @@ def simulate(
                 route=route,
                 tokens=e['tokens'],
                 subscription_monthly=round(sub_prices[route], 2) if route in sub_prices else None,
-                baseline_api_period=round(e['baseline_cost'], 4) if e['priced'] else None,
-                simulated_api_period=round(e['simulated_cost'], 4) if e['priced'] else None,
-                baseline_api_monthly=round(e['baseline_cost'] * scale_to_month, 2) if e['priced'] else None,
-                simulated_api_monthly=round(e['simulated_cost'] * scale_to_month, 2) if e['priced'] else None,
+                baseline_api_period=round(e['baseline_cost'], 4)
+                if e['priced'] and route not in unpriced_baseline_routes
+                else None,
+                simulated_api_period=round(e['simulated_cost'], 4)
+                if e['tokens'] and route not in unpriced_routes
+                else None,
+                baseline_api_monthly=round(e['baseline_cost'] * scale_to_month, 2)
+                if e['priced'] and route not in unpriced_baseline_routes
+                else None,
+                simulated_api_monthly=round(e['simulated_cost'] * scale_to_month, 2)
+                if e['tokens'] and route not in unpriced_routes
+                else None,
             )
         )
 
@@ -255,9 +272,11 @@ def simulate(
             to_model=s['to_model'],
             ratio=s['ratio'],
             shifted_tokens=s['shifted_tokens'],
-            baseline_cost=round(s['baseline_cost'], 4),
-            simulated_cost=round(s['simulated_cost'], 4),
-            delta_cost=round(s['simulated_cost'] - s['baseline_cost'], 4),
+            baseline_cost=round(s['baseline_cost'], 4) if s['source_priced'] else None,
+            simulated_cost=round(s['simulated_cost'], 4) if s['target_priced'] else None,
+            delta_cost=round(s['simulated_cost'] - s['baseline_cost'], 4)
+            if s['target_priced'] and s['source_priced']
+            else None,
             target_priced=s['target_priced'],
         )
         for s in rule_stats.values()
@@ -271,8 +290,8 @@ def simulate(
         total_tokens=total_tokens,
         priced_tokens=priced_tokens,
         coverage=round(priced_tokens / total_tokens * 100.0, 2) if total_tokens else None,
-        baseline_api_period=round(baseline_total, 4) if priced_tokens else None,
-        simulated_api_period=round(simulated_total, 4) if priced_tokens else None,
+        baseline_api_period=round(baseline_total, 4) if baseline_known else None,
+        simulated_api_period=round(simulated_total, 4) if simulation_known else None,
         baseline_api_monthly=round(baseline_monthly, 2) if baseline_monthly is not None else None,
         simulated_api_monthly=round(simulated_monthly, 2) if simulated_monthly is not None else None,
         savings_period=round(savings_period, 4) if savings_period is not None else None,
@@ -285,4 +304,5 @@ def simulate(
         by_route=route_rows,
         breakdown=breakdown,
         unpriced_targets=sorted(unpriced_targets),
+        unpriced_target_percent=100 * unpriced_shifted_tokens / total_tokens if total_tokens else None,
     )

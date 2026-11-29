@@ -118,6 +118,7 @@ export function App() {
   const [limits, setLimits] = useState<LimitsResponse | null>(null);
   const [usage, setUsage] = useState<UsageResponse | null>(null);
   const [reports, setReports] = useState<ReportsResponse | null>(null);
+  const [reportCalendar, setReportCalendar] = useState<NonNullable<UsageResponse['calendar']>>([]);
   const [usageLoading, setUsageLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState('');
@@ -134,7 +135,8 @@ export function App() {
   const [query, setQuery] = useState<UsageQueryState>(() => readQueryFromUrl());
 
   const abortRef = useRef<AbortController | null>(null);
-  const refreshPollRef = useRef<number | null>(null);
+  const refreshController = useRef(new AbortController());
+  const refreshCount = useRef(0);
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
@@ -184,9 +186,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    return () => {
-      if (refreshPollRef.current != null) window.clearTimeout(refreshPollRef.current);
-    };
+    const controller = new AbortController();
+    refreshController.current = controller;
+    return () => controller.abort();
   }, []);
 
   const selectView = useCallback((next: ViewId) => {
@@ -249,12 +251,13 @@ export function App() {
 
   const fetchReports = useCallback(
     async (signal?: AbortSignal) => {
-      await Promise.all([
+      const [, data] = await Promise.all([
         fetchReportsOnly(signal),
-        usage?.calendar ? Promise.resolve() : fetchUsage(query, signal),
+        api<Pick<UsageResponse, 'calendar'>>('/api/usage?period=7d&sections=insights', undefined, { signal }),
       ]);
+      setReportCalendar(data.calendar || []);
     },
-    [fetchReportsOnly, fetchUsage, query, usage?.calendar]
+    [fetchReportsOnly]
   );
 
   const loadCurrentView = useCallback(async () => {
@@ -271,7 +274,7 @@ export function App() {
           limits ? Promise.resolve() : fetchLimits(ac.signal),
           reports ? Promise.resolve() : fetchReportsOnly(ac.signal),
         ]);
-      else if (view === 'reports') await fetchReports(ac.signal);
+      else if (view === 'reports') await Promise.all([fetchReports(ac.signal), fetchLimits(ac.signal)]);
       setOfflineSince(getOfflineSince());
     } catch (e) {
       if (!ac.signal.aborted) {
@@ -294,31 +297,30 @@ export function App() {
     return () => clearInterval(id);
   }, [loadCurrentView]);
 
+  const currentLoader = useRef(loadCurrentView);
+  useEffect(() => { currentLoader.current = loadCurrentView; }, [loadCurrentView]);
+
   // Manual refresh with /api/collection completion tracking (B-4)
   const handleManualRefresh = useCallback(
     async (targets?: string[]) => {
-      if (refreshPollRef.current != null) {
-        window.clearTimeout(refreshPollRef.current);
-        refreshPollRef.current = null;
-      }
+      const { signal } = refreshController.current;
+      refreshCount.current++;
       setRefreshing(true);
       setError('');
       try {
         const res = await api<{ accepted?: boolean; request_id?: number }>(
           '/api/refresh',
           targets ? { targets } : {},
-          { method: 'POST' }
+          { method: 'POST', signal }
         );
         const reqId = res?.request_id ?? 0;
         if (reqId > 0) {
           let completed = false;
           for (let attempt = 0; attempt < 12; attempt++) {
-            await new Promise<void>((resolve) => {
-              refreshPollRef.current = window.setTimeout(resolve, 1200);
-            });
-            refreshPollRef.current = null;
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 1200));
+            if (signal.aborted) return;
             try {
-              const col = await api<{ completed_id?: number }>('/api/collection');
+              const col = await api<{ completed_id?: number }>('/api/collection', undefined, { signal });
               if ((col.completed_id ?? 0) >= reqId) {
                 completed = true;
                 break;
@@ -327,19 +329,22 @@ export function App() {
               break;
             }
           }
-          await loadCurrentView();
+          if (signal.aborted) return;
+          await currentLoader.current();
           showNotice(completed ? '수집 갱신을 완료했습니다.' : '갱신 요청을 보냈습니다. 백그라운드에서 계속 반영됩니다.');
         } else {
-          await loadCurrentView();
+          if (signal.aborted) return;
+          await currentLoader.current();
           showNotice('화면을 새로고침했습니다.');
         }
       } catch (e) {
-        setError(String((e as Error)?.message || e));
+        if (!signal.aborted) setError(String((e as Error)?.message || e));
       } finally {
-        setRefreshing(false);
+        refreshCount.current--;
+        if (!signal.aborted && refreshCount.current === 0) setRefreshing(false);
       }
     },
-    [loadCurrentView, showNotice]
+    [showNotice]
   );
 
   const handleToggleTheme = useCallback(() => {
@@ -375,8 +380,9 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectView, openSettings, handleManualRefresh, handleToggleTheme]);
 
-  const collectedAt = overview?.collected_at ?? limits?.collected_at ?? usage?.collected_at ?? null;
-  const allSources = limits?.sources || usage?.sources || [];
+  const currentStats = view === 'usage' && usage ? usage : limits;
+  const collectedAt = currentStats?.collected_at ?? overview?.collected_at ?? null;
+  const allSources = currentStats?.sources || [];
   const problems = sourceProblems(allSources);
 
   const expiringCount = useMemo(() => {
@@ -471,7 +477,7 @@ export function App() {
 
         {view === 'reports' && (
           <Suspense fallback={<ViewFallback />}>
-            <ReportsView reports={reports} calendar={usage?.calendar || []} />
+            <ReportsView reports={reports} calendar={reportCalendar} />
           </Suspense>
         )}
 
