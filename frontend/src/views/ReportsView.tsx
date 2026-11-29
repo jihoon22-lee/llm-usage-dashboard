@@ -1,20 +1,35 @@
 import { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { AlertCircle, Check, Copy } from 'lucide-react';
 import { CalendarHeatmap } from '../components/Charts';
-import { compact, fmt, pctChange, percent, ROUTE_NAMES, serviceFull, usd } from '../lib/format';
-import type { MonthlyReport, ReportsResponse, WeeklyReport } from '../lib/types';
+import {
+  compact,
+  fmt,
+  formatHours,
+  pctChange,
+  percent,
+  priorChange,
+  quotaLabel,
+  ROUTE_NAMES,
+  serviceFull,
+  total,
+  usd,
+  when,
+} from '../lib/format';
+import type { MonthlyReport, ReportQuotaUseRow, ReportsResponse, WeeklyReport } from '../lib/types';
+import { factText } from './OverviewView';
 
 function weeklyToMarkdown(r: WeeklyReport): string {
   const tok = r.totals?.tokens ?? r.tokens;
   const req = r.totals?.requests ?? r.requests;
   const cost = r.totals?.cost ?? r.cost;
+  const cacheShare = r.totals?.cache_share ?? r.cache_share;
   const lines = [
     `# 주간 LLM 사용 리포트 (${r.start} ~ ${r.end})`,
     '',
     `- 총 토큰: **${fmt(tok)}** (${compact(tok)})`,
     `- 총 요청: **${fmt(req)}회**`,
     `- 정가 환산 비용: **${usd(cost)}**`,
-    ...(r.totals?.cache_share != null ? [`- 캐시 적중률: **${percent(r.totals.cache_share)}**`] : []),
+    ...(cacheShare != null ? [`- 캐시 적중률: **${percent(cacheShare)}**`] : []),
     '',
   ];
   if (r.routes?.length) {
@@ -26,10 +41,19 @@ function weeklyToMarkdown(r: WeeklyReport): string {
     }
     lines.push('');
   }
-  if (r.models?.length) {
-    lines.push('## 상위 모델', '| 모델 | 토큰 | 비용 |', '|---|---:|---:|');
-    for (const m of r.models.slice(0, 8)) {
-      lines.push(`| ${m.model} | ${compact(m.tokens)} | ${usd(m.cost)} |`);
+  if (r.projects?.length) {
+    lines.push('## 상위 프로젝트', '| 프로젝트 | 토큰 | 비용 |', '|---|---:|---:|');
+    for (const p of r.projects.slice(0, 5)) {
+      lines.push(`| ${p.project} | ${compact(p.tokens)} | ${usd(p.cost)} |`);
+    }
+    lines.push('');
+  }
+  if (r.quota_use?.length) {
+    lines.push('## 한도 활용', '| 한도 창 | 0% 유지 | 소진 | 초기화 직전 잔여 |', '|---|---:|---:|---:|');
+    for (const q of r.quota_use) {
+      lines.push(
+        `| ${quotaLabel(q)} | ${formatHours(q.zero_hours)} | ${q.exhausted ?? 0}회${q.streak && q.streak >= 2 ? ` (${q.streak}주 연속)` : ''} | ${percent(q.before_reset)} |`
+      );
     }
     lines.push('');
   }
@@ -53,7 +77,59 @@ function monthlyToMarkdown(m: MonthlyReport): string {
     }
     lines.push('');
   }
+  if (m.quota_use?.length) {
+    lines.push('## 월간 한도 활용', '| 한도 창 | 0% 유지 | 소진 | 초기화 직전 잔여 |', '|---|---:|---:|---:|');
+    for (const q of m.quota_use) {
+      lines.push(
+        `| ${quotaLabel(q)} | ${formatHours(q.zero_hours)} | ${q.exhausted ?? 0}회 | ${percent(q.before_reset)} |`
+      );
+    }
+    lines.push('');
+  }
   return lines.join('\n');
+}
+
+function QuotaUseTable({ rows, fromTs }: { rows: ReportQuotaUseRow[]; fromTs?: number | null }) {
+  if (!rows.length) return null;
+  return (
+    <details className="border-t border-[var(--border)] pt-2.5">
+      <summary className="cursor-pointer select-none text-[12px] font-medium text-[var(--text-secondary)]">
+        한도 활용 · 소진 내역 ({rows.length}개 창{fromTs ? ` · ${when(fromTs)} 이후` : ''})
+      </summary>
+      <div className="mt-2 table-wrap">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>한도 창</th>
+              <th className="num">관측</th>
+              <th className="num">0% 유지</th>
+              <th className="num">소진</th>
+              <th className="num">초기화 직전</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((q) => (
+              <tr key={`${q.route}:${q.bucket}`}>
+                <td className="font-medium">{quotaLabel(q)}</td>
+                <td className="num text-[var(--muted)]">{formatHours(q.observed_hours)}</td>
+                <td className="num">{q.zero_hours ? <span className="text-[var(--low)]">{formatHours(q.zero_hours)}</span> : '0분'}</td>
+                <td className="num">
+                  {q.exhausted ? (
+                    <span className="badge badge-low">
+                      {q.exhausted}회{q.streak && q.streak >= 2 ? ` · ${q.streak}주 연속` : ''}
+                    </span>
+                  ) : (
+                    '0회'
+                  )}
+                </td>
+                <td className="num text-[var(--muted)]">{percent(q.before_reset)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
 }
 
 export function ReportsView({
@@ -84,6 +160,11 @@ export function ReportsView({
     );
   }
 
+  const tw = reports.this_week;
+  const twPriorText = tw?.prior
+    ? priorChange(tw.prior, '7d', tw.prior.current_tokens ?? tw.tokens, tw.prior.tokens ?? total(tw.prior), '지난주')
+    : '';
+
   return (
     <section id="view-reports" data-view="reports" className="space-y-6">
       {/* 26-week Activity Calendar */}
@@ -98,18 +179,19 @@ export function ReportsView({
       {/* Current Week + Weekly Reports */}
       <section className="space-y-3">
         <h2 className="text-[15px] font-semibold">주간 리포트</h2>
-        {reports.this_week && (
+        {tw && (
           <article className="card p-4 space-y-3 border-[var(--accent)]/40">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="badge badge-accent">진행 중</span>
                 <h3 className="text-[14px] font-semibold">
-                  {reports.this_week.start} ~ {reports.this_week.end}
+                  {tw.start} ~ {tw.end}
                 </h3>
+                {twPriorText && <span className="text-[12px] text-[var(--text-secondary)]">{twPriorText}</span>}
               </div>
               <button
                 type="button"
-                onClick={() => void copyMd('this-week', weeklyToMarkdown(reports.this_week!))}
+                onClick={() => void copyMd('this-week', weeklyToMarkdown(tw))}
                 className="btn h-7 px-2.5 text-[11px]"
               >
                 {copiedKey === 'this-week' ? <Check className="h-3.5 w-3.5 text-[var(--ok)]" /> : <Copy className="h-3.5 w-3.5" />}
@@ -120,26 +202,49 @@ export function ReportsView({
               <div className="card-subtle p-3">
                 <div className="text-[11px] text-[var(--muted)]">총 토큰</div>
                 <div className="mt-0.5 text-[16px] font-semibold tabular">
-                  {compact(reports.this_week.totals?.tokens ?? reports.this_week.tokens)}
+                  {compact(tw.totals?.tokens ?? tw.tokens)}
                 </div>
               </div>
               <div className="card-subtle p-3">
                 <div className="text-[11px] text-[var(--muted)]">요청 수</div>
                 <div className="mt-0.5 text-[16px] font-semibold tabular">
-                  {fmt(reports.this_week.totals?.requests ?? reports.this_week.requests)}
+                  {fmt(tw.totals?.requests ?? tw.requests)}
                 </div>
               </div>
               <div className="card-subtle p-3">
                 <div className="text-[11px] text-[var(--muted)]">정가 환산</div>
                 <div className="mt-0.5 text-[16px] font-semibold tabular">
-                  {usd(reports.this_week.totals?.cost ?? reports.this_week.cost)}
+                  {usd(tw.totals?.cost ?? tw.cost)}
                 </div>
               </div>
               <div className="card-subtle p-3">
                 <div className="text-[11px] text-[var(--muted)]">캐시 적중률</div>
-                <div className="mt-0.5 text-[16px] font-semibold tabular">{percent(reports.this_week.totals?.cache_share)}</div>
+                <div className="mt-0.5 text-[16px] font-semibold tabular">
+                  {percent(tw.totals?.cache_share ?? tw.cache_share)}
+                </div>
               </div>
             </div>
+
+            {tw.routes && tw.routes.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {tw.routes.map((rt) => (
+                  <span key={rt.route} className="badge badge-neutral tabular">
+                    {ROUTE_NAMES[rt.route] || rt.route} {compact(rt.tokens)}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {tw.accounts && tw.accounts.length > 1 && (
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                Claude 계정별:{' '}
+                {tw.accounts.map((a) => `${a.label || a.account} ${compact(a.tokens)}`).join(' · ')}
+              </div>
+            )}
+
+            {tw.quota_use && tw.quota_use.length > 0 && (
+              <QuotaUseTable rows={tw.quota_use} fromTs={tw.quota_from} />
+            )}
           </article>
         )}
 
@@ -152,9 +257,14 @@ export function ReportsView({
               return (
                 <article key={rep.start} className="card p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-[14px] font-semibold">
-                      {rep.start} ~ {rep.end}
-                    </h3>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-[14px] font-semibold">
+                        {rep.start} ~ {rep.end}
+                      </h3>
+                      {rep.change_pct != null && (
+                        <span className="badge badge-neutral tabular">전주 {pctChange(rep.change_pct)}</span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => void copyMd(key, weeklyToMarkdown(rep))}
@@ -164,11 +274,27 @@ export function ReportsView({
                       {copiedKey === key ? '복사됨' : 'MD 복사'}
                     </button>
                   </div>
+
                   <div className="flex flex-wrap gap-4 text-[12px] text-[var(--text-secondary)] tabular">
                     <span>토큰 <strong className="text-[var(--text)]">{compact(rep.totals?.tokens)}</strong></span>
                     <span>요청 <strong className="text-[var(--text)]">{fmt(rep.totals?.requests)}</strong></span>
                     <span>정가 <strong className="text-[var(--text)]">{usd(rep.totals?.cost)}</strong></span>
+                    {rep.totals?.cache_share != null && (
+                      <span>캐시 <strong className="text-[var(--text)]">{percent(rep.totals.cache_share)}</strong></span>
+                    )}
                   </div>
+
+                  {rep.facts && rep.facts.length > 0 && (
+                    <ul className="space-y-1 text-[12px] text-[var(--text-secondary)]">
+                      {rep.facts.slice(0, 3).map((f, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                          <span>{factText(f)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
                   {rep.routes && rep.routes.length > 0 && (
                     <div className="table-wrap">
                       <table className="data-table">
@@ -192,6 +318,35 @@ export function ReportsView({
                         </tbody>
                       </table>
                     </div>
+                  )}
+
+                  {rep.projects && rep.projects.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                      <span className="text-[var(--muted)]">상위 프로젝트:</span>
+                      {rep.projects.slice(0, 4).map((p) => (
+                        <span key={p.project} className="badge badge-neutral tabular">
+                          {p.project} · {compact(p.tokens)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {rep.accounts && rep.accounts.length > 1 && (
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      Claude 계정별:{' '}
+                      {rep.accounts.map((a) => `${a.label || a.account} ${compact(a.tokens)}`).join(' · ')}
+                    </div>
+                  )}
+
+                  {rep.residual && rep.residual.tokens > 0 && rep.residual.account_tokens > 0 && (
+                    <div className="text-[11px] text-[var(--muted)] tabular">
+                      Codex 계정 합계 차이: {compact(rep.residual.tokens)} 토큰 (계정 합계의{' '}
+                      {((rep.residual.tokens / rep.residual.account_tokens) * 100).toFixed(0)}%, {rep.residual.days}일 기준)
+                    </div>
+                  )}
+
+                  {rep.quota_use && rep.quota_use.length > 0 && (
+                    <QuotaUseTable rows={rep.quota_use} fromTs={rep.quota_from} />
                   )}
                 </article>
               );
@@ -260,6 +415,19 @@ export function ReportsView({
                         </tbody>
                       </table>
                     </div>
+                  )}
+                  {m.projects && m.projects.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-[var(--muted)]">상위 프로젝트:</span>
+                      {m.projects.slice(0, 4).map((p) => (
+                        <span key={p.project} className="badge badge-neutral tabular">
+                          {p.project} · {compact(p.tokens)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {m.quota_use && m.quota_use.length > 0 && (
+                    <QuotaUseTable rows={m.quota_use} fromTs={m.quota_from} />
                   )}
                 </article>
               );

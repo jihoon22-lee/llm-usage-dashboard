@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Database, HardDriveDownload, RefreshCw, Terminal } from 'lucide-react';
+import { Bell, Check, Copy, Database, HardDriveDownload, RefreshCw, Terminal } from 'lucide-react';
 import { api } from '../lib/api';
 import {
   fmt,
   fmtBytes,
+  NOTIFY_LOG_STATUS_LABELS,
   sourceGroup,
   sourceName,
   sourceProblems,
   STATUSES,
   when,
 } from '../lib/format';
-import type { SourceRow, SystemDiagnosticsResponse } from '../lib/types';
+import type { NotifyLogEntry, SourceRow, SystemDiagnosticsResponse } from '../lib/types';
 
 const TARGET_LABELS: Record<string, string> = {
   all: '전체 갱신',
@@ -30,6 +31,7 @@ export function DiagnosticsView({
   onTriggerRefresh: (targets?: string[]) => Promise<void>;
 }) {
   const [sysInfo, setSysInfo] = useState<SystemDiagnosticsResponse | null>(null);
+  const [notifyLog, setNotifyLog] = useState<NotifyLogEntry[]>([]);
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMsg, setBackupMsg] = useState('');
   const [selectedTarget, setSelectedTarget] = useState('all');
@@ -39,6 +41,9 @@ export function DiagnosticsView({
   const loadSystem = () => {
     api<SystemDiagnosticsResponse>('/api/diagnostics/system')
       .then(setSysInfo)
+      .catch(() => {});
+    api<{ log: NotifyLogEntry[] }>('/api/notify/log')
+      .then((res) => setNotifyLog(res.log || []))
       .catch(() => {});
   };
 
@@ -241,6 +246,53 @@ export function DiagnosticsView({
         </div>
       )}
 
+      {/* External Notification Delivery Log (P1) */}
+      <section className="card p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[14px] font-semibold">
+            <Bell className="h-4 w-4 text-[var(--accent)]" />
+            외부 알림 발송 이력
+          </div>
+          <span className="text-[11px] text-[var(--muted)]">최근 {notifyLog.length}건</span>
+        </div>
+        {notifyLog.length === 0 ? (
+          <p className="text-[12px] text-[var(--muted)]">기록된 외부 알림 발송 이력이 없습니다.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>시각</th>
+                  <th>종류</th>
+                  <th>제목</th>
+                  <th>상태</th>
+                  <th>상세</th>
+                </tr>
+              </thead>
+              <tbody>
+                {notifyLog.slice(0, 25).map((entry, idx) => {
+                  const st = NOTIFY_LOG_STATUS_LABELS[entry.status] || {
+                    label: entry.status,
+                    cls: 'badge-neutral',
+                  };
+                  return (
+                    <tr key={`${entry.ts}-${idx}`}>
+                      <td className="tabular text-[var(--muted)] whitespace-nowrap">{when(entry.ts)}</td>
+                      <td><span className="badge badge-neutral">{entry.kind}</span></td>
+                      <td className="font-medium">{entry.title}</td>
+                      <td><span className={`badge ${st.cls}`}>{st.label}</span></td>
+                      <td className="text-[12px] text-[var(--text-secondary)]">
+                        {entry.error || (entry.channels?.length ? entry.channels.join(', ') : '—')}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       {/* Grouped Sources Table */}
       <div className="space-y-4">
         {[...grouped.entries()].map(([groupName, rows]) => (
@@ -258,7 +310,7 @@ export function DiagnosticsView({
                 </thead>
                 <tbody>
                   {rows.map((s) => {
-                    const cls =
+                    const stCls =
                       s.status === 'ok' || s.status === 'fresh'
                         ? 'badge-ok'
                         : s.status === 'error'
@@ -268,11 +320,11 @@ export function DiagnosticsView({
                             : 'badge-neutral';
                     return (
                       <tr key={s.name}>
-                        <td className="font-medium whitespace-nowrap">{sourceName(s.name)}</td>
+                        <td className="font-medium">{sourceName(s.name)}</td>
                         <td>
-                          <span className={`badge ${cls}`}>{STATUSES[s.status] || s.status}</span>
+                          <span className={`badge ${stCls}`}>{STATUSES[s.status] || s.status}</span>
                         </td>
-                        <td className="tabular text-[var(--muted)] whitespace-nowrap">{when(s.checked)}</td>
+                        <td className="tabular text-[var(--muted)]">{when(s.checked)}</td>
                         <td className="text-[12px] text-[var(--text-secondary)]">{s.detail || '—'}</td>
                       </tr>
                     );

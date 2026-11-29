@@ -69,6 +69,8 @@ export function MiniSparkline({ points, label }: { points: (number | null)[]; la
 
 interface StackedBarChartProps {
   series: UsageSeriesPoint[];
+  compareSeries?: { time: string; compared_time: string; values: Record<string, TokenMetrics> }[] | null;
+  compareLabel?: string;
   labels: string[];
   group: string;
   granularity?: string;
@@ -76,10 +78,13 @@ interface StackedBarChartProps {
   chartType: 'bar' | 'line';
   hiddenLabels: Set<string>;
   onToggleLabel?: (label: string) => void;
+  onSelectTime?: (isoTime: string) => void;
 }
 
 export function StackedBarChart({
   series,
+  compareSeries,
+  compareLabel,
   labels,
   group,
   granularity = 'day',
@@ -87,6 +92,7 @@ export function StackedBarChart({
   chartType,
   hiddenLabels,
   onToggleLabel,
+  onSelectTime,
 }: StackedBarChartProps) {
   const [hovered, setHovered] = useState<number | null>(null);
   const palette = getSeriesColors();
@@ -102,7 +108,13 @@ export function StackedBarChart({
   };
 
   const totals = series.map((pt) => visibleLabels.reduce((s, l) => s + valOf(pt.values[l]), 0));
-  const rawMax = Math.max(1, ...totals);
+  const compareTotals = compareSeries
+    ? series.map((_, i) => {
+        const cpt = compareSeries[i];
+        return cpt ? visibleLabels.reduce((s, l) => s + valOf(cpt.values[l]), 0) : 0;
+      })
+    : null;
+  const rawMax = Math.max(1, ...totals, ...(compareTotals || [0]));
   const step = niceStep(rawMax);
   const yMax = Math.ceil(rawMax / step) * step;
 
@@ -124,6 +136,7 @@ export function StackedBarChart({
   const labelStride = Math.max(1, Math.ceil(series.length / 8));
 
   const hoveredPoint = hovered != null ? series[hovered] : null;
+  const hoveredCompareVal = hovered != null && compareTotals ? compareTotals[hovered] : null;
 
   return (
     <div className="space-y-3">
@@ -161,7 +174,12 @@ export function StackedBarChart({
                     })
                     .filter(Boolean) as { label: string; color: string; top: number; height: number }[];
                   return (
-                    <g key={pt.time} onMouseEnter={() => setHovered(i)} className="cursor-pointer">
+                    <g
+                      key={pt.time}
+                      onMouseEnter={() => setHovered(i)}
+                      onClick={() => onSelectTime?.(pt.time)}
+                      className="cursor-pointer"
+                    >
                       <rect x={padL + i * colW} y={padT} width={colW} height={plotH} fill="transparent" />
                       {segs.map((s, k) => {
                         const gap = k < segs.length - 1 ? Math.min(1.5, s.height / 2) : 0;
@@ -186,33 +204,83 @@ export function StackedBarChart({
                     </g>
                   );
                 })
-              : visibleLabels.map((label, li) => {
-                  const coords = series.map((pt, i) => {
-                    const x = padL + (i + 0.5) * colW;
-                    const y = yOf(valOf(pt.values[label]));
-                    return `${x.toFixed(1)},${y.toFixed(1)}`;
-                  });
-                  if (!coords.length) return null;
-                  return (
-                    <path
-                      key={label}
-                      d={'M' + coords.join(' L')}
-                      fill="none"
-                      stroke={colorOf(label, li)}
-                      strokeWidth={2}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+              : (
+                <>
+                  {hovered != null && (
+                    <line
+                      x1={padL + (hovered + 0.5) * colW}
+                      x2={padL + (hovered + 0.5) * colW}
+                      y1={padT}
+                      y2={padT + plotH}
+                      stroke="var(--border-strong)"
+                      strokeWidth={1}
+                      strokeDasharray="3 3"
                     />
-                  );
-                })}
-            {chartType === 'line' &&
-              series.map((pt, i) =>
-                i % labelStride === 0 || i === series.length - 1 ? (
-                  <text key={pt.time} x={padL + (i + 0.5) * colW} y={H - 10} textAnchor="middle" className="chart-axis">
-                    {fmtX(pt.time)}
-                  </text>
-                ) : null
+                  )}
+                  {visibleLabels.map((label, li) => {
+                    const coords = series.map((pt, i) => {
+                      const x = padL + (i + 0.5) * colW;
+                      const y = yOf(valOf(pt.values[label]));
+                      return `${x.toFixed(1)},${y.toFixed(1)}`;
+                    });
+                    if (!coords.length) return null;
+                    return (
+                      <g key={label}>
+                        <path
+                          d={'M' + coords.join(' L')}
+                          fill="none"
+                          stroke={colorOf(label, li)}
+                          strokeWidth={2}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        {hovered != null && (
+                          <circle
+                            cx={padL + (hovered + 0.5) * colW}
+                            cy={yOf(valOf(series[hovered]?.values[label]))}
+                            r={3.5}
+                            fill={colorOf(label, li)}
+                            stroke="var(--surface)"
+                            strokeWidth={1.5}
+                          />
+                        )}
+                      </g>
+                    );
+                  })}
+                  {series.map((pt, i) => (
+                    <g
+                      key={pt.time}
+                      onMouseEnter={() => setHovered(i)}
+                      onClick={() => onSelectTime?.(pt.time)}
+                      className="cursor-pointer"
+                    >
+                      <rect x={padL + i * colW} y={padT} width={colW} height={plotH} fill="transparent" />
+                      {(i % labelStride === 0 || i === series.length - 1) && (
+                        <text x={padL + (i + 0.5) * colW} y={H - 10} textAnchor="middle" className="chart-axis">
+                          {fmtX(pt.time)}
+                        </text>
+                      )}
+                    </g>
+                  ))}
+                </>
               )}
+
+            {/* Comparison period dashed overlay */}
+            {compareTotals && compareTotals.length > 0 && (
+              <path
+                d={
+                  'M' +
+                  compareTotals
+                    .map((v, i) => `${(padL + (i + 0.5) * colW).toFixed(1)},${yOf(v).toFixed(1)}`)
+                    .join(' L')
+                }
+                fill="none"
+                stroke="var(--muted)"
+                strokeWidth={1.6}
+                strokeDasharray="4 3"
+                pointerEvents="none"
+              />
+            )}
           </svg>
         </div>
 
@@ -222,6 +290,11 @@ export function StackedBarChart({
             <span className="text-[var(--text-secondary)]">
               합계 {metric === 'cost' ? usd(totals[hovered!]) : fmt(totals[hovered!])}
             </span>
+            {hoveredCompareVal != null && (
+              <span className="text-[var(--muted)]">
+                {compareLabel || '비교'} {metric === 'cost' ? usd(hoveredCompareVal) : fmt(hoveredCompareVal)}
+              </span>
+            )}
             {visibleLabels.slice(0, 5).map((l, li) => {
               const v = valOf(hoveredPoint.values[l]);
               if (!v) return null;
@@ -232,6 +305,9 @@ export function StackedBarChart({
                 </span>
               );
             })}
+            {onSelectTime && granularity !== 'hour' && (
+              <span className="ml-auto text-[11px] text-[var(--muted)]">클릭하여 해당 일자 상세 보기</span>
+            )}
           </div>
         )}
       </div>
@@ -256,6 +332,12 @@ export function StackedBarChart({
               </button>
             );
           })}
+          {compareTotals && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--border-strong)] px-2.5 py-0.5 text-[11px] text-[var(--muted)]">
+              <span className="h-0.5 w-3 border-t border-dashed border-[var(--muted)]" />
+              {compareLabel || '비교 기간 합계'}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -592,6 +674,221 @@ export function QuotaHistoryCharts({
             );
           })}
         </svg>
+      )}
+    </div>
+  );
+}
+
+export function RecentServicesChart({
+  days,
+  services,
+  onSelectRoute,
+}: {
+  days: string[];
+  services: { route: string; tokens: number; values: number[] }[];
+  onSelectRoute?: (route: string) => void;
+}) {
+  const [hovered, setHovered] = useState<number | null>(null);
+  if (!days.length || !services.length) {
+    return <p className="text-[12px] text-[var(--muted)]">최근 30일 서비스별 기록이 없습니다.</p>;
+  }
+  const palette = getSeriesColors();
+  const routes = services.map((s) => s.route);
+  const slots = groupSlots('route', routes);
+  const colorOf = (route: string, idx: number) => palette[(slots[route] ?? idx) % palette.length];
+  const dayTotals = days.map((_, i) => services.reduce((sum, s) => sum + (s.values[i] || 0), 0));
+  const rawMax = Math.max(1, ...dayTotals);
+  const step = niceStep(rawMax);
+  const yMax = Math.ceil(rawMax / step) * step;
+
+  const W = 760;
+  const H = 180;
+  const padL = 52;
+  const padR = 12;
+  const padT = 12;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const yOf = (v: number) => padT + plotH - (v / Math.max(yMax, 1e-9)) * plotH;
+  const colW = plotW / days.length;
+  const barW = Math.max(3, Math.min(20, colW * 0.72));
+  const ticks = [0, step, step * 2, step * 3, step * 4].filter((v) => v <= yMax + 1e-6);
+  const stride = Math.max(1, Math.ceil(days.length / 6));
+
+  return (
+    <div className="space-y-2.5">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full h-auto"
+        role="img"
+        aria-label="최근 30일 서비스별 일간 토큰 사용량"
+        onMouseLeave={() => setHovered(null)}
+      >
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={padL} x2={W - padR} y1={yOf(t)} y2={yOf(t)} className="chart-grid" />
+            <text x={padL - 8} y={yOf(t) + 4} textAnchor="end" className="chart-axis">
+              {compact(t)}
+            </text>
+          </g>
+        ))}
+        {days.map((d, i) => {
+          const x = padL + i * colW + (colW - barW) / 2;
+          let acc = 0;
+          const segs = services
+            .map((svc, si) => {
+              const v = svc.values[i] || 0;
+              if (v <= 0) return null;
+              const lo = acc;
+              acc += v;
+              const top = yOf(acc);
+              const height = Math.max(1, yOf(lo) - top);
+              return { route: svc.route, color: colorOf(svc.route, si), top, height };
+            })
+            .filter(Boolean) as { route: string; color: string; top: number; height: number }[];
+          return (
+            <g key={d} onMouseEnter={() => setHovered(i)} className="cursor-pointer">
+              <rect x={padL + i * colW} y={padT} width={colW} height={plotH} fill="transparent" />
+              {segs.map((s, k) => (
+                <rect
+                  key={s.route}
+                  x={x}
+                  y={s.top}
+                  width={barW}
+                  height={s.height}
+                  rx={k === segs.length - 1 ? 2 : 0}
+                  fill={s.color}
+                  opacity={hovered == null || hovered === i ? 1 : 0.45}
+                />
+              ))}
+              {(i % stride === 0 || i === days.length - 1) && (
+                <text x={x + barW / 2} y={H - 8} textAnchor="middle" className="chart-axis">
+                  {d.slice(5)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+
+      {hovered != null && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-[12px] tabular">
+          <span className="font-medium text-[var(--text)]">{days[hovered]}</span>
+          <span className="text-[var(--text-secondary)]">합계 {compact(dayTotals[hovered])}</span>
+          {services.map((svc, si) => {
+            const v = svc.values[hovered] || 0;
+            if (!v) return null;
+            return (
+              <span key={svc.route} className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: colorOf(svc.route, si) }} />
+                {seriesDisplayLabel(svc.route, 'route')} {compact(v)}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {services.map((svc, si) => (
+          <button
+            key={svc.route}
+            type="button"
+            onClick={() => onSelectRoute?.(svc.route)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] cursor-pointer"
+          >
+            <span className="h-2 w-2 rounded-full" style={{ backgroundColor: colorOf(svc.route, si) }} />
+            <span>{seriesDisplayLabel(svc.route, 'route')}</span>
+            <span className="tabular text-[var(--muted)]">{compact(svc.tokens)}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function CacheTrendChart({
+  series,
+}: {
+  series: { time: string; label: string; rate: number | null }[];
+}) {
+  const [hovered, setHovered] = useState<number | null>(null);
+  const valid = (series || []).filter((p) => p.rate != null);
+  if (valid.length < 2) {
+    return <p className="text-[12px] text-[var(--muted)]">캐시 추이를 그릴 충분한 기록이 없습니다.</p>;
+  }
+  const W = 720;
+  const H = 160;
+  const padL = 42;
+  const padR = 14;
+  const padT = 14;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const xOf = (i: number) => padL + (i / Math.max(1, series.length - 1)) * plotW;
+  const yOf = (r: number) => padT + plotH - (Math.max(0, Math.min(100, r)) / 100) * plotH;
+  const stride = Math.max(1, Math.ceil(series.length / 7));
+
+  let d = '';
+  let started = false;
+  series.forEach((p, i) => {
+    if (p.rate == null) {
+      started = false;
+      return;
+    }
+    d += `${started ? 'L' : 'M'}${xOf(i).toFixed(1)},${yOf(p.rate).toFixed(1)} `;
+    started = true;
+  });
+
+  const colW = plotW / Math.max(1, series.length);
+  const hp = hovered != null ? series[hovered] : null;
+
+  return (
+    <div className="space-y-2">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full h-auto"
+        role="img"
+        aria-label="캐시 적중률 추이"
+        onMouseLeave={() => setHovered(null)}
+      >
+        {[0, 25, 50, 75, 100].map((v) => (
+          <g key={v}>
+            <line x1={padL} x2={W - padR} y1={yOf(v)} y2={yOf(v)} className="chart-grid" />
+            <text x={padL - 6} y={yOf(v) + 4} textAnchor="end" className="chart-axis">
+              {v}%
+            </text>
+          </g>
+        ))}
+        <path d={d} className="chart-line" />
+        {hovered != null && hp?.rate != null && (
+          <>
+            <line
+              x1={xOf(hovered)}
+              x2={xOf(hovered)}
+              y1={padT}
+              y2={padT + plotH}
+              stroke="var(--border-strong)"
+              strokeDasharray="3 3"
+            />
+            <circle cx={xOf(hovered)} cy={yOf(hp.rate)} r={4} fill="var(--accent)" />
+          </>
+        )}
+        {series.map((p, i) => (
+          <g key={p.time} onMouseEnter={() => setHovered(i)} className="cursor-pointer">
+            <rect x={Math.max(padL, xOf(i) - colW / 2)} y={padT} width={colW} height={plotH} fill="transparent" />
+            {(i % stride === 0 || i === series.length - 1) && (
+              <text x={xOf(i)} y={H - 8} textAnchor="middle" className="chart-axis">
+                {p.label || p.time.slice(5, 10)}
+              </text>
+            )}
+          </g>
+        ))}
+      </svg>
+      {hp && (
+        <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1 text-[12px] tabular">
+          <span className="font-medium text-[var(--text)]">{hp.label || hp.time}</span>
+          <span className="text-[var(--accent)] font-semibold">캐시 적중률 {percent(hp.rate)}</span>
+        </div>
       )}
     </div>
   );
