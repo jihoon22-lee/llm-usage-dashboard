@@ -2,6 +2,8 @@
 
 ## 미출시
 
+## 0.16.0 — 2026-11-29
+
 - **프런트엔드 전면 개편 (React 19 + TypeScript + Vite + Tailwind CSS v4):**
   - Linear/Vercel 톤의 모던 툴링 대시보드 디자인 시스템을 도입하고, **Light / Dark / System 모드 × 4종 강조색(`emerald`, `blue`, `violet`, `amber`)**, 헤더 원클릭 테마 전환, 3단계 반응형 브레이크포인트(`640 / 1024 / 1280px`), 로컬 번들 OFL 가변 폰트(`Inter Variable`, `JetBrains Mono Variable`, 외부 CDN 없음, 엄격 CSP `default-src 'self'; style-src 'self'`)를 적용했습니다.
   - `사용량` 탭을 목적별 4개 하위 탭(**추이 · 모델**, **프로젝트 · 세션**, **효율 · 패턴 · 시뮬레이터**, 조건부 **Codex 클라우드 · 소비**)으로 재구성하고 수동 패널 순서 편집을 제거했습니다.
