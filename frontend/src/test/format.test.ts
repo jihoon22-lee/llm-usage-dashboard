@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   agyBucket,
+  agyFamilies,
   antigravityStaleHint,
+  availability,
   blockedByText,
   budgetState,
   compact,
@@ -15,8 +17,10 @@ import {
   priorChange,
   quotaLabel,
   rankLevels,
+  resetCountdownText,
   resourceSoonestExpiry,
   secondsToResetOf,
+  shortResetText,
   sourceProblems,
   total,
   unitLabel,
@@ -175,5 +179,78 @@ describe('format helpers', () => {
     expect(kstDateInput(kstMorningTs)).toBe('2026-11-29');
     expect(formatHours(0.5)).toBe('30분');
     expect(formatHours(2)).toBe('2시간');
+
+    // resets=0.0 on unused 100% bucket must not show elapsed reset
+    const unused3p5h: LimitRow = {
+      route: 'antigravity',
+      bucket: '3p-5h',
+      remaining: 100,
+      resets: 0,
+      checked: now - 3600,
+      status: 'stale',
+      seconds_to_reset: null,
+    };
+    const unused3pWk: LimitRow = {
+      route: 'antigravity',
+      bucket: '3p-weekly',
+      remaining: 100,
+      resets: 0,
+      checked: now - 3600,
+      status: 'stale',
+      seconds_to_reset: null,
+    };
+    const staleGemini5h: LimitRow = {
+      route: 'antigravity',
+      bucket: 'gemini-5h',
+      remaining: 41.7,
+      resets: now + 1440,
+      checked: now - 3600,
+      status: 'stale',
+      seconds_to_reset: 1440,
+    };
+    const staleGeminiWk: LimitRow = {
+      route: 'antigravity',
+      bucket: 'gemini-weekly',
+      remaining: 15.7,
+      resets: now + 86400 * 4,
+      checked: now - 3600,
+      status: 'stale',
+      seconds_to_reset: 86400 * 4,
+    };
+    expect(secondsToResetOf(unused3p5h, now)).toBeNull();
+    expect(resetCountdownText(unused3p5h, now)).toBe('미사용 (사용 시 초기화 시작)');
+    expect(shortResetText(unused3p5h, now)).toBe('미사용');
+    // Stale fallback picks tightest stale row (15.7%), never 3p-5h (100%)
+    expect(availability([unused3p5h, unused3pWk, staleGemini5h, staleGeminiWk])?.bucket).toBe('gemini-weekly');
+    // Antigravity families group Gemini (5h -> weekly) then 3rd party (5h -> weekly)
+    const fams = agyFamilies([unused3pWk, staleGeminiWk, unused3p5h, staleGemini5h]);
+    expect(fams.map((f) => f.family)).toEqual(['Gemini', '3rd party']);
+    expect(fams[0].rows.map((r) => r.bucket)).toEqual(['gemini-5h', 'gemini-weekly']);
+    expect(fams[0].tightest?.bucket).toBe('gemini-weekly');
+    expect(fams[1].rows.map((r) => r.bucket)).toEqual(['3p-5h', '3p-weekly']);
+
+    // Blocked five_hour vs exhausted seven_day: picks seven_day & exposes blocked_by reset time
+    const blocked5h: LimitRow = {
+      route: 'claude-code:alt',
+      bucket: 'five_hour',
+      remaining: 100,
+      resets: null,
+      checked: now - 60,
+      status: 'fresh',
+      seconds_to_reset: null,
+      blocked_by: { bucket: 'seven_day', resets: now + 23600, seconds_to_reset: 23600 },
+    };
+    const exhaustedWk: LimitRow = {
+      route: 'claude-code:alt',
+      bucket: 'seven_day',
+      remaining: 0,
+      resets: now + 23600,
+      checked: now - 60,
+      status: 'fresh',
+      seconds_to_reset: 23600,
+      blocked_by: null,
+    };
+    expect(secondsToResetOf(blocked5h, now)).toBe(23600);
+    expect(availability([blocked5h, exhaustedWk])?.bucket).toBe('seven_day');
   });
 });

@@ -288,6 +288,7 @@ html, body {
 .quota-ring-ok .quota-ring-fg { stroke: var(--ok); }
 .quota-ring-mid .quota-ring-fg { stroke: var(--mid); }
 .quota-ring-low .quota-ring-fg { stroke: var(--low); }
+.quota-ring-stale .quota-ring-fg { stroke: var(--muted); opacity: 0.65; }
 
 .chart-grid { stroke: var(--border); stroke-width: 1; }
 .chart-axis { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }

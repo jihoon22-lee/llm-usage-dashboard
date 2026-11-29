@@ -16,6 +16,8 @@ with sync_playwright() as p:
 
     assert page.goto(URL).status == 200
     expect(page.locator('#view-overview')).to_be_visible()
+    expect(page.get_by_text('Gemini 48.0%')).to_be_visible()
+    expect(page.get_by_text('3P 100.0%')).to_be_visible()
 
     # 1. Session deep analysis drawer
     page.locator('#tab-usage').click()
@@ -34,9 +36,11 @@ with sync_playwright() as p:
     expect(page.get_by_text('현재 월 환산 API 비용')).to_be_visible()
     expect(page.get_by_text('대체 후 월 환산 API 비용')).to_be_visible()
 
-    # 3. Reset grant expiry visibility + 24h expiring alert + manual resource 2-step modal
+    # 3. Reset grant expiry visibility + 24h expiring alert + Antigravity family grouping + manual resource 2-step modal
     page.locator('#tab-quota').click()
     expect(page.get_by_text('24시간 이내 만료 예정 자원')).to_be_visible()
+    expect(page.get_by_text('Gemini 48.0% · 3P 100.0%')).to_be_visible()
+    expect(page.get_by_text('미사용 (사용 시 초기화 시작)').first).to_be_visible()
     expect(page.get_by_text('Codex 초기화권').first).to_be_visible()
     expect(page.get_by_text('보유 초기화권 상세 (2건)')).to_be_visible()
     expect(page.get_by_text('가장 빠른 만료').first).to_be_visible()

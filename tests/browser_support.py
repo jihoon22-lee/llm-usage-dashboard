@@ -74,7 +74,13 @@ def fixture_client():
                     agent_kind='main',
                 )
         for route, _, _ in models:
-            store.limit(c, route, 'weekly', 80, now + 86400, now - 30, route)
+            if route == 'antigravity':
+                store.limit(c, route, 'gemini-5h', 72.5, now + 3 * 3600, now - 30, 'antigravity-statusline')
+                store.limit(c, route, 'gemini-weekly', 48.0, now + 4 * 86400, now - 30, 'antigravity-statusline')
+                store.limit(c, route, '3p-5h', 100.0, 0.0, now - 30, 'antigravity-statusline')
+                store.limit(c, route, '3p-weekly', 100.0, 0.0, now - 30, 'antigravity-statusline')
+            else:
+                store.limit(c, route, 'weekly', 80, now + 86400, now - 30, route)
             store.source(c, route, 'ok', 'Synthetic browser fixture', now - 30)
         for route in ('opencode-go', 'devin'):
             store.source(c, route, 'ended', 'Synthetic inactive subscription', now - 30)

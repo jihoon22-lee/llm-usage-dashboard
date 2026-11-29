@@ -25,7 +25,7 @@ export function QuotaRing({ row, low = 15, size = 40 }: { row: LimitRow | null; 
     );
   }
   const val = Math.max(0, Math.min(100, usable(row)));
-  const lvl = levelOf(val, low);
+  const lvl = row.status === 'stale' ? 'stale' : levelOf(val, low);
   return (
     <svg
       width={size}

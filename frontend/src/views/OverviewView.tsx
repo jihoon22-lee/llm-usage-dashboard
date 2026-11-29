@@ -2,12 +2,16 @@ import { useEffect, useState } from 'react';
 import { AlertCircle, AlertTriangle, ArrowUpRight } from 'lucide-react';
 import { MiniSparkline, QuotaRing, RecentServicesChart } from '../components/Charts';
 import {
+  agyBucket,
+  agyFamilies,
   amountText,
   availability,
+  bucketName,
   compact,
   expiringResources,
   fmt,
   formatDateTimeKst,
+  hhmmKst,
   levelOf,
   pctChange,
   percent,
@@ -15,8 +19,8 @@ import {
   quotaLabel,
   quotaValue,
   ROUTE_NAMES,
-  secondsToResetOf,
   serviceFull,
+  shortResetText,
   soon,
   usable,
   usd,
@@ -196,8 +200,15 @@ export function OverviewView({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[...activeLimitRoutes.entries()].map(([route, rows]) => {
               const tightest = availability(rows) || rows[0];
+              const isStale = tightest.status === 'stale';
               const val = usable(tightest);
               const lvl = levelOf(val, lowThreshold);
+              const families = route === 'antigravity' ? agyFamilies(rows) : [];
+              const multiFamily = families.length > 1;
+              const agyInfo = route === 'antigravity' ? agyBucket(tightest.bucket) : null;
+              const winName = agyInfo ? `${agyInfo.family} ${agyInfo.window}` : bucketName(tightest);
+              const exhausted = val <= 0 && tightest.remaining != null;
+
               return (
                 <button
                   key={route}
@@ -207,19 +218,74 @@ export function OverviewView({
                 >
                   <QuotaRing row={tightest} low={lowThreshold} size={38} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[12px] font-semibold text-[var(--text)]">{serviceFull(route)}</div>
-                    <div className="flex items-baseline gap-2 mt-0.5">
-                      <span
-                        className={`text-[15px] font-semibold tabular ${
-                          lvl === 'low' ? 'text-[var(--low)]' : lvl === 'mid' ? 'text-[var(--mid)]' : 'text-[var(--text)]'
-                        }`}
-                      >
-                        {quotaValue(tightest)}
-                      </span>
-                      <span className="truncate text-[11px] text-[var(--muted)] tabular">
-                        {soon(secondsToResetOf(tightest, now))}
-                      </span>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate text-[12px] font-semibold text-[var(--text)]">{serviceFull(route)}</span>
+                      {isStale && (
+                        <span className="badge badge-mid shrink-0 text-[10px]">
+                          {tightest.checked ? `${hhmmKst(tightest.checked)} 기준` : '이전 값'}
+                        </span>
+                      )}
                     </div>
+
+                    {multiFamily ? (
+                      <div className="mt-1 space-y-0.5 text-[11px] tabular">
+                        {families.slice(0, 2).map((fam) => {
+                          const fRow = fam.tightest;
+                          if (!fRow) return null;
+                          const fVal = usable(fRow);
+                          const fLvl = levelOf(fVal, lowThreshold);
+                          const fStale = fRow.status === 'stale';
+                          const fAgy = agyBucket(fRow.bucket);
+                          return (
+                            <div key={fam.family} className="flex items-baseline justify-between gap-1.5">
+                              <span className="truncate text-[var(--text-secondary)]">
+                                <strong
+                                  className={`font-semibold ${
+                                    fStale
+                                      ? 'text-[var(--text-secondary)]'
+                                      : fLvl === 'low'
+                                        ? 'text-[var(--low)]'
+                                        : fLvl === 'mid'
+                                          ? 'text-[var(--mid)]'
+                                          : 'text-[var(--text)]'
+                                  }`}
+                                >
+                                  {fam.shortName} {quotaValue(fRow)}
+                                </strong>
+                                {fAgy && fVal < 100 ? ` (${fAgy.window})` : ''}
+                              </span>
+                              <span className="shrink-0 text-[10px] text-[var(--muted)]">
+                                {shortResetText(fRow, now).replace(' 후 초기화', '')}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-baseline gap-2 mt-0.5">
+                          <span
+                            className={`text-[15px] font-semibold tabular ${
+                              isStale
+                                ? 'text-[var(--text-secondary)]'
+                                : lvl === 'low'
+                                  ? 'text-[var(--low)]'
+                                  : lvl === 'mid'
+                                    ? 'text-[var(--mid)]'
+                                    : 'text-[var(--text)]'
+                            }`}
+                          >
+                            {quotaValue(tightest)}
+                          </span>
+                          <span className="truncate text-[11px] text-[var(--muted)]">
+                            {winName}{exhausted ? ' 소진' : ''}
+                          </span>
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--muted)] tabular">
+                          {shortResetText(tightest, now)}
+                        </div>
+                      </>
+                    )}
                   </div>
                 </button>
               );
