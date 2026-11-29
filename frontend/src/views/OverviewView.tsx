@@ -166,7 +166,10 @@ export function OverviewView({
                         {quotaValue(tightest)}
                       </span>
                       <span className="truncate text-[11px] text-[var(--muted)]">
-                        {soon(tightest.seconds_left)}
+                        {soon(
+                          tightest.seconds_left ??
+                            (tightest.resets != null ? tightest.resets - (limits?.now ?? Date.now() / 1000) : null)
+                        )}
                       </span>
                     </div>
                   </div>

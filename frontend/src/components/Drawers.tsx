@@ -177,7 +177,17 @@ export function SessionDrawer({ sessionId, onClose }: { sessionId: string | null
                           <td className="tabular text-[var(--text-secondary)]">{when(h.hour)}</td>
                           <td className="num">{fmt(h.requests)}</td>
                           <td className="num">{compact(h.tokens)}</td>
-                          <td className="num">{percent(h.cache_share)}</td>
+                          <td className="num">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <span className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                                <span
+                                  className="block h-full rounded-full bg-[var(--accent)]"
+                                  style={{ width: `${Math.max(0, Math.min(100, h.cache_share ?? 0))}%` }}
+                                />
+                              </span>
+                              <span>{percent(h.cache_share)}</span>
+                            </div>
+                          </td>
                           <td className="num">{h.avg_context != null ? compact(h.avg_context) : '—'}</td>
                         </tr>
                       ))}

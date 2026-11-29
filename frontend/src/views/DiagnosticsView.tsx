@@ -156,6 +156,21 @@ export function DiagnosticsView({
                 최근: {sysInfo.backups.latest?.ts ? when(sysInfo.backups.latest.ts) : '기록 없음'}{' '}
                 {sysInfo.backups.latest?.file ? `· ${sysInfo.backups.latest.file}` : ''}
               </p>
+              {sysInfo.backups.files.length > 0 && (
+                <details className="pt-1">
+                  <summary className="cursor-pointer text-[11px] text-[var(--muted)] hover:text-[var(--text)]">
+                    백업 파일 목록 ({sysInfo.backups.files.length})
+                  </summary>
+                  <ul className="mt-1.5 space-y-1 text-[11px] mono text-[var(--text-secondary)]">
+                    {sysInfo.backups.files.slice(0, 7).map((f) => (
+                      <li key={f.name} className="flex justify-between gap-2">
+                        <span className="truncate">{f.name}</span>
+                        <span className="shrink-0">{fmtBytes(f.bytes)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
             </div>
           )}
           {backupMsg && <p className="text-[11px] text-[var(--accent)]">{backupMsg}</p>}

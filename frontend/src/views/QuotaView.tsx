@@ -40,7 +40,9 @@ function LimitRowItem({ row, low }: { row: LimitRow; low: number }) {
             <span className={`badge ${badgeCls}`}>{STATUSES[row.status] || row.status}</span>
           </div>
           <p className="text-[11px] text-[var(--muted)] mt-0.5">
-            {left(row.seconds_left)}
+            {left(
+              row.seconds_left ?? (row.resets != null ? row.resets - Date.now() / 1000 : null)
+            )}
             {row.checked ? ` · 확인 ${when(row.checked)}` : ''}
           </p>
         </div>

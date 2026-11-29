@@ -1,5 +1,23 @@
 # 변경 기록
 
+## 미출시
+
+- **프런트엔드 전면 개편 (React 19 + TypeScript + Vite + Tailwind CSS v4):**
+  - Linear/Vercel 톤의 모던 툴링 대시보드 디자인 시스템을 도입하고, **Light / Dark / System 모드 × 4종 강조색(`emerald`, `blue`, `violet`, `amber`)**, 헤더 원클릭 테마 전환, 3단계 반응형 브레이크포인트(`640 / 1024 / 1280px`), 로컬 번들 OFL 가변 폰트(`Inter Variable`, `JetBrains Mono Variable`, 외부 CDN 없음, 엄격 CSP `default-src 'self'; style-src 'self'`)를 적용했습니다.
+  - `사용량` 탭을 목적별 4개 하위 탭(**추이 · 모델**, **프로젝트 · 세션**, **효율 · 패턴 · 시뮬레이터**, 조건부 **Codex 클라우드 · 소비**)으로 재구성하고 수동 패널 순서 편집을 제거했습니다.
+  - `설정` 대화상자를 5개 카테고리 탭(**일반 · 테마**, **구독 · 예산 · 별칭**, **모델 단가**, **알림**, **백업 · 복원**)으로 정리하고, 수동 자원 추가 폼을 5개 필수 필드 + 접이식 고급 조건 2단계 구조로 단순화했습니다.
+- **신규 분석 및 운영 기능 5종:**
+  - **세션 심층 분석 (`GET /api/session`):** `parent_id`·`agent_kind` 기반 메인·서브 에이전트·Advisor 호출 트리(`tree`), `effort`·`speed`별 분포(`efforts`), 시간대별 캐시 적중률 및 평균 컨텍스트 크기(`cache_hours`)를 제공합니다.
+  - **프로젝트 별칭 · 비파괴 병합 (`POST /api/config/project-aliases`):** 원본 SQLite 기록을 수정하지 않고 조회·개요·프로젝트 상세·월 예산 집계에서 여러 폴더명을 하나의 프로젝트로 통합합니다.
+  - **비용 · 구독 시뮬레이터 (`POST /api/simulate`):** 모델 A→B 부분 대체(0~100%) 예상 절감액과 활성 월 구독료 합계 대비 API 종량제 손익 비교를 제공합니다.
+  - **진단 운영 제어 (`GET /api/diagnostics/system`, `POST /api/diagnostics/backup`, 선택적 `POST /api/refresh`):** DB/WAL 크기·스키마 버전·백업 파일 목록 확인, 30초 쿨다운 수동 온라인 백업, 대상별 선택적 갱신(`local`, `claude-code`, `codex` 등), 복사 가능한 `llm-usage install-hooks` 복구 명령을 제공합니다.
+  - **설정 · 단가 JSON 내보내기/불러오기 및 리포트 Markdown 복사 (`GET /api/config/export`, `POST /api/config/import`):** 비밀키(`secret_key`)·알림 채널 토큰/URL을 제외한 이식형 JSON 백업/복원과 주간·월간 리포트 원클릭 Markdown 복사를 지원합니다. 내장 단가표를 `llm_usage/data/builtin_pricing.json`으로 분리했습니다.
+- **백엔드 성능·아키텍처 개선:**
+  - `llm_usage/compress.py`를 추가해 `zstd` 우선(Python 3.14 표준 `compression.zstd` / 하위 `backports.zstd`), `gzip` 폴백 응답 압축과 정적 자산 약한 `ETag`/`304`를 적용했습니다(API 응답 `Cache-Control: no-store` 유지).
+  - 제공사별 한도 조회(`poll_limits`)를 병렬화하고, 수동 갱신 시 빠른 로컬·한도 완료 후 클라우드·스레드 프로브를 후속 실행하도록 개선했습니다.
+  - 미사용 `llm_usage/planning.py`·dead 필드 및 레거시 바닐라 JS 13개를 제거하고, `store.py`→`llm_usage/db/*`(`PRAGMA user_version` 순차 마이그레이션 도입), `limits.py`→`llm_usage/providers/*`, `collect.py`→`collect_sources.py`/`collect_backfill.py`로 모듈화했습니다.
+  - 배포기(`packaging/deploy.py`), 설치기(`packaging/install.py`), CI 워크플로에 `frontend/` Node 24 빌드(`npm ci && npm run build`) 및 빌드 후 `node_modules` 정리를 통합했습니다.
+
 ## 0.15.1 — 2026-11-25
 
 - Antigravity 상태줄(`status_limits`)이 기본 4개 한도 버킷(`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`)을 모두 수신했을 때도 `quota_snapshot:antigravity`를 갱신하고, 그보다 오래된 종료 전용 풀 버킷(`gemini-argon-wtu-weekly` 등)을 현재 한도 목록에서 정리합니다(`limit_history` 보존, 더 최신 `antigravity-app` 행과 분할 버킷은 유지).

@@ -133,22 +133,22 @@ export function Header({
             id="btn-theme-toggle"
             type="button"
             onClick={onToggleTheme}
-            className="btn h-8 w-8 p-0"
+            className="btn btn-icon h-8 w-8"
             aria-label={resolvedTheme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
             title={`테마 전환 (현재: ${themeMode === 'system' ? `시스템·${resolvedTheme}` : resolvedTheme})`}
           >
-            {resolvedTheme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
 
           <button
             id="btn-shortcuts"
             type="button"
             onClick={onOpenShortcuts}
-            className="btn hidden sm:inline-flex h-8 w-8 p-0"
+            className="btn btn-icon hidden sm:inline-flex h-8 w-8"
             aria-label="단축키 안내"
             title="단축키 안내 (?)"
           >
-            <Keyboard className="h-3.5 w-3.5" />
+            <Keyboard className="h-4 w-4" />
           </button>
 
           <button

@@ -20,7 +20,7 @@ export function QuotaRing({ row, low = 15, size = 40 }: { row: LimitRow | null; 
   if (!row || row.remaining == null) {
     return (
       <svg width={size} height={size} viewBox="0 0 36 36" aria-hidden="true" className="shrink-0">
-        <circle cx="18" cy="18" r="15.9" className="ring-bg" />
+        <circle cx="18" cy="18" r="15.9" className="quota-ring-bg" />
       </svg>
     );
   }
@@ -32,14 +32,14 @@ export function QuotaRing({ row, low = 15, size = 40 }: { row: LimitRow | null; 
       height={size}
       viewBox="0 0 36 36"
       aria-hidden="true"
-      className={`shrink-0 ring ring-${lvl}`}
+      className={`shrink-0 quota-ring-${lvl}`}
     >
-      <circle cx="18" cy="18" r="15.9" className="ring-bg" />
+      <circle cx="18" cy="18" r="15.9" className="quota-ring-bg" />
       <circle
         cx="18"
         cy="18"
         r="15.9"
-        className="ring-fg"
+        className="quota-ring-fg"
         pathLength={100}
         strokeDasharray={`${val.toFixed(1)} 100`}
         transform="rotate(-90 18 18)"
@@ -71,6 +71,7 @@ interface StackedBarChartProps {
   series: UsageSeriesPoint[];
   labels: string[];
   group: string;
+  granularity?: string;
   metric: 'tokens' | 'cost' | 'requests';
   chartType: 'bar' | 'line';
   hiddenLabels: Set<string>;
@@ -81,6 +82,7 @@ export function StackedBarChart({
   series,
   labels,
   group,
+  granularity = 'day',
   metric,
   chartType,
   hiddenLabels,
@@ -118,7 +120,7 @@ export function StackedBarChart({
   const ticks = [0, step, step * 2, step * 3, step * 4].filter((v) => v <= yMax + 1e-6);
 
   const fmtAxis = (v: number) => (metric === 'cost' ? usd(v) : compact(v));
-  const fmtX = (iso: string) => (series.length <= 24 && iso.includes('T') ? iso.slice(11, 16) : iso.slice(5, 10));
+  const fmtX = (iso: string) => (granularity === 'hour' && iso.includes('T') ? iso.slice(11, 16) : iso.slice(5, 10));
   const labelStride = Math.max(1, Math.ceil(series.length / 8));
 
   const hoveredPoint = hovered != null ? series[hovered] : null;
