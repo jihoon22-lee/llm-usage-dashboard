@@ -713,12 +713,15 @@ export function partitionResources(
       ((res.grants && res.grants.length > 0 && info.activeGrants.length === 0) ||
         (!res.grants?.length && res.amount === 0));
     const isZeroCredit = res.kind !== 'reset' && res.amount === 0;
+    const isPastConfirmedExpiry =
+      info.expires != null && info.expires <= now && !info.isPartial;
     const isRef =
       Boolean(res.allowance) ||
       res.active_account === false ||
       res.status === 'previous_account' ||
       res.effective === false ||
       res.status === 'expired' ||
+      isPastConfirmedExpiry ||
       isZeroReset ||
       isZeroCredit;
     if (isRef) reference.push(res);
@@ -730,4 +733,31 @@ export function partitionResources(
   };
   primary.sort((a, b) => sortKey(a) - sortKey(b) || a.route.localeCompare(b.route) || a.label.localeCompare(b.label));
   return { primary, reference };
+}
+
+export function unitLabel(unit: string | null | undefined): string {
+  if (!unit || unit === 'minor') return '';
+  if (unit === 'count') return '회';
+  return unit;
+}
+
+export function antigravityStaleHint(
+  sources: SourceRow[] | undefined,
+  quotaChecked: number | null | undefined
+): string | null {
+  if (!sources?.length) return null;
+  const byName = new Map(sources.map((s) => [s.name, s]));
+  const rec = byName.get('antigravity-records');
+  const tok = byName.get('antigravity-tokens');
+  const app = byName.get('antigravity-app');
+  const parts: string[] = [];
+  if (rec?.status === 'ok' && rec.checked) {
+    parts.push(`사용량 대화 DB는 ${when(rec.checked)}까지 정상 수집 중`);
+  }
+  if (tok?.checked && (!quotaChecked || tok.checked > quotaChecked)) {
+    parts.push(`최근 상태줄 수신(${when(tok.checked)})에 한도 값이 비어 있어 이전 한도를 유지 중`);
+  } else if (app?.status === 'unavailable') {
+    parts.push('Antigravity 2.34+ 앱은 상태줄 훅 호출 시 한도가 갱신됩니다');
+  }
+  return parts.length ? parts.join(' · ') : null;
 }

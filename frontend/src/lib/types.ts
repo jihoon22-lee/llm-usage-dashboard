@@ -247,6 +247,28 @@ export interface OverviewFact {
   value?: number;
 }
 
+export interface OverviewMonthSummary {
+  month: string;
+  start?: string;
+  end?: string;
+  days_elapsed?: number;
+  days_in_month?: number;
+  partial: boolean;
+  price: number | null;
+  value: number | null;
+  ratio: number | null;
+  subscriptions: {
+    route: string;
+    label?: string | null;
+    monthly_usd: number;
+    list_usd?: number;
+    value: number | null;
+    ratio: number | null;
+    tokens: number | null;
+    price_segments?: { start: number; end: number; monthly_usd: number; cost: number }[];
+  }[];
+}
+
 export interface OverviewResponse {
   generated: number;
   collected_at: number | null;
@@ -264,21 +286,8 @@ export interface OverviewResponse {
   };
   models: OverviewRanked[];
   projects: OverviewRanked[];
-  month: {
-    month: string;
-    partial: boolean;
-    price: number | null;
-    value: number | null;
-    ratio: number | null;
-    subscriptions: {
-      route: string;
-      label?: string | null;
-      monthly_usd: number;
-      value: number | null;
-      ratio: number | null;
-      tokens: number | null;
-    }[];
-  } | null;
+  month: OverviewMonthSummary | null;
+  current_month?: OverviewMonthSummary | null;
   facts: OverviewFact[];
 }
 
@@ -494,6 +503,7 @@ export interface ReportsResponse {
   reports: WeeklyReport[];
   this_week: WeeklyReport | null;
   months: MonthlyReport[];
+  current_month?: OverviewMonthSummary | null;
 }
 
 export interface ReportQuotaUseRow {

@@ -216,6 +216,11 @@ class OverviewTests(unittest.TestCase):
         month = data['month']
         self.assertEqual((month['month'], month['price'], month['value']), ('2026-10', 300, 940))
         self.assertAlmostEqual(month['ratio'], 940 / 300)
+        cur = data['current_month']
+        self.assertIsNotNone(cur)
+        self.assertEqual(cur['month'], '2026-11')
+        self.assertEqual(cur['price'], 320)
+        self.assertTrue(cur['partial'])
         forbidden = {'forecast', 'projection', 'projected', 'expected', 'pace', 'baseline', 'month_end'}
         self.assertFalse(forbidden & set(keys(data)), forbidden & set(keys(data)))
         json.dumps(data)

@@ -35,6 +35,20 @@ const VALID_GROUPS = new Set(['provider', 'route', 'model', 'project', 'account'
 const VALID_COMPARES = new Set(['', 'previous', 'week', 'month']);
 const VALID_SUBTABS = new Set<UsageSubTab>(['trend', 'projects', 'efficiency', 'codex']);
 
+function defaultUsageQuery(): UsageQueryState {
+  const today = kstToday();
+  return {
+    period: '7d',
+    start: today,
+    end: today,
+    granularity: 'day',
+    group: 'provider',
+    scope: '',
+    compare: '',
+    cumulative: false,
+  };
+}
+
 function readViewFromUrl(): ViewId {
   const params = new URLSearchParams(window.location.search);
   const raw = params.get('view') || '';
@@ -52,19 +66,19 @@ function readViewFromUrl(): ViewId {
 
 function readQueryFromUrl(): UsageQueryState {
   const params = new URLSearchParams(window.location.search);
-  const today = kstToday();
-  const period = params.get('period') || '7d';
-  const granularity = params.get('granularity') || 'day';
-  const group = params.get('group') || 'provider';
+  const base = defaultUsageQuery();
+  const period = params.get('period') || base.period;
+  const granularity = params.get('granularity') || base.granularity;
+  const group = params.get('group') || base.group;
   const compare = params.get('compare') || '';
-  const start = params.get('start') || today;
-  const end = params.get('end') || today;
+  const start = params.get('start') || base.start;
+  const end = params.get('end') || base.end;
   return {
-    period: VALID_PERIODS.has(period) ? period : '7d',
-    start: /^\d{4}-\d{2}-\d{2}$/.test(start) ? start : today,
-    end: /^\d{4}-\d{2}-\d{2}$/.test(end) ? end : today,
-    granularity: VALID_GRANS.has(granularity) ? granularity : 'day',
-    group: VALID_GROUPS.has(group) ? group : 'provider',
+    period: VALID_PERIODS.has(period) ? period : base.period,
+    start: /^\d{4}-\d{2}-\d{2}$/.test(start) ? start : base.start,
+    end: /^\d{4}-\d{2}-\d{2}$/.test(end) ? end : base.end,
+    granularity: VALID_GRANS.has(granularity) ? granularity : base.granularity,
+    group: VALID_GROUPS.has(group) ? group : base.group,
     scope: params.get('scope') || '',
     compare: VALID_COMPARES.has(compare) ? compare : '',
     cumulative: params.get('cumulative') === '1',
@@ -93,6 +107,7 @@ function ViewFallback() {
 export function App() {
   const [view, setView] = useState<ViewId>(() => readViewFromUrl());
   const [usageSubTab, setUsageSubTab] = useState<UsageSubTab>(() => readSubTabFromUrl());
+  const [efficiencyMonth, setEfficiencyMonth] = useState<string>('current');
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedThemeMode());
   const [accent, setAccent] = useState<AccentColor>(() => getSavedAccent());
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() =>
@@ -105,6 +120,7 @@ export function App() {
   const [reports, setReports] = useState<ReportsResponse | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [offlineSince, setOfflineSince] = useState(0);
 
@@ -118,6 +134,12 @@ export function App() {
   const [query, setQuery] = useState<UsageQueryState>(() => readQueryFromUrl());
 
   const abortRef = useRef<AbortController | null>(null);
+  const refreshPollRef = useRef<number | null>(null);
+
+  const showNotice = useCallback((text: string) => {
+    setNotice(text);
+    window.setTimeout(() => setNotice((cur) => (cur === text ? '' : cur)), 4000);
+  }, []);
 
   // Sync view & usage filter state to URL query parameters (P2)
   useEffect(() => {
@@ -159,6 +181,12 @@ export function App() {
     const sync = () => setOfflineSince(getOfflineSince());
     window.addEventListener('llm-data-source-change', sync);
     return () => window.removeEventListener('llm-data-source-change', sync);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (refreshPollRef.current != null) window.clearTimeout(refreshPollRef.current);
+    };
   }, []);
 
   const selectView = useCallback((next: ViewId) => {
@@ -213,15 +241,20 @@ export function App() {
     }
   }, []);
 
+  const fetchReportsOnly = useCallback(async (signal?: AbortSignal) => {
+    const rep = await api<ReportsResponse>('/api/reports', undefined, { signal });
+    setReports(rep);
+    return rep;
+  }, []);
+
   const fetchReports = useCallback(
     async (signal?: AbortSignal) => {
-      const [rep] = await Promise.all([
-        api<ReportsResponse>('/api/reports', undefined, { signal }),
+      await Promise.all([
+        fetchReportsOnly(signal),
         usage?.calendar ? Promise.resolve() : fetchUsage(query, signal),
       ]);
-      setReports(rep);
     },
-    [fetchUsage, query, usage?.calendar]
+    [fetchReportsOnly, fetchUsage, query, usage?.calendar]
   );
 
   const loadCurrentView = useCallback(async () => {
@@ -233,7 +266,11 @@ export function App() {
       if (view === 'overview') await fetchOverview(ac.signal);
       else if (view === 'quota' || view === 'status') await fetchLimits(ac.signal);
       else if (view === 'usage')
-        await Promise.all([fetchUsage(query, ac.signal), limits ? Promise.resolve() : fetchLimits(ac.signal)]);
+        await Promise.all([
+          fetchUsage(query, ac.signal),
+          limits ? Promise.resolve() : fetchLimits(ac.signal),
+          reports ? Promise.resolve() : fetchReportsOnly(ac.signal),
+        ]);
       else if (view === 'reports') await fetchReports(ac.signal);
       setOfflineSince(getOfflineSince());
     } catch (e) {
@@ -241,7 +278,7 @@ export function App() {
         setError(String((e as Error)?.message || e));
       }
     }
-  }, [view, query, fetchOverview, fetchLimits, fetchUsage, fetchReports, limits]);
+  }, [view, query, fetchOverview, fetchLimits, fetchUsage, fetchReportsOnly, fetchReports, limits, reports]);
 
   useEffect(() => {
     void loadCurrentView();
@@ -257,20 +294,52 @@ export function App() {
     return () => clearInterval(id);
   }, [loadCurrentView]);
 
+  // Manual refresh with /api/collection completion tracking (B-4)
   const handleManualRefresh = useCallback(
     async (targets?: string[]) => {
+      if (refreshPollRef.current != null) {
+        window.clearTimeout(refreshPollRef.current);
+        refreshPollRef.current = null;
+      }
       setRefreshing(true);
       setError('');
       try {
-        await api('/api/refresh', targets ? { targets } : {}, { method: 'POST' });
-        await loadCurrentView();
+        const res = await api<{ accepted?: boolean; request_id?: number }>(
+          '/api/refresh',
+          targets ? { targets } : {},
+          { method: 'POST' }
+        );
+        const reqId = res?.request_id ?? 0;
+        if (reqId > 0) {
+          let completed = false;
+          for (let attempt = 0; attempt < 12; attempt++) {
+            await new Promise<void>((resolve) => {
+              refreshPollRef.current = window.setTimeout(resolve, 1200);
+            });
+            refreshPollRef.current = null;
+            try {
+              const col = await api<{ completed_id?: number }>('/api/collection');
+              if ((col.completed_id ?? 0) >= reqId) {
+                completed = true;
+                break;
+              }
+            } catch {
+              break;
+            }
+          }
+          await loadCurrentView();
+          showNotice(completed ? '수집 갱신을 완료했습니다.' : '갱신 요청을 보냈습니다. 백그라운드에서 계속 반영됩니다.');
+        } else {
+          await loadCurrentView();
+          showNotice('화면을 새로고침했습니다.');
+        }
       } catch (e) {
         setError(String((e as Error)?.message || e));
       } finally {
         setRefreshing(false);
       }
     },
-    [loadCurrentView]
+    [loadCurrentView, showNotice]
   );
 
   const handleToggleTheme = useCallback(() => {
@@ -337,6 +406,14 @@ export function App() {
       />
 
       <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 pt-5 pb-20 sm:px-6 sm:pb-8">
+        {notice && (
+          <div
+            role="status"
+            className="mb-4 rounded-lg border border-[var(--ok)]/40 bg-[var(--ok-soft)] px-4 py-2 text-[12px] text-[var(--ok)]"
+          >
+            {notice}
+          </div>
+        )}
         {error && (
           <div
             role="alert"
@@ -357,6 +434,16 @@ export function App() {
               selectView('usage');
             }}
             onOpenProject={setSelectedProject}
+            onOpenEfficiency={(monthKey) => {
+              if (monthKey) setEfficiencyMonth(monthKey);
+              setUsageSubTab('efficiency');
+              selectView('usage');
+            }}
+            onOpenDay={(isoDay) => {
+              setQuery((q) => ({ ...q, period: 'custom', start: isoDay, end: isoDay, granularity: 'hour' }));
+              setUsageSubTab('trend');
+              selectView('usage');
+            }}
           />
         )}
 
@@ -366,10 +453,13 @@ export function App() {
           <Suspense fallback={<ViewFallback />}>
             <UsageView
               usage={usage}
+              reports={reports}
               query={query}
               subTab={usageSubTab}
+              initialSubMonth={efficiencyMonth}
               loading={usageLoading}
               onChangeQuery={(patch) => setQuery((prev) => ({ ...prev, ...patch }))}
+              onResetQuery={() => setQuery(defaultUsageQuery())}
               onChangeSubTab={setUsageSubTab}
               onOpenSession={setSelectedSession}
               onOpenProject={setSelectedProject}

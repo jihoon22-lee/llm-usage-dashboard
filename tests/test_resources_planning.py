@@ -351,6 +351,15 @@ class ResourcesPlanningTests(unittest.TestCase):
                 self.now,
             )
         self.assertEqual(self.item('cloud-session-credits')['status'], 'expired')
+        # Even after TTL passes and the promotion disappears from responses, confirmed expiry wins over stale/unavailable.
+        with self.store.connect() as c:
+            claude_cloud_credits(c, {}, self.now + 7200)
+        later = next(
+            r
+            for r in self.store.limits(self.now + 7200)['resources']['items']
+            if r['pool_key'] == 'cloud-session-credits'
+        )
+        self.assertEqual(later['status'], 'expired')
 
     def test_reset_surface_rejection_is_unknown_not_zero(self):
         with self.store.connect() as c:

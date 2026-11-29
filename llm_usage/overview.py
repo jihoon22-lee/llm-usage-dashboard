@@ -207,6 +207,72 @@ def _month(store):
     )
 
 
+def current_month_summary(store, now, *, pricing=None, subscriptions=None, ended=None, names=None, price_history=None):
+    """Observed subscription value for the running KST calendar month (no forecast)."""
+    from .monthly import month_start, shift
+    from .subscriptions import clean_history
+
+    if not subscriptions:
+        return None
+    start = month_start(now)
+    end = shift(start, 1)
+    days_in_month = (end.date() - start.date()).days
+    elapsed_days = max(1, min(days_in_month, (datetime.fromtimestamp(now, KST).date() - start.date()).days + 1))
+    history = {r: e for r, e in clean_history(price_history).items() if r in subscriptions}
+    usage = store.usage(
+        period='custom',
+        start=_day(start),
+        end=_day(end - timedelta(days=1)),
+        granularity='day',
+        group='route',
+        pricing=pricing,
+        subscriptions=subscriptions,
+        ended=ended,
+        names=names,
+        price_history=history,
+        sections='core',
+        now=now,
+        origins=False,
+    )
+    subs = []
+    for s in usage.get('subscriptions') or []:
+        eff = s.get('effective_usd')
+        if not eff:
+            continue
+        val = s.get('period_cost')
+        entry = dict(
+            route=s['route'],
+            label=(names or {}).get(s['route']) or None,
+            monthly_usd=eff,
+            list_usd=s.get('monthly_usd'),
+            value=val,
+            ratio=val / eff if val is not None and eff else None,
+            tokens=s.get('period_tokens'),
+        )
+        if s.get('price_segments'):
+            entry['price_segments'] = [
+                {k: p[k] for k in ('start', 'end', 'monthly_usd', 'cost')} for p in s['price_segments']
+            ]
+        subs.append(entry)
+    if not subs:
+        return None
+    priced = [s for s in subs if s.get('value') is not None]
+    price = sum(s['monthly_usd'] for s in subs)
+    value = sum(s['value'] for s in priced) if priced else None
+    return dict(
+        month=start.strftime('%Y-%m'),
+        start=_day(start),
+        end=_day(end - timedelta(days=1)),
+        days_elapsed=elapsed_days,
+        days_in_month=days_in_month,
+        partial=True,
+        price=price or None,
+        value=value,
+        ratio=value / price if value is not None and price else None,
+        subscriptions=subs,
+    )
+
+
 def _window(row):
     """A quota window as the page names it: route, bucket and the labels recorded with it."""
     return {k: row[k] for k in ('route', 'bucket', 'display_name', 'account_label') if row.get(k) is not None}
@@ -317,7 +383,17 @@ def _subscription_facts(prices, usage, month):
     return facts
 
 
-def build(store, now=None, *, pricing=None, subscriptions=None, ended=None, names=None, project_aliases=None):
+def build(
+    store,
+    now=None,
+    *,
+    pricing=None,
+    subscriptions=None,
+    ended=None,
+    names=None,
+    project_aliases=None,
+    price_history=None,
+):
     """The 개요 response. `subscriptions`: the monthly prices of the subscriptions not ended."""
     from .reports import recent as reports
 
@@ -343,6 +419,15 @@ def build(store, now=None, *, pricing=None, subscriptions=None, ended=None, name
         last30 = store.usage(period='30d', granularity='day', **span)
         projects, project_costs = _projects(
             store, stamp(last30['start']), stamp(last30['end_exclusive']), pricing, project_aliases=project_aliases
+        )
+        current_month = current_month_summary(
+            store,
+            now,
+            pricing=pricing,
+            subscriptions=subscriptions,
+            ended=ended,
+            names=names,
+            price_history=price_history,
         )
     recent, per_day = _recent(last30, now)
     models, model_routes, model_costs = _models(last30)
@@ -370,5 +455,6 @@ def build(store, now=None, *, pricing=None, subscriptions=None, ended=None, name
             {k: v for k, v in projects.items() if k != RESIDUAL}, recent['tokens'], project_costs, cost_total
         ),
         month=month,
+        current_month=current_month,
         facts=facts[:FACTS],
     )

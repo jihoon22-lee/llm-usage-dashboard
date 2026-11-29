@@ -341,6 +341,7 @@ def create_app(config=None):
                 ended=ended_routes(config),
                 names=config.get('claude_account_names'),
                 project_aliases=config.get('project_aliases'),
+                price_history=config.get('subscription_price_history'),
             )
         )
 
@@ -431,14 +432,25 @@ def create_app(config=None):
     @app.get('/api/reports')
     def reports():
         from .monthly import recent as months
-        from .overview import week_facts
+        from .overview import current_month_summary, week_facts
         from .pricing import load_pricing
         from .reports import recent, this_week
 
+        pricing = load_pricing(config)
+        now = time.time()
         return jsonify(
             reports=[{**r, 'facts': week_facts(r)} for r in recent(store)],
-            this_week=this_week(store, time.time(), load_pricing(config)),
+            this_week=this_week(store, now, pricing),
             months=months(store),
+            current_month=current_month_summary(
+                store,
+                now,
+                pricing=pricing,
+                subscriptions=active_prices(),
+                ended=ended_routes(config),
+                names=config.get('claude_account_names'),
+                price_history=config.get('subscription_price_history'),
+            ),
         )
 
     @app.get('/api/limits')

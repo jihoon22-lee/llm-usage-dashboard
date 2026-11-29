@@ -707,14 +707,14 @@ def inventory(c, now, sources):
         source = sources.get(row.get('source'), {})
         if not active:
             row['status'] = 'previous_account'
+        elif row.get('expires') and row['expires'] <= now and not row.get('expiry_is_partial'):
+            row['status'] = 'expired'
         elif observed > now + SKEW or now - observed > row['ttl']:
             row['status'] = 'stale'
         elif row.get('observation') in ('unavailable', 'conflict'):
             row['status'] = row['observation']
         elif source.get('status') in ('error', 'unavailable', 'ended') and source.get('checked', 0) >= row['checked']:
             row['status'] = 'error' if source['status'] == 'error' else 'unavailable'
-        elif row.get('expires') and row['expires'] <= now and not row.get('expiry_is_partial'):
-            row['status'] = 'expired'
         elif row.get('expires') and row['expires'] <= now:
             row['status'] = 'stale'  # next expiry may cover only part of a balance
         row['check_url'] = SOURCE_LINKS.get(family(row['route']))

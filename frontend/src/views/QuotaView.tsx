@@ -6,6 +6,7 @@ import { api } from '../lib/api';
 import {
   agyWindows,
   amountText,
+  antigravityStaleHint,
   availability,
   blockedByText,
   BUCKET_NAMES,
@@ -32,16 +33,25 @@ import {
   serviceFull,
   soon,
   STATUSES,
+  unitLabel,
   usable,
   when,
 } from '../lib/format';
-import type { LimitRow, LimitsResponse, ResourceGrant, ResourceRow } from '../lib/types';
+import type { LimitRow, LimitsResponse, ResourceGrant, ResourceRow, SourceRow } from '../lib/types';
 
 function LimitRowItem({ row, low, now }: { row: LimitRow; low: number; now: number }) {
   const val = usable(row);
+  const isStale = row.status === 'stale';
   const lvl = row.remaining == null ? 'neutral' : levelOf(val, low);
-  const badgeCls =
-    lvl === 'low' ? 'badge-low' : lvl === 'mid' ? 'badge-mid' : lvl === 'ok' ? 'badge-ok' : 'badge-neutral';
+  const badgeCls = isStale
+    ? 'badge-mid'
+    : lvl === 'low'
+      ? 'badge-low'
+      : lvl === 'mid'
+        ? 'badge-mid'
+        : lvl === 'ok'
+          ? 'badge-ok'
+          : 'badge-neutral';
   const recentTrends =
     row.status === 'fresh' && !row.scope?.identity_unverified
       ? (row.trends || []).filter((t) => t.available && (t.observed_minutes || 0) >= 15)
@@ -50,7 +60,7 @@ function LimitRowItem({ row, low, now }: { row: LimitRow; low: number; now: numb
   const blockedText = blockedByText(row, now);
 
   return (
-    <div className="space-y-2 border-t border-[var(--border)] pt-3 first:border-t-0 first:pt-0">
+    <div className={`space-y-2 border-t border-[var(--border)] pt-3 first:border-t-0 first:pt-0 ${isStale ? 'opacity-80' : ''}`}>
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -73,17 +83,27 @@ function LimitRowItem({ row, low, now }: { row: LimitRow; low: number; now: numb
           )}
         </div>
         <div className="text-right shrink-0">
-          <span className={`text-[16px] font-semibold tabular ${row.blocked_by ? 'text-[var(--low)]' : ''}`}>
+          <span
+            className={`text-[16px] font-semibold tabular ${
+              row.blocked_by ? 'text-[var(--low)]' : isStale ? 'text-[var(--text-secondary)]' : ''
+            }`}
+          >
             {quotaValue(row)}
           </span>
         </div>
       </div>
 
-      {/* Progress Bar (CSSOM width, CSP-safe) */}
+      {/* Progress Bar (CSSOM width, CSP-safe; muted tone when stale) */}
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
         <div
           className={`h-full rounded-full transition-all ${
-            lvl === 'low' ? 'bg-[var(--low)]' : lvl === 'mid' ? 'bg-[var(--mid)]' : 'bg-[var(--ok)]'
+            isStale
+              ? 'bg-[var(--muted)]/55'
+              : lvl === 'low'
+                ? 'bg-[var(--low)]'
+                : lvl === 'mid'
+                  ? 'bg-[var(--mid)]'
+                  : 'bg-[var(--ok)]'
           }`}
           style={{ width: `${row.remaining == null ? 0 : Math.max(0, Math.min(100, val))}%` }}
         />
@@ -128,6 +148,7 @@ function RouteCard({
   rows,
   low,
   now,
+  sources,
   subtitle,
   extraNote,
 }: {
@@ -135,6 +156,7 @@ function RouteCard({
   rows: LimitRow[];
   low: number;
   now: number;
+  sources?: SourceRow[];
   subtitle?: string;
   extraNote?: string;
 }) {
@@ -149,6 +171,11 @@ function RouteCard({
     const agy = agyWindows(common);
     primaryRows = [...agy.h5, ...agy.wk, ...agy.other];
   }
+
+  const agyHint =
+    route === 'antigravity' && common.some((r) => r.status === 'stale')
+      ? antigravityStaleHint(sources, Math.max(0, ...common.map((r) => r.checked || 0)) || null)
+      : null;
 
   return (
     <article className="limit-card card p-4 space-y-3" data-route={route}>
@@ -173,6 +200,12 @@ function RouteCard({
       {extraNote && (
         <div className="rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] text-[var(--text)]">
           {extraNote}
+        </div>
+      )}
+
+      {agyHint && (
+        <div className="rounded-lg border border-[var(--mid)]/35 bg-[var(--mid-soft)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+          {agyHint}
         </div>
       )}
 
@@ -283,9 +316,12 @@ function ResourceCard({
             <span className="text-[20px] font-semibold tabular">
               {amountText(res.amount, res.unit)}
             </span>
-            <span className="text-[12px] text-[var(--muted)]">
-              {res.unit === 'count' ? '회' : res.unit}
-            </span>
+            {unitLabel(res.unit) && (
+              <span className="text-[12px] text-[var(--muted)]">{unitLabel(res.unit)}</span>
+            )}
+            {res.unit === 'minor' && (res.amount ?? 0) > 0 && (
+              <span className="text-[11px] text-[var(--muted)]">통화 미확인</span>
+            )}
             {res.reported_total != null && res.amount != null && res.reported_total > res.amount && (
               <span className="text-[11px] text-[var(--muted)] tabular">
                 (전체 {amountText(res.reported_total, res.unit)})
@@ -652,7 +688,14 @@ export function QuotaView({
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {(!isMultiClaudeGroup ? activeRoutes : nonClaudeRoutes).map((route) => (
-            <RouteCard key={route} route={route} rows={byRoute.get(route) || []} low={low} now={now} />
+            <RouteCard
+              key={route}
+              route={route}
+              rows={byRoute.get(route) || []}
+              low={low}
+              now={now}
+              sources={limits.sources}
+            />
           ))}
 
           {dormantRoutes.length > 0 && (
@@ -662,7 +705,14 @@ export function QuotaView({
               </summary>
               <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
                 {dormantRoutes.map((route) => (
-                  <RouteCard key={route} route={route} rows={byRoute.get(route) || []} low={low} now={now} />
+                  <RouteCard
+                    key={route}
+                    route={route}
+                    rows={byRoute.get(route) || []}
+                    low={low}
+                    now={now}
+                    sources={limits.sources}
+                  />
                 ))}
               </div>
             </details>
