@@ -1,0 +1,603 @@
+export interface TokenMetrics {
+  uncached_input: number;
+  cached_input: number;
+  output: number;
+  cache_creation: number;
+  reasoning?: number;
+  cache_creation_5m?: number;
+  cache_creation_1h?: number;
+  cache_creation_unknown?: number;
+  cache_ttl_observed?: number;
+  cache_ttl_conflict?: number;
+  reasoning_observed?: number;
+  advisor_calls?: number;
+  total_tokens?: number;
+  recorded_tokens?: number;
+  supplemental_tokens?: number;
+  unclassified_tokens?: number;
+  residual_tokens?: number;
+  requests?: number;
+  cost?: number | null;
+  unpriced?: number;
+}
+
+export interface SourceRow {
+  name: string;
+  checked: number | null;
+  status: string;
+  detail: string;
+  last_success?: number | null;
+}
+
+export interface ClaudeAccount {
+  route: string;
+  label: string;
+  homes?: { kind: string; name?: string }[];
+  ended?: boolean;
+}
+
+export interface LimitTrend {
+  window_minutes: number;
+  available: boolean;
+  reason?: string;
+  start?: number;
+  end?: number;
+  observed_minutes?: number;
+  start_remaining?: number;
+  end_remaining?: number;
+  decrease_pp?: number;
+  per_hour?: number;
+}
+
+export interface LimitHistoryPoint {
+  checked: number;
+  remaining: number | null;
+  resets: number | null;
+  break_before?: boolean;
+  break_reason?: string | null;
+}
+
+export interface LimitDecreaseRow {
+  time: number;
+  decrease_pp: number | null;
+  observed_minutes: number;
+  intervals: number;
+}
+
+export interface LimitRow {
+  route: string;
+  bucket: string;
+  remaining: number | null;
+  resets: number | null;
+  checked: number | null;
+  source?: string;
+  status: string;
+  seconds_left: number | null;
+  display_name?: string | null;
+  account_label?: string | null;
+  blocked_by?: string | null;
+  scope?: {
+    role?: string;
+    group?: string;
+    label?: string;
+    identity_unverified?: boolean;
+    locked?: boolean;
+    reset_unparsed?: boolean;
+  };
+  history?: LimitHistoryPoint[];
+  history_source?: string;
+  trends?: LimitTrend[];
+  decreases?: LimitDecreaseRow[];
+}
+
+export interface ResourceRow {
+  id: string;
+  route: string;
+  kind: 'usage_credit' | 'api_credit' | 'reset' | string;
+  origin?: 'manual' | 'auto' | string;
+  label: string;
+  unit: string;
+  amount: number | null;
+  scope?: string | null;
+  model?: string | null;
+  expires?: number | null;
+  checked?: number | null;
+  revision?: number;
+  status?: string;
+  enabled?: boolean | null;
+  spend_remaining?: number | null;
+  spend_unlimited?: boolean | null;
+  auto_reload?: boolean | null;
+  linked_id?: string | null;
+}
+
+export interface LimitsResponse {
+  limits: LimitRow[];
+  resources: { accounts?: unknown[]; items?: ResourceRow[] } | ResourceRow[];
+  sources: SourceRow[];
+  claude_accounts: ClaudeAccount[];
+  low_percent?: number;
+  quota_hide_days?: number;
+  stale_seconds?: number;
+  now?: number;
+  collected_at?: number | null;
+}
+
+export interface OverviewPeriod {
+  start: string;
+  end_exclusive: string;
+  tokens: number;
+  requests: number;
+  cost: number | null;
+  cost_coverage: number | null;
+  prior: {
+    mode: string;
+    running: boolean;
+    complete: boolean;
+    current_tokens: number;
+    tokens: number;
+    cost: number | null;
+  } | null;
+  points: (number | null)[];
+}
+
+export interface OverviewRanked {
+  name: string;
+  route?: string;
+  tokens: number;
+  share: number | null;
+  cost: number | null;
+  cost_share: number | null;
+}
+
+export interface OverviewFact {
+  kind: string;
+  week?: string;
+  day?: string;
+  route?: string;
+  bucket?: string;
+  display_name?: string;
+  account_label?: string;
+  label?: string;
+  model?: string;
+  count?: number;
+  streak?: number;
+  hours?: number;
+  change_pct?: number;
+  tokens?: number;
+  ratio?: number;
+  cost?: number;
+  cost_share?: number;
+  token_share?: number;
+  start_hour?: number;
+  end_hour?: number;
+  share?: number;
+  monthly_usd?: number;
+  collected?: boolean;
+  month?: string;
+  value?: number;
+}
+
+export interface OverviewResponse {
+  generated: number;
+  collected_at: number | null;
+  today: OverviewPeriod;
+  week: OverviewPeriod;
+  recent: {
+    start: string;
+    end_exclusive: string;
+    days: string[];
+    tokens: number;
+    unallocated_tokens: number;
+    active_days: number;
+    cost: number | null;
+    services: { route: string; tokens: number; values: number[] }[];
+  };
+  models: OverviewRanked[];
+  projects: OverviewRanked[];
+  month: {
+    month: string;
+    partial: boolean;
+    price: number | null;
+    value: number | null;
+    ratio: number | null;
+    subscriptions: {
+      route: string;
+      label?: string | null;
+      monthly_usd: number;
+      value: number | null;
+      ratio: number | null;
+      tokens: number | null;
+    }[];
+  } | null;
+  facts: OverviewFact[];
+}
+
+export interface UsageRow extends TokenMetrics {
+  provider: string;
+  route: string;
+  model: string;
+  requests: number;
+  est_cost: number | null;
+}
+
+export interface UsageSeriesPoint {
+  time: string;
+  values: Record<string, TokenMetrics>;
+  range_start?: string;
+  range_end_exclusive?: string;
+  partial?: boolean;
+}
+
+export interface UsageSessionRow extends TokenMetrics {
+  session: string;
+  route: string;
+  project: string | null;
+  kind: string | null;
+  first_ts: number;
+  last_ts: number;
+  requests: number;
+  cost: number | null;
+  accounts?: string[];
+}
+
+export interface UsageProjectRow extends TokenMetrics {
+  project: string;
+  sessions: number;
+  last_ts: number;
+  requests: number;
+  cost: number | null;
+}
+
+export interface UsageEffortRow {
+  route: string;
+  model: string;
+  effort: string | null;
+  requests: number;
+  tokens: number;
+  output: number;
+  reasoning: number;
+  reasoning_observed: number;
+  cost: number | null;
+}
+
+export interface UsageSubscriptionRow {
+  route: string;
+  monthly_usd: number | null;
+  period_cost: number | null;
+  period_tokens: number | null;
+  monthly_equiv: number | null;
+  effective_usd: number | null;
+}
+
+export interface UsageResponse {
+  period: string;
+  start: string;
+  end_exclusive: string;
+  granularity: string;
+  labels: string[];
+  series: UsageSeriesPoint[];
+  rows: UsageRow[];
+  totals: TokenMetrics & { requests: number };
+  lifetime: TokenMetrics & { requests: number };
+  cost: {
+    period: number | null;
+    lifetime: number | null;
+    coverage: number | null;
+    lifetime_coverage: number | null;
+    cache_savings: number | null;
+    cache_estimated_tokens: number;
+    by_type: Record<string, number> | null;
+  };
+  prior: (TokenMetrics & {
+    mode: string;
+    running: boolean;
+    complete: boolean;
+    current_tokens: number;
+    cost: number | null;
+  }) | null;
+  compare: {
+    mode: string;
+    label: string;
+    start: string;
+    end_exclusive: string;
+    series: { time: string; compared_time: string; values: Record<string, TokenMetrics> }[];
+    elapsed: (TokenMetrics & { start: string; end_exclusive: string }) | null;
+  } | null;
+  heatmap: { dow: number; hour: number; tokens: number; requests: number; cost: number | null }[];
+  efforts: UsageEffortRow[];
+  subscriptions: UsageSubscriptionRow[];
+  reconciliation?: {
+    unallocated_tokens?: number;
+    origin_tokens?: Record<string, number>;
+    sources?: string[];
+  };
+  account_gap?: { route: string; total_gap: number; days: { day: string; account: number; local: number; gap: number }[] } | null;
+  unavailable_routes?: { route: string; observed?: boolean; observation_stale?: boolean }[];
+  sources: SourceRow[];
+  collected_at: number | null;
+  unpriced_models: string[];
+  project_budgets: Record<string, { tokens?: number | null; usd?: number | null }>;
+  project_aliases?: Record<string, string>;
+  project_month?: { month: string; projects: Record<string, { tokens: number; cost: number | null; priced_share: number | null }> } | null;
+  residual_label: string;
+  claude_accounts: ClaudeAccount[];
+  scope: string | null;
+  scope_options?: Record<string, string[]>;
+  insights?: {
+    quality: Record<string, unknown>;
+    cache: { rate: number | null; rows: { provider: string; route: string; model: string; rate: number | null }[]; series: { time: string; label: string; rate: number | null }[] };
+    comparison: {
+      status: string;
+      reason: string;
+      current?: number;
+      previous?: number;
+      delta?: number;
+      percent?: number | null;
+      contributions?: { provider: string; route: string; model: string; current: number; previous: number; delta: number }[];
+    };
+    month?: { total: number; projected: number | null; days_elapsed: number; days_in_month: number; alert_usd?: number | null } | null;
+  };
+  sessions?: UsageSessionRow[];
+  sessions_total?: number;
+  sessionless_requests?: number;
+  projects?: UsageProjectRow[];
+  calendar?: { day: string; tokens: number; requests: number; cost: number | null }[];
+  coverage?: string;
+  token_note?: string;
+}
+
+export interface SessionTreeNode {
+  kind: string;
+  route: string;
+  model: string;
+  requests: number;
+  advisor_calls: number;
+  tokens: number;
+  output: number;
+  reasoning: number;
+  cache_share: number | null;
+  children: SessionTreeNode[];
+}
+
+export interface SessionCacheHour {
+  hour: number;
+  requests: number;
+  tokens: number;
+  uncached_input: number;
+  cached_input: number;
+  cache_creation: number;
+  output: number;
+  cache_share: number | null;
+  avg_context: number | null;
+}
+
+export interface SessionDetailResponse {
+  session: string;
+  project?: string | null;
+  kind?: string | null;
+  first_ts?: number;
+  last_ts?: number;
+  requests?: number;
+  totals?: TokenMetrics;
+  cache_share?: number | null;
+  cost?: number | null;
+  models: (TokenMetrics & { route: string; model: string; requests: number; cost: number | null })[];
+  hours: { hour: number; requests: number; tokens: number }[];
+  cache_hours?: SessionCacheHour[];
+  efforts?: {
+    route: string;
+    model: string;
+    effort: string | null;
+    speed: string | null;
+    requests: number;
+    tokens: number;
+    output: number;
+    reasoning: number;
+    cost: number | null;
+  }[];
+  tree?: SessionTreeNode[];
+}
+
+export interface ProjectDetailResponse {
+  project: string;
+  aliases?: string[];
+  days: number;
+  start: string;
+  models: { route: string; model: string; tokens: number; requests: number; cost: number | null }[];
+  daily: { day: string; tokens: number; requests: number }[];
+  sessions: { session: string; route: string; tokens: number; requests: number; first_ts: number; last_ts: number }[];
+  month: {
+    month: string;
+    days_elapsed: number;
+    days_in_month: number;
+    tokens: number;
+    cost: number | null;
+    projected_tokens: number | null;
+    projected_cost: number | null;
+    budget_ratio?: number | null;
+    projected_budget_ratio?: number | null;
+    budget?: { tokens?: number | null; usd?: number | null };
+  };
+}
+
+export interface ReportsResponse {
+  reports: WeeklyReport[];
+  this_week: WeeklyReport | null;
+  months: MonthlyReport[];
+}
+
+export interface WeeklyReport {
+  start: string;
+  end: string;
+  generated?: number;
+  tokens?: number;
+  requests?: number;
+  cost?: number | null;
+  totals?: { tokens?: number; requests?: number; cost?: number | null; cache_share?: number | null };
+  routes?: { route: string; tokens: number; change_pct: number | null; cost?: number | null }[];
+  models?: { model: string; route?: string; tokens: number; cost?: number | null }[];
+  projects?: { project: string; tokens: number; cost?: number | null }[];
+  exhausted?: { route: string; bucket: string; count: number; display_name?: string; account_label?: string }[];
+  quota_use?: { route: string; bucket: string; zero_hours?: number; streak?: number; display_name?: string; account_label?: string }[];
+  facts?: OverviewFact[];
+}
+
+export interface MonthlyReport {
+  month: string;
+  partial?: boolean;
+  totals?: { tokens?: number; requests?: number; cost?: number | null };
+  subscriptions?: {
+    route: string;
+    label?: string | null;
+    monthly_usd: number;
+    value: number | null;
+    ratio: number | null;
+    tokens: number | null;
+  }[];
+}
+
+export interface ConfigResponse {
+  subscription_routes: string[];
+  subscription_prices: Record<string, number>;
+  subscription_price_history: Record<string, unknown>;
+  ended_subscriptions: Record<string, { since?: number }>;
+  claude_accounts: ClaudeAccount[];
+  claude_account_names: Record<string, string>;
+  notify: {
+    channels: Record<string, boolean | null>;
+    events: Record<string, boolean>;
+    quiet: [number, number] | null;
+  };
+  residual_label: string | null;
+  project_budgets: Record<string, { tokens?: number | null; usd?: number | null }>;
+  project_aliases: Record<string, string>;
+  raw_projects: string[];
+  model_usage_30d: Record<string, number>;
+  thresholds: Record<string, number>;
+  pricing: Record<string, unknown>;
+  refresh_seconds: number;
+  value_alert_usd: number | null;
+  upcoming: Record<string, unknown>;
+  today: string;
+  pricing_origins: Record<string, string>;
+  pricing_builtin: string[];
+  models: { model: string; provider: string; rate: Record<string, number> | null; key: string | null }[];
+}
+
+export interface SystemDiagnosticsResponse {
+  database: {
+    bytes: number;
+    wal_bytes: number;
+    schema_version: number;
+    table_counts: Record<string, number>;
+  };
+  backups: {
+    count: number;
+    total_bytes: number;
+    latest: { ts?: number; ok?: boolean; file?: string; size?: number; error?: string };
+    files: { name: string; bytes: number; mtime: number }[];
+    manual_backup_at: number;
+  };
+  hooks: {
+    status: string;
+    detail: string;
+    checked: number | null;
+    repair_needed: boolean;
+    repair_command: string;
+  };
+  refresh: {
+    requested: number;
+    completed: number;
+    request_id: number;
+    completed_id: number;
+    pending_targets: string[] | null;
+  };
+  available_targets: string[];
+}
+
+export interface SimulatorResponse {
+  period: string;
+  start: string;
+  end_exclusive: string;
+  elapsed_days: number;
+  total_tokens: number;
+  priced_tokens: number;
+  coverage: number | null;
+  baseline_api_period: number | null;
+  simulated_api_period: number | null;
+  baseline_api_monthly: number | null;
+  simulated_api_monthly: number | null;
+  savings_period: number | null;
+  savings_monthly: number | null;
+  savings_pct: number | null;
+  subscription_monthly: number | null;
+  subscription_period: number | null;
+  baseline_vs_subscription: {
+    api_monthly: number | null;
+    subscription_monthly: number | null;
+    delta_monthly: number | null;
+    ratio: number | null;
+    verdict: 'subscription_cheaper' | 'api_cheaper' | 'equal' | 'insufficient_data';
+  };
+  simulated_vs_subscription: {
+    api_monthly: number | null;
+    subscription_monthly: number | null;
+    delta_monthly: number | null;
+    ratio: number | null;
+    verdict: 'subscription_cheaper' | 'api_cheaper' | 'equal' | 'insufficient_data';
+  };
+  by_route: {
+    route: string;
+    tokens: number;
+    subscription_monthly: number | null;
+    baseline_api_period: number | null;
+    simulated_api_period: number | null;
+    baseline_api_monthly: number | null;
+    simulated_api_monthly: number | null;
+  }[];
+  breakdown: {
+    from_model: string;
+    to_model: string;
+    ratio: number;
+    shifted_tokens: number;
+    baseline_cost: number;
+    simulated_cost: number;
+    delta_cost: number;
+    target_priced: boolean;
+  }[];
+  unpriced_targets: string[];
+}
+
+export interface CodexActivityResponse {
+  available?: boolean;
+  items: {
+    key: string;
+    kind: string;
+    state: string;
+    title: string;
+    repo?: string | null;
+    created_at?: number | null;
+    updated_at?: number | null;
+    credits?: number | null;
+  }[];
+  total: number;
+  page: number;
+  pages: number;
+  counts?: Record<string, number>;
+}
+
+export interface CodexConsumptionResponse {
+  available?: boolean;
+  days: number;
+  daily?: { day: string; credits?: number; weekly_limit_percent?: number; five_hour_limit_percent?: number }[];
+  groups?: {
+    model?: string;
+    reasoning_effort?: string;
+    speed?: string;
+    weekly_limit_percent?: number;
+    five_hour_limit_percent?: number;
+    balance_usage_credits?: number;
+  }[];
+  threads?: { key: string; title?: string; credits?: number; weekly_limit_percent?: number; five_hour_limit_percent?: number }[];
+}

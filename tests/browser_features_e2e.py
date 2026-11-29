@@ -1,0 +1,78 @@
+"""End-to-end Playwright verification of the 5 new features in the React dashboard."""
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_support import fixture_page, watch_csp
+
+URL = 'https://dashboard.test/'
+
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    page = browser.new_page(service_workers='block', viewport={'width': 1440, 'height': 960})
+    fixture_page(page)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    watch_csp(page, errors)
+
+    assert page.goto(URL).status == 200
+    expect(page.locator('#view-overview')).to_be_visible()
+
+    # 1. Session deep analysis drawer
+    page.locator('#tab-usage').click()
+    page.get_by_role('tab', name='프로젝트 · 세션').click()
+    expect(page.get_by_role('heading', name='상위 세션 (심층 분석)')).to_be_visible()
+    page.locator('button.mono').first.click()
+    expect(page.get_by_role('heading', name='세션 심층 분석')).to_be_visible()
+    expect(page.get_by_role('heading', name='호출 트리 (메인 · 서브 에이전트 · Advisor)')).to_be_visible()
+    expect(page.get_by_role('heading', name='시간대별 캐시 적중률 · 평균 컨텍스트')).to_be_visible()
+    page.keyboard.press('Escape')
+
+    # 2. Cost & Subscription Simulator
+    page.get_by_role('tab', name='효율 · 패턴 · 시뮬레이터').click()
+    expect(page.locator('#simulator-panel')).to_be_visible()
+    page.get_by_role('button', name='대체 규칙 추가').click()
+    expect(page.get_by_text('현재 월 환산 API 비용')).to_be_visible()
+    expect(page.get_by_text('대체 후 월 환산 API 비용')).to_be_visible()
+
+    # 3. Manual resource 2-step modal
+    page.locator('#tab-quota').click()
+    page.locator('#btn-add-resource').click()
+    page.get_by_placeholder('예: 프로모션 크레딧').fill('E2E 테스트 크레딧')
+    page.get_by_placeholder('50').fill('25')
+    page.get_by_role('button', name='저장', exact=True).click()
+    expect(page.get_by_text('E2E 테스트 크레딧')).to_be_visible()
+
+    # 4. Diagnostics operational controls (DB/WAL, manual backup, selective refresh)
+    page.locator('#btn-status').click()
+    expect(page.get_by_text('스키마 v')).to_be_visible()
+    page.locator('#btn-manual-backup').click()
+    expect(page.get_by_text('백업 완료:')).to_be_visible()
+    page.locator('#selective-refresh-target').select_option('local')
+    page.locator('#btn-selective-refresh').click()
+
+    # 5. Settings categorized tabs: Project aliases + JSON export/import
+    page.locator('#btn-settings').click()
+    expect(page.locator('#settings-dialog')).to_be_visible()
+    page.get_by_role('button', name='구독 · 예산 · 별칭').click()
+    expect(page.locator('#project-aliases-section')).to_be_visible()
+    page.get_by_role('button', name='별칭 추가').click()
+    page.get_by_placeholder('원본 폴더명').last.fill('fixture-project')
+    page.get_by_placeholder('통합 프로젝트명').last.fill('Unified Project')
+    page.get_by_role('button', name='별칭 저장').click()
+    expect(page.get_by_text('프로젝트 별칭을 저장했습니다.')).to_be_visible()
+
+    # Export/import tab
+    page.get_by_role('button', name='백업 · 복원').click()
+    expect(page.locator('#btn-export-config')).to_be_visible()
+    page.locator('#import-config-textarea').fill('{"format":"llm-usage-config-v1","settings":{"refresh_seconds":180}}')
+    page.locator('#btn-import-config').click()
+    expect(page.get_by_text('설정·단가 JSON을 가져왔습니다.')).to_be_visible()
+    page.keyboard.press('Escape')
+
+    # Verify merged alias shows up in Overview
+    page.locator('#tab-overview').click()
+    expect(page.get_by_text('Unified Project')).to_be_visible()
+
+    assert not errors, errors
+    browser.close()
+print('React features E2E passed')

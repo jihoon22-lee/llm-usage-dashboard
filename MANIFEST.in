@@ -1,5 +1,6 @@
 include README.md LICENSE pyproject.toml
-recursive-include llm_usage *.py *.js *.css *.html *.json *.svg *.png
+recursive-include llm_usage *.py *.js *.css *.html *.json *.svg *.png *.woff2
+prune frontend
 prune tests
 prune docs
 prune packaging

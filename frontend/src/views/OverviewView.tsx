@@ -1,0 +1,312 @@
+import { ArrowUpRight, AlertCircle } from 'lucide-react';
+import { MiniSparkline, QuotaRing } from '../components/Charts';
+import {
+  availability,
+  compact,
+  fmt,
+  levelOf,
+  pctChange,
+  percent,
+  priorChange,
+  quotaLabel,
+  quotaValue,
+  ROUTE_NAMES,
+  serviceFull,
+  soon,
+  usable,
+  usd,
+  weekName,
+} from '../lib/format';
+import type { LimitsResponse, OverviewFact, OverviewResponse } from '../lib/types';
+
+function factText(f: OverviewFact): string {
+  switch (f.kind) {
+    case 'exhausted':
+      return `${weekName(f.week || '')} ${quotaLabel({ route: f.route || '', bucket: f.bucket || '', display_name: f.display_name, account_label: f.account_label })} ${f.count}회 소진${f.streak && f.streak >= 2 ? ` (연속 ${f.streak}주)` : ''}`;
+    case 'zero_hours':
+      return `${weekName(f.week || '')} ${quotaLabel({ route: f.route || '', bucket: f.bucket || '', display_name: f.display_name, account_label: f.account_label })} 0% 유지 ${Number(f.hours || 0).toFixed(1)}시간`;
+    case 'service_change':
+      return `${weekName(f.week || '')} ${ROUTE_NAMES[f.route || ''] || f.route} 사용량 ${pctChange(f.change_pct)} (${compact(f.tokens)})`;
+    case 'cost_share':
+      return `${f.model}이(가) 최근 30일 정가 환산 비용의 ${percent(f.cost_share)} 차지 (토큰 비중 ${percent(f.token_share)})`;
+    case 'idle_subscription':
+      return `${serviceFull(f.route || '')} (${usd(f.monthly_usd)}/월) 최근 30일 사용 기록 없음`;
+    case 'value_below_price':
+      return `${f.month} ${f.label || serviceFull(f.route || '')} 정가 환산 ${usd(f.value)} / 구독료 ${usd(f.monthly_usd)} (${Number(f.ratio || 0).toFixed(2)}배)`;
+    case 'peak_day':
+      return `최근 30일 최대 사용일 ${f.day} (${compact(f.tokens)}, 일평균의 ${Number(f.ratio || 0).toFixed(1)}배)`;
+    case 'peak_hours':
+      return `최근 30일 ${String(f.start_hour).padStart(2, '0')}~${String(f.end_hour).padStart(2, '0')}시(KST) 구간에 사용량 ${percent(f.share)} 집중`;
+    default:
+      return f.kind;
+  }
+}
+
+export function OverviewView({
+  overview,
+  limits,
+  onOpenQuota,
+  onOpenUsageScope,
+  onOpenProject,
+}: {
+  overview: OverviewResponse | null;
+  limits: LimitsResponse | null;
+  onOpenQuota: () => void;
+  onOpenUsageScope: (scope: string) => void;
+  onOpenProject: (name: string) => void;
+}) {
+  if (!overview) {
+    return (
+      <section id="view-overview" data-view="overview" className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="card h-32 animate-pulse bg-[var(--surface-2)]" />
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  const lowThreshold = limits?.low_percent ?? 15;
+  const activeLimitRoutes = new Map<string, LimitsResponse['limits']>();
+  for (const row of limits?.limits || []) {
+    if (row.status === 'ended') continue;
+    const list = activeLimitRoutes.get(row.route) || [];
+    list.push(row);
+    activeLimitRoutes.set(row.route, list);
+  }
+
+  const kpis = [
+    {
+      title: '오늘',
+      period: 'today',
+      data: overview.today,
+      sub: priorChange(overview.today.prior, 'today', overview.today.prior?.current_tokens, overview.today.prior?.tokens),
+    },
+    {
+      title: '이번 주',
+      period: 'week',
+      data: overview.week,
+      sub: priorChange(overview.week.prior, '7d', overview.week.prior?.current_tokens, overview.week.prior?.tokens, '지난주'),
+    },
+    {
+      title: '최근 30일',
+      period: '30d',
+      data: {
+        tokens: overview.recent.tokens,
+        requests: 0,
+        cost: overview.recent.cost,
+        points: overview.recent.days.map((_, idx) =>
+          overview.recent.services.reduce((s, svc) => s + (svc.values[idx] || 0), 0)
+        ),
+      },
+      sub: `활동일 ${overview.recent.active_days}일 / 30일`,
+    },
+  ];
+
+  return (
+    <section id="view-overview" data-view="overview" className="space-y-6">
+      {/* Period KPI Row */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        {kpis.map((kpi) => (
+          <article key={kpi.title} className="card p-4 flex flex-col justify-between gap-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[12px] font-medium text-[var(--muted)]">{kpi.title}</p>
+                <p className="mt-1 text-[24px] font-semibold tracking-tight tabular text-[var(--text)]" title={fmt(kpi.data.tokens)}>
+                  {compact(kpi.data.tokens)}
+                </p>
+              </div>
+              <div className="text-right">
+                <span className="text-[13px] font-medium tabular text-[var(--text-secondary)]">
+                  {usd(kpi.data.cost)}
+                </span>
+                {kpi.data.requests > 0 && (
+                  <p className="text-[11px] tabular text-[var(--muted)]">{fmt(kpi.data.requests)}회</p>
+                )}
+              </div>
+            </div>
+            <MiniSparkline points={kpi.data.points} label={`${kpi.title} 추이`} />
+            <p className="text-[11px] text-[var(--muted)]">{kpi.sub || '기록 집계 기준'}</p>
+          </article>
+        ))}
+      </div>
+
+      {/* Live Quota Summary Strip */}
+      {activeLimitRoutes.size > 0 && (
+        <section className="card p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[14px] font-semibold">실시간 구독 한도 요약</h2>
+            <button
+              type="button"
+              onClick={onOpenQuota}
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer bg-transparent border-0 p-0"
+            >
+              한도 상세 보기
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[...activeLimitRoutes.entries()].map(([route, rows]) => {
+              const tightest = availability(rows) || rows[0];
+              const val = usable(tightest);
+              const lvl = levelOf(val, lowThreshold);
+              return (
+                <button
+                  key={route}
+                  type="button"
+                  onClick={onOpenQuota}
+                  className="card-subtle p-3 flex items-center gap-3 text-left hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                >
+                  <QuotaRing row={tightest} low={lowThreshold} size={38} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[12px] font-semibold text-[var(--text)]">{serviceFull(route)}</div>
+                    <div className="flex items-baseline gap-2 mt-0.5">
+                      <span className={`text-[15px] font-semibold tabular ${lvl === 'low' ? 'text-[var(--low)]' : lvl === 'mid' ? 'text-[var(--mid)]' : 'text-[var(--text)]'}`}>
+                        {quotaValue(tightest)}
+                      </span>
+                      <span className="truncate text-[11px] text-[var(--muted)]">
+                        {soon(tightest.seconds_left)}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Top Models & Top Projects */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <section className="card p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[14px] font-semibold">최근 30일 주요 모델</h2>
+            <span className="text-[11px] text-[var(--muted)]">클릭 시 필터 적용</span>
+          </div>
+          {overview.models.length === 0 ? (
+            <p className="text-[12px] text-[var(--muted)]">최근 30일 사용 기록이 없습니다.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>모델</th>
+                    <th className="num">토큰</th>
+                    <th className="num">비중</th>
+                    <th className="num">정가 환산</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overview.models.map((m) => (
+                    <tr key={m.name}>
+                      <td>
+                        <button
+                          type="button"
+                          onClick={() => onOpenUsageScope(`model:${m.name}`)}
+                          className="font-medium text-[var(--text)] hover:text-[var(--accent)] cursor-pointer bg-transparent border-0 p-0 text-left"
+                        >
+                          {m.name}
+                        </button>
+                      </td>
+                      <td className="num">{compact(m.tokens)}</td>
+                      <td className="num text-[var(--muted)]">{percent(m.share)}</td>
+                      <td className="num">{usd(m.cost)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="card p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[14px] font-semibold">최근 30일 주요 프로젝트</h2>
+            <span className="text-[11px] text-[var(--muted)]">클릭 시 프로젝트 상세</span>
+          </div>
+          {overview.projects.length === 0 ? (
+            <p className="text-[12px] text-[var(--muted)]">기록된 프로젝트가 없습니다.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>프로젝트</th>
+                    <th className="num">토큰</th>
+                    <th className="num">비중</th>
+                    <th className="num">정가 환산</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overview.projects.map((p) => (
+                    <tr key={p.name}>
+                      <td>
+                        <button
+                          type="button"
+                          onClick={() => onOpenProject(p.name)}
+                          className="font-medium text-[var(--text)] hover:text-[var(--accent)] cursor-pointer bg-transparent border-0 p-0 text-left"
+                        >
+                          {p.name}
+                        </button>
+                      </td>
+                      <td className="num">{compact(p.tokens)}</td>
+                      <td className="num text-[var(--muted)]">{percent(p.share)}</td>
+                      <td className="num">{usd(p.cost)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Month Value + Observed Facts */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {overview.month && (
+          <section className="card p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[14px] font-semibold">{overview.month.month} 구독 효율 정산</h2>
+              {overview.month.ratio != null && (
+                <span className={`badge ${overview.month.ratio >= 1 ? 'badge-ok' : 'badge-mid'}`}>
+                  구독료 대비 {overview.month.ratio.toFixed(2)}배
+                </span>
+              )}
+            </div>
+            <div className="flex items-baseline gap-4 text-[13px] text-[var(--text-secondary)]">
+              <span>정가 환산 <strong className="text-[var(--text)] tabular">{usd(overview.month.value)}</strong></span>
+              <span>구독료 합계 <strong className="text-[var(--text)] tabular">{usd(overview.month.price)}</strong></span>
+            </div>
+            <div className="space-y-2">
+              {overview.month.subscriptions.map((s) => (
+                <div key={s.route} className="flex items-center justify-between text-[12px] border-t border-[var(--border)] pt-2">
+                  <span className="font-medium">{s.label || serviceFull(s.route)}</span>
+                  <span className="tabular text-[var(--text-secondary)]">
+                    {usd(s.value)} / {usd(s.monthly_usd)} {s.ratio != null ? `(${s.ratio.toFixed(2)}×)` : ''}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section className={`card p-4 space-y-3 ${overview.month ? '' : 'lg:col-span-2'}`}>
+          <h2 className="text-[14px] font-semibold">관측된 주요 사실</h2>
+          {overview.facts.length === 0 ? (
+            <p className="text-[12px] text-[var(--muted)]">특이 사항이 관측되지 않았습니다.</p>
+          ) : (
+            <ul className="space-y-2">
+              {overview.facts.map((fact, idx) => (
+                <li key={idx} className="flex items-start gap-2 text-[13px] text-[var(--text-secondary)]">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
+                  <span>{factText(fact)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    </section>
+  );
+}

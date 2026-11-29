@@ -20,3 +20,5 @@ backups/
 build/
 dist/
 .pytest_cache/
+frontend/node_modules/
+llm_usage/web/dist/

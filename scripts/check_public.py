@@ -38,6 +38,8 @@ for name in filter(None, tracked):
         '.lock',
         '.js',
         '.mjs',
+        '.ts',
+        '.tsx',
         '.html',
         '.css',
     }:

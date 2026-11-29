@@ -50,7 +50,7 @@ class CompressionTests(unittest.TestCase):
 
     def test_zstd_and_gzip_compression_and_etag_on_assets(self):
         res_zstd = self.client.get(
-            '/assets/format.js',
+            '/sw.js',
             headers={**self.headers, 'Accept-Encoding': 'gzip, zstd'},
             environ_overrides=self.env,
         )
@@ -58,10 +58,10 @@ class CompressionTests(unittest.TestCase):
         self.assertEqual(res_zstd.headers.get('Content-Encoding'), 'zstd')
         self.assertIn('Accept-Encoding', res_zstd.headers.get('Vary', ''))
         decompressed = _zstd.decompress(res_zstd.data)
-        self.assertIn(b'const compact=', decompressed)
+        self.assertIn(b'llm-usage-v2', decompressed)
 
         res_gzip = self.client.get(
-            '/assets/format.js',
+            '/sw.js',
             headers={**self.headers, 'Accept-Encoding': 'gzip'},
             environ_overrides=self.env,
         )

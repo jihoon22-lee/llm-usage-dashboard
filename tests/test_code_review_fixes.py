@@ -355,16 +355,23 @@ class PythonJsParityTests(unittest.TestCase):
             {'route': 'opencode-go', 'bucket': 'monthly'},
             {'route': 'codex', 'bucket': 'custom', 'scope': {'role': 'model'}},
         ]
-        format_js = Path(__file__).resolve().parent.parent / 'llm_usage/web/format.js'
+        format_ts = Path(__file__).resolve().parent.parent / 'frontend/src/lib/format.ts'
+        if not format_ts.is_file() or not shutil.which('node'):
+            self.skipTest('frontend/src/lib/format.ts or node unavailable')
+        ver = subprocess.run(['node', '-v'], capture_output=True, text=True, check=True).stdout.strip().lstrip('v')
+        if int(ver.split('.', 1)[0]) < 22:
+            self.skipTest(f'node {ver} does not support native TypeScript stripping')
         script = (
-            "const fs=require('fs'),vm=require('vm');"
-            f"const src=fs.readFileSync({json.dumps(str(format_js))},'utf8');"
-            "const f=vm.runInNewContext(src+';({quotaLabel,modelQuota})',"
-            "{Intl,Date,Math,Number,String,Set,Map,JSON,RegExp,Object,Array});"
+            f"import {{ quotaLabel, modelQuota }} from {json.dumps(format_ts.as_uri())};"
             f"const rows={json.dumps(rows)};"
-            "console.log(JSON.stringify(rows.map(r=>({label:f.quotaLabel(r),model:f.modelQuota(r)}))));"
+            "console.log(JSON.stringify(rows.map(r=>({label:quotaLabel(r),model:modelQuota(r)}))));"
         )
-        proc = subprocess.run(['node', '-e', script], capture_output=True, text=True, check=True)
+        proc = subprocess.run(
+            ['node', '--input-type=module', '-e', script],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         js_results = json.loads(proc.stdout)
         for row, js in zip(rows, js_results):
             with self.subTest(row=row):
