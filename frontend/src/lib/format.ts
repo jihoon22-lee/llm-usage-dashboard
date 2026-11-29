@@ -1,0 +1,512 @@
+/**
+ * Pure formatting, labels, and quota arithmetic helpers.
+ * Mirrors llm_usage/notify.py quota labels 1:1 and is unit-tested in Vitest.
+ */
+
+import type { ClaudeAccount, LimitRow, SourceRow, TokenMetrics } from './types';
+
+export const NAMES: Record<string, string> = {
+  codex: 'OpenAI / Codex',
+  'claude-code': 'Anthropic / Claude Code',
+  antigravity: 'Google / Antigravity',
+  'opencode-go': 'OpenCode Go',
+  devin: 'Cognition / Devin',
+};
+
+export const ROUTE_NAMES: Record<string, string> = {
+  ...NAMES,
+  opencode: 'OpenCode',
+};
+
+export const SHORT_SERVICE: Record<string, string> = {
+  codex: 'Codex',
+  'claude-code': 'Claude',
+  antigravity: 'Antigravity',
+  'opencode-go': 'OpenCode Go',
+  devin: 'Devin',
+  opencode: 'OpenCode',
+};
+
+export const STATUSES: Record<string, string> = {
+  fresh: '최근 확인',
+  stale: '오래된 값',
+  error: '수집 실패',
+  unavailable: '미제공',
+  ended: '구독 없음',
+  ok: '수집 완료',
+  partial: '일부 미수집',
+  idle: '미사용',
+};
+
+export const KIND_NAMES: Record<string, string> = {
+  main: '메인',
+  sub: '서브 에이전트',
+  advisor: 'Advisor',
+  fork: '포크',
+  unattributed: '미귀속',
+};
+
+export const BUCKET_NAMES: Record<string, string> = {
+  five_hour: '5시간',
+  seven_day: '주간',
+  seven_day_opus: 'Opus 주간',
+  seven_day_sonnet: 'Sonnet 주간',
+  seven_day_oauth_apps: '앱 주간',
+  seven_day_cowork: 'Cowork 주간',
+  seven_day_omelette: '추가 주간 한도',
+  seven_day_overage_included: '추가 포함량 주간',
+  rolling: '5시간',
+  daily: '일간',
+  weekly: '주간',
+  monthly: '월간',
+};
+
+export const SCOPE_LABELS: Record<string, string> = {
+  route: '서비스',
+  provider: '제작사',
+  model: '모델',
+  project: '프로젝트',
+  account: 'Claude 계정',
+};
+
+export const RESIDUAL = '/account-residual';
+export const RESIDUAL_DEFAULT = '로컬 미기록';
+
+export const ROUTE_SLOTS: Record<string, number> = {
+  codex: 0,
+  'claude-code': 1,
+  devin: 2,
+  antigravity: 3,
+  opencode: 4,
+  'opencode-go': 5,
+};
+
+export const PROVIDER_SLOTS: Record<string, number> = {
+  OpenAI: 0,
+  Anthropic: 1,
+  Cognition: 2,
+  Google: 3,
+};
+
+let claudeAccountList: ClaudeAccount[] = [];
+let claudeAccountLabels: Record<string, string> = {};
+let residualName = RESIDUAL_DEFAULT;
+
+export function setClaudeAccounts(list: ClaudeAccount[] | undefined): boolean {
+  const before = JSON.stringify(claudeAccountLabels);
+  claudeAccountList = Array.isArray(list) ? list : [];
+  claudeAccountLabels = multiClaude()
+    ? Object.fromEntries(claudeAccountList.map((a) => [a.route, a.label]))
+    : {};
+  return JSON.stringify(claudeAccountLabels) !== before;
+}
+
+export function multiClaude(): boolean {
+  return claudeAccountList.some((a) => a.route !== 'claude-code');
+}
+
+export function setResidualName(name: string | null | undefined): void {
+  residualName = typeof name === 'string' && name.trim() ? name.trim() : RESIDUAL_DEFAULT;
+}
+
+export function residualText(v: string): string {
+  return v === RESIDUAL ? residualName : v;
+}
+
+export function familyOf(route: string): string {
+  return typeof route === 'string' && route.startsWith('claude-code') ? 'claude-code' : route;
+}
+
+export function accountLabel(route: string): string | null {
+  if (route === 'claude-code:unknown') return '계정 미확인';
+  return claudeAccountLabels[route] || null;
+}
+
+export function serviceFull(route: string): string {
+  const base = ROUTE_NAMES[familyOf(route)] || route;
+  const label = familyOf(route) === 'claude-code' ? accountLabel(route) : null;
+  return label ? `${base} · ${label}` : base;
+}
+
+export function serviceShort(route: string, label?: string | null): string {
+  const base = SHORT_SERVICE[familyOf(route)] || route;
+  const name = label ?? accountLabel(route);
+  return familyOf(route) === 'claude-code' && name ? `${base}(${name})` : base;
+}
+
+export function fmt(v: number | null | undefined): string {
+  return Number(v || 0).toLocaleString('ko-KR');
+}
+
+export function compact(v: number | null | undefined): string {
+  return Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 }).format(v || 0);
+}
+
+export function fmtBytes(bytes: number | null | undefined): string {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function amountText(v: number | null | undefined, unit: string): string {
+  const n = Number(v);
+  if (v == null || !Number.isFinite(n)) return '—';
+  const digits =
+    unit === 'count' || unit === 'KRW' || unit === 'JPY' || (unit === 'credit' && Math.abs(n) >= 100) ? 0 : 2;
+  return n.toLocaleString('ko-KR', { maximumFractionDigits: digits });
+}
+
+export function shortId(id: string | null | undefined): string {
+  const s = String(id ?? '');
+  return s.length > 12 ? `${s.slice(0, 8)}…${s.slice(-4)}` : s;
+}
+
+export function when(t: number | null | undefined): string {
+  if (!t) return '확인 기록 없음';
+  return new Date(t * 1000).toLocaleString('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+export function left(s: number | null | undefined): string {
+  if (s == null) return '초기화 정보 미제공';
+  if (s <= 0) return '초기화 경과 · 재확인 대기';
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  return `${days ? `${days}일 ` : ''}${hours}시간 ${mins}분 남음`;
+}
+
+export function soon(s: number | null | undefined): string {
+  if (s == null) return '미제공';
+  if (s <= 0) return '재확인 대기';
+  if (s < 3600) return `${Math.max(1, Math.floor(s / 60))}분`;
+  if (s < 86400) return `${Math.floor(s / 3600)}시간 ${Math.floor((s % 3600) / 60)}분`;
+  return `${Math.floor(s / 86400)}일 ${Math.floor((s % 86400) / 3600)}시간`;
+}
+
+export function kstToday(now = Date.now()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(now));
+}
+
+export function usd(v: number | null | undefined): string {
+  if (v == null) return '—';
+  return '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 });
+}
+
+export function percent(v: number | null | undefined): string {
+  return v == null ? '—' : `${Number(v).toFixed(1)}%`;
+}
+
+export function pctChange(v: number | null | undefined): string {
+  return v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(0)}%`;
+}
+
+export function total(v: Partial<TokenMetrics> | null | undefined): number {
+  if (!v) return 0;
+  return (
+    v.total_tokens ??
+    (v.uncached_input || 0) + (v.cached_input || 0) + (v.output || 0) + (v.cache_creation || 0)
+  );
+}
+
+export function reasoningKnown(v: Partial<TokenMetrics>): boolean {
+  return (v.reasoning_observed || 0) > 0 || (v.reasoning || 0) > 0;
+}
+
+export function cacheTTLText(v: Partial<TokenMetrics>): string {
+  return [
+    v.cache_ttl_observed || v.cache_creation_5m ? `5분 ${compact(v.cache_creation_5m)}` : '',
+    v.cache_ttl_observed || v.cache_creation_1h ? `1시간 ${compact(v.cache_creation_1h)}` : '',
+    v.cache_creation_unknown ? `TTL 미확인 ${compact(v.cache_creation_unknown)}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+export function agyBucket(bucket: string): { family: string; window: string; suffix: string } | null {
+  const m = /^(gemini|3p)(?:-([a-z0-9-]+?))?-(5h|weekly)(?:-(\d+))?$/.exec(bucket || '');
+  if (!m) return null;
+  return {
+    family: m[1] === '3p' ? '3rd party' : 'Gemini',
+    window: m[3] === '5h' ? '5시간' : '주간',
+    suffix: [m[2], m[4]].filter(Boolean).join(' '),
+  };
+}
+
+export function bucketName(r: Pick<LimitRow, 'route' | 'bucket' | 'display_name'>): string {
+  const agy = r.route === 'antigravity' ? agyBucket(r.bucket) : null;
+  if (agy) return agy.family + (agy.suffix ? ` ${agy.suffix}` : '');
+  if (BUCKET_NAMES[r.bucket]) return BUCKET_NAMES[r.bucket];
+  if (r.display_name && r.display_name !== r.bucket) return r.display_name;
+  const model = /^seven_day_([a-z0-9]+(?:_[a-z0-9]+)*)$/.exec(r.bucket || '');
+  if (model) {
+    return (
+      model[1]
+        .split('_')
+        .map((w) => w[0].toUpperCase() + w.slice(1))
+        .join(' ') + ' 주간'
+    );
+  }
+  return r.display_name || r.bucket;
+}
+
+export function modelQuota(r: Pick<LimitRow, 'route' | 'bucket' | 'scope'>): boolean {
+  return (
+    ['model', 'unknown'].includes(r.scope?.role || '') ||
+    (r.route === 'codex' && r.bucket.includes(' · ') && r.bucket.split(' · ')[0] !== 'codex') ||
+    (familyOf(r.route) === 'claude-code' && r.bucket.startsWith('seven_day_'))
+  );
+}
+
+export function quotaLabel(r: Pick<LimitRow, 'route' | 'bucket' | 'display_name' | 'account_label'>): string {
+  const agy = r.route === 'antigravity' ? agyBucket(r.bucket) : null;
+  if (agy) return `Antigravity ${agy.window} ${agy.family}${agy.suffix ? ` ${agy.suffix}` : ''}`;
+  const sv = SHORT_SERVICE[familyOf(r.route)] || r.route;
+  const bn = bucketName(r);
+  return bn.startsWith(sv) ? bn : `${serviceShort(r.route, r.account_label)} ${bn}`;
+}
+
+export function quotaValue(r: Pick<LimitRow, 'remaining' | 'blocked_by'>): string {
+  return r.blocked_by ? '사용 불가' : percent(r.remaining);
+}
+
+export function usable(r: Pick<LimitRow, 'remaining' | 'blocked_by'>): number {
+  return r.blocked_by ? 0 : r.remaining ?? 0;
+}
+
+export function levelOf(v: number, low = 15): 'ok' | 'mid' | 'low' {
+  return v <= low ? 'low' : v <= 50 ? 'mid' : 'ok';
+}
+
+export function agyWindows(rows: LimitRow[]): { h5: LimitRow[]; wk: LimitRow[]; other: LimitRow[] } {
+  const pick = (win: string) =>
+    rows
+      .filter((r) => agyBucket(r.bucket)?.window === win)
+      .sort(
+        (a, b) =>
+          Number(agyBucket(a.bucket)?.family !== 'Gemini') - Number(agyBucket(b.bucket)?.family !== 'Gemini')
+      );
+  return {
+    h5: pick('5시간'),
+    wk: pick('주간'),
+    other: rows.filter((r) => !agyBucket(r.bucket)),
+  };
+}
+
+export function availability(rows: LimitRow[]): LimitRow | null {
+  const fresh = rows.filter((r) => !modelQuota(r) && r.status === 'fresh' && r.remaining != null);
+  return fresh.length ? fresh.reduce((a, b) => (usable(b) < usable(a) ? b : a)) : null;
+}
+
+const PRIOR_NAMES: Record<string, string> = {
+  '1h': '직전 1시간',
+  today: '어제',
+  '7d': '직전 7일',
+  '30d': '직전 30일',
+};
+
+export function priorChange(
+  prior: { mode: string; running: boolean; complete: boolean } | null | undefined,
+  period: string,
+  current: number | null | undefined,
+  previous: number | null | undefined,
+  label?: string
+): string {
+  if (!prior) return '';
+  const name =
+    (label ||
+      (prior.mode === 'week'
+        ? '7일 전'
+        : prior.mode === 'month'
+          ? '28일 전'
+          : PRIOR_NAMES[period] || '직전 기간')) + (prior.running ? ' 같은 시점' : '');
+  if (!prior.complete) return `${name} 기록 부족`;
+  if (previous == null || current == null) return '';
+  if (!previous) return `${name} 사용 없음`;
+  const ratio = current / previous;
+  if (ratio >= 100) return `${name} 대비 100배 이상`;
+  if (ratio >= 2) return `${name} 대비 ${ratio.toFixed(1)}배`;
+  const d = (ratio - 1) * 100;
+  return `${name} 대비 ${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}%`;
+}
+
+export function budgetState(
+  usage: { tokens?: number; cost?: number | null } | undefined,
+  budget: { tokens?: number | null; usd?: number | null }
+): { ratio: number; text: string; level: 'ok' | 'mid' | 'low' } {
+  const parts: { ratio: number; text: string }[] = [];
+  if (budget.tokens) {
+    parts.push({
+      ratio: (usage?.tokens || 0) / budget.tokens,
+      text: `${compact(usage?.tokens || 0)}/${compact(budget.tokens)} 토큰`,
+    });
+  }
+  if (budget.usd) {
+    parts.push(
+      usage?.cost == null
+        ? { ratio: 0, text: '비용 미산정' }
+        : { ratio: usage.cost / budget.usd, text: `${usd(usage.cost)}/${usd(budget.usd)}` }
+    );
+  }
+  const ratio = Math.max(0, ...parts.map((p) => p.ratio));
+  return {
+    ratio,
+    text: parts.map((p) => p.text).join(' · '),
+    level: ratio >= 1 ? 'low' : ratio >= 0.8 ? 'mid' : 'ok',
+  };
+}
+
+export function scopeText(scope: string): string {
+  const i = scope.indexOf(':');
+  if (i < 0) return scope;
+  const kind = scope.slice(0, i);
+  const value = scope.slice(i + 1);
+  const name =
+    kind === 'route'
+      ? ROUTE_NAMES[value] || value
+      : kind === 'account'
+        ? accountLabel(value) || value
+        : value;
+  return `${SCOPE_LABELS[kind] || kind}: ${name}`;
+}
+
+export function sourceBase(name: string): string {
+  return String(name || '').replace(/:[0-9a-f]{12}$/, '');
+}
+
+const CODEX_SOURCE_NAMES: Record<string, string> = {
+  'codex-activity': 'Codex 작업 목록',
+  'codex-consumption-daily': 'Codex 일별 한도 소비',
+  'codex-consumption-threads': 'Codex 작업별 한도 소비',
+};
+
+export function sourceName(name: string): string {
+  if (CODEX_SOURCE_NAMES[name]) return CODEX_SOURCE_NAMES[name];
+  const m = /^(.*):([0-9a-f]{12})$/.exec(name || '');
+  if (!m) return name;
+  const label = accountLabel('claude-code:' + m[2]);
+  return label ? `${m[1]} · ${label}` : name;
+}
+
+const SOURCE_GROUPS: [string, RegExp][] = [
+  ['Claude', /claude/i],
+  ['Codex', /codex/i],
+  ['Antigravity', /antigravity/i],
+  ['Devin', /devin/i],
+  ['OpenCode', /opencode/i],
+  ['Aside', /aside/i],
+  ['운영', /^(수집기|일일 백업|원본 대조|외부 알림|웹 설정|데이터베이스|hook-scripts)$/],
+  ['내부 작업', /^(normalization|session-backfill)$/],
+];
+
+export function sourceGroup(name: string): string {
+  return (SOURCE_GROUPS.find(([, re]) => re.test(name)) || ['기타'])[0];
+}
+
+const OPS_SOURCES = new Set(['수집기', '일일 백업', '원본 대조']);
+
+function activeSource(s: SourceRow): boolean {
+  const base = sourceBase(s.name);
+  return (
+    base.endsWith('-records') ||
+    base.endsWith('-oauth') ||
+    base.startsWith('WSL ') ||
+    base.startsWith('Windows ')
+  );
+}
+
+export function sourceProblems(
+  sources: SourceRow[] | undefined,
+  now = Date.now() / 1000
+): { action: SourceRow[]; retry: SourceRow[]; collectorDown: boolean } {
+  const list = sources || [];
+  const collector = list.find((s) => s.name === '수집기');
+  const collectorDown = !!collector && collector.status !== 'ok';
+  const action: SourceRow[] = [];
+  const retry: SourceRow[] = [];
+  for (const s of list) {
+    if (OPS_SOURCES.has(s.name)) {
+      if (s.status === 'stale' || s.status === 'error' || (s === collector && collectorDown)) action.push(s);
+    } else if (s.status === 'error') {
+      (!s.last_success || now - s.last_success >= 1800 ? action : retry).push(s);
+    } else if (s.status === 'stale' && activeSource(s)) {
+      (collectorDown ? retry : action).push(s);
+    }
+  }
+  return { action, retry, collectorDown };
+}
+
+export function groupSlots(group: string, labels: string[]): Record<string, number> {
+  if (group === 'provider') return { ...PROVIDER_SLOTS };
+  if (group !== 'route' && group !== 'account') return {};
+  const out: Record<string, number> = { ...ROUTE_SLOTS };
+  const used = new Set(Object.values(out));
+  let next = 0;
+  const byName = (a: string, b: string) => (accountLabel(a) || a).localeCompare(accountLabel(b) || b) || a.localeCompare(b);
+  const extra = (list: string[]) => [...new Set(list)].filter((l) => familyOf(l) === 'claude-code' && out[l] == null).sort(byName);
+  const known = group === 'account' ? extra(claudeAccountList.map((a) => a.route)) : [];
+  for (const label of [...known, ...extra(labels)]) {
+    if (out[label] != null) continue;
+    while (used.has(next)) next++;
+    out[label] = next;
+    used.add(next);
+  }
+  return out;
+}
+
+export function niceStep(max: number): number {
+  const rough = Math.max(max, 1) / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  for (const m of [1, 2, 2.5, 5, 10]) {
+    if (mag * m >= rough) return mag * m;
+  }
+  return mag * 10;
+}
+
+export function rankLevels(values: number[]): (v: number) => number {
+  const sorted = values.filter((v) => v > 0).sort((a, b) => a - b);
+  return (v: number) => {
+    if (!(v > 0)) return 0;
+    if (!sorted.length) return 5;
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (sorted[mid] <= v) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.max(1, Math.ceil((lo / sorted.length) * 5));
+  };
+}
+
+export function weekName(start: string, now = Date.now() / 1000): string {
+  const monday = new Date(
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date(now * 1000)) + 'T00:00:00Z'
+  );
+  monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7) - 7);
+  return start === monday.toISOString().slice(0, 10)
+    ? '지난주'
+    : `${Number(start.slice(5, 7))}월 ${Number(start.slice(8, 10))}일 주`;
+}
+
+export function seriesDisplayLabel(label: string, group: string): string {
+  if (label === RESIDUAL) return residualName;
+  if (group === 'route') return ROUTE_NAMES[label] || label;
+  if (group === 'account') return serviceFull(label);
+  if (group === 'agent') return KIND_NAMES[label] || label;
+  if (label === 'Unknown' || label === 'Other') return '제작사 미확인';
+  return label;
+}

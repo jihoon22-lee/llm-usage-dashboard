@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, jsonify, render_template, request, send_from_directory, session
+from flask import Flask, Response, abort, jsonify, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
 
 from .compress import apply_etag_and_compression
@@ -41,13 +41,18 @@ TELEGRAM_TOKEN_RE = re.compile(r'[0-9]{1,20}:[A-Za-z0-9_-]{1,120}')
 pricing_lock = threading.Lock()
 
 
+# Vite production builds emit content-hashed filenames like index-Cg-ogBpw.js.
+VITE_HASHED_ASSET_RE = re.compile(r'-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?)$')
+
+
 def asset_version(folder):
     """Content hash of the page assets: a deploy changes the URLs, so browsers may
     keep each version's files instead of refetching them on every visit."""
+    root = Path(folder)
     digest = hashlib.sha256()
-    for path in sorted(Path(folder).iterdir()):
-        if path.is_file():
-            digest.update(path.name.encode() + b'\0' + path.read_bytes())
+    for path in sorted(p for p in root.rglob('*') if p.is_file()):
+        rel = path.relative_to(root).as_posix()
+        digest.update(rel.encode() + b'\0' + path.read_bytes())
     return digest.hexdigest()[:12]
 
 
@@ -60,8 +65,12 @@ def create_app(config=None):
     store = Store(config['database'], thresholds=config.get('thresholds'))
     origin = config['origin'].rstrip('/')
     origin_netloc = urlsplit(origin).netloc.lower()
-    app = Flask(__name__, template_folder='web', static_folder='web', static_url_path='/assets')
-    version = asset_version(app.static_folder)
+    app = Flask(__name__, static_folder=None)
+    web_root = Path(__file__).resolve().parent / 'web'
+    dist_root = web_root / 'dist'
+    dist_assets = dist_root / 'assets'
+    app.static_folder = str(web_root)
+    version = asset_version(web_root)
     from .pricing import load_pricing
 
     config_lock = threading.RLock()
@@ -147,9 +156,12 @@ def create_app(config=None):
 
     @app.after_request
     def headers(response):
-        # A versioned asset URL never changes content; everything else, data above all, is not stored.
+        # Content-hashed Vite assets and matching ?v=<version> URLs are immutable; everything else is no-store.
+        is_hashed_asset = request.path.startswith('/assets/') and bool(VITE_HASHED_ASSET_RE.search(request.path))
         cached = (
-            request.path.startswith('/assets/') and request.args.get('v') == version and response.status_code == 200
+            request.path.startswith('/assets/')
+            and response.status_code == 200
+            and (request.args.get('v') == version or (is_hashed_asset and 'v' not in request.args))
         )
         response.headers.update(
             {
@@ -175,9 +187,38 @@ def create_app(config=None):
     def health():
         return jsonify(ok=True)
 
+    @app.get('/assets/<path:filename>')
+    def serve_assets(filename):
+        # Prefer compiled Vite bundle assets (dist/assets/*), falling back to static icons in web/.
+        candidate = (dist_assets / filename).resolve()
+        try:
+            if candidate.is_relative_to(dist_assets.resolve()) and candidate.is_file():
+                return send_from_directory(dist_assets, filename)
+        except OSError:
+            pass
+        return send_from_directory(web_root, filename)
+
     @app.get('/')
     def index():
-        return render_template('index.html', v=version, refresh_seconds=config.get('refresh_seconds', 300))
+        refresh_sec = int(config.get('refresh_seconds', 300))
+        built_index = dist_root / 'index.html'
+        if built_index.is_file():
+            html = built_index.read_text(encoding='utf-8')
+            html = re.sub(
+                r'<meta\s+name="llm-refresh"\s+content="[^"]*"\s*/?>',
+                f'<meta name="llm-refresh" content="{refresh_sec}">',
+                html,
+                count=1,
+            )
+            return Response(html, mimetype='text/html; charset=utf-8')
+        # Minimal fallback shell when running pure-Python tests without a compiled frontend bundle.
+        fallback = (
+            '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+            f'<meta name="llm-refresh" content="{refresh_sec}">'
+            f'<title>LLM Usage</title><link rel="icon" href="/assets/icon.svg?v={version}"></head>'
+            '<body><div id="root">Frontend bundle not built. Run npm run build in frontend/.</div></body></html>'
+        )
+        return Response(fallback, mimetype='text/html; charset=utf-8')
 
     @app.get('/sw.js')
     def service_worker():

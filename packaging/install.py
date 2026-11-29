@@ -155,6 +155,10 @@ Nice=10
             shutil.copy2(dest, backup / name)
         dest.write_text(content)
         dest.chmod(0o644)
+    frontend = PROJECT / 'frontend'
+    if (frontend / 'package.json').is_file() and not (PROJECT / 'llm_usage/web/dist/index.html').is_file():
+        subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=frontend, check=True)
+        subprocess.run(['npm', 'run', 'build'], cwd=frontend, check=True)
     run('systemctl', 'daemon-reload')
     run('systemctl', 'enable', 'llm-usage.service')
     run('systemctl', 'restart', 'llm-usage.service')

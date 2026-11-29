@@ -146,11 +146,29 @@ def healthy():
 # ---- releases -------------------------------------------------------------
 
 
-def build_release(commit, root=RELEASE_ROOT):
+def build_frontend(release):
+    """Build the React/Vite bundle into release/llm_usage/web/dist and discard node_modules."""
+    frontend = release / 'frontend'
+    if not (frontend / 'package.json').is_file():
+        return
+    if (release / 'llm_usage/web/dist/index.html').is_file():
+        return
+    subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=frontend, check=True)
+    try:
+        subprocess.run(['npm', 'run', 'build'], cwd=frontend, check=True)
+    finally:
+        shutil.rmtree(frontend / 'node_modules', ignore_errors=True)
+    if not (release / 'llm_usage/web/dist/index.html').is_file():
+        raise RuntimeError('프론트엔드 빌드 산출물(llm_usage/web/dist/index.html)이 생성되지 않았습니다.')
+
+
+def build_release(commit, root=RELEASE_ROOT, *, frontend=False):
     """Export a commit's tracked files into releases/<commit> once; returns the folder."""
     releases = root / 'releases'
     target = releases / commit
     if target.exists():
+        if frontend:
+            build_frontend(target)
         return target
     staging = releases / f'.{commit}.staging'
     shutil.rmtree(staging, ignore_errors=True)
@@ -160,6 +178,8 @@ def build_release(commit, root=RELEASE_ROOT):
     ).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(staging, filter='data')
+    if frontend:
+        build_frontend(staging)
     (staging / 'RELEASE').write_text(f'{commit}\n{time.strftime("%Y-%m-%dT%H:%M:%S%z")}\n')
     os.replace(staging, target)
     return target
@@ -306,10 +326,14 @@ def tree_checks():
 
 
 def code_checks(python):
-    """The JavaScript checks and the unit tests, run from this clean checkout with `python`."""
-    for script in sorted((PROJECT / 'llm_usage/web').glob('*.js')):
-        run('node', '--check', str(script))
-    run('node', '--test', 'tests/js/*.test.mjs')
+    """The JavaScript/TypeScript checks and the unit tests, run from this clean checkout with `python`."""
+    run('node', '--check', str(PROJECT / 'llm_usage/web/sw.js'))
+    frontend = PROJECT / 'frontend'
+    if (frontend / 'package.json').is_file():
+        if not (frontend / 'node_modules').is_dir():
+            subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=frontend, check=True)
+        subprocess.run(['npm', 'run', 'typecheck'], cwd=frontend, check=True)
+        subprocess.run(['npm', 'test'], cwd=frontend, check=True)
     run(python, '-m', 'unittest', 'discover', '-s', 'tests', '-q')
 
 
@@ -425,7 +449,7 @@ def main():
         # --prepare readies one for system_update.py --release. Release-mode units still
         # started from this checkout's .venv are checked with it and switch only the code.
         moved = release_environment_mode()
-        target = build_release(head)
+        target = build_release(head, frontend=True)
         if moved or args.prepare:
             environment(target)
             code_checks(str(target / '.venv/bin/python'))

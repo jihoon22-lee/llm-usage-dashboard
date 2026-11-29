@@ -429,10 +429,16 @@ class AssetCacheTests(unittest.TestCase):
 
         version = asset_version(app.static_folder)
         page = get('/').get_data(as_text=True)
-        self.assertIn(f'/assets/app.js?v={version}', page)
         self.assertNotIn('{{', page)
-        self.assertIn('immutable', get(f'/assets/app.js?v={version}').headers['Cache-Control'])
-        self.assertEqual(get('/assets/app.js?v=old').headers['Cache-Control'], 'no-store')
+        self.assertIn('name="llm-refresh"', page)
+        self.assertIn('immutable', get(f'/assets/icon.svg?v={version}').headers['Cache-Control'])
+        self.assertEqual(get('/assets/icon.svg?v=old').headers['Cache-Control'], 'no-store')
+        dist_assets = Path(app.static_folder) / 'dist/assets'
+        if dist_assets.is_dir():
+            js_files = sorted(dist_assets.glob('index-*.js'))
+            self.assertTrue(js_files)
+            self.assertIn(f'/assets/{js_files[0].name}', page)
+            self.assertIn('immutable', get(f'/assets/{js_files[0].name}').headers['Cache-Control'])
         self.assertEqual(get('/api/limits').headers['Cache-Control'], 'no-store')
         self.assertEqual(get('/').headers['Cache-Control'], 'no-store')
 
