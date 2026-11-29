@@ -22,6 +22,10 @@
   - **Codex 클라우드·소비 및 한도 스키마 정합성 수정 (`UsageView`, `QuotaView`, `Drawers`):** `/api/codex/consumption`(`days[]`)과 `/api/codex/activity`(`items[]`·필터·페이지네이션·`/api/codex/activity/<key>` 작업 상세 드로어)를 실제 백엔드 스키마에 맞춰 수정했고, `/api/limits`의 `seconds_to_reset`·`blocked_by` 객체·`retired`/`omitted_latest`/`previous_account` 접힘·`window` 요약·`note`·다중 Claude 계정 묶음·다음 초기화 일정을 반영했습니다.
   - **분석·리포트·진단·설정 누락 기능 복원:** 개요의 최근 30일 서비스별 스택 차트, 사용량 비교(`compare`)·누적(`cumulative`)·범위(`scope`) 컨트롤·미등록 단가 배너·비용/출처 분해·캐시 적중률 추이·전기 증감 기여 모델·`1M당 비용`, 리포트의 주간/월간 `quota_use`·`this_week.prior`·`facts`·`projects`, 진단의 외부 알림 발송 이력(`/api/notify/log`), 설정의 Claude 계정 이름·구독료 적용 시점(`effective`)/이력·월 환산 가치 경고(`value_alert_usd`)·Telegram/방해 금지 시간(`quiet`)/채널 해제·모델 단가 행별 인라인 수정/복원/숨김을 추가했습니다.
   - **UX 및 번들 최적화:** 선(Line) 그래프 호버 크로스헤어·클릭 일자 드릴다운, 사용량 URL 쿼리 상태 동기화, 1분 단위 실시간 카운트다운, 모바일 하단 고정 네비게이션 바 및 테이블 첫 컬럼 고정(`.table-sticky`), 라틴 서브셋 전용 폰트 번들링(13→4개 `.woff2`) 및 뷰별 `React.lazy` 코드 스플리팅을 적용했습니다.
+  - **만료 자원 분류·현재 월 구독 효율·탐색/시각화 보강:**
+    - `resources.inventory()`에서 확정 만료(`expires <= now`, 비부분 만료)를 `stale`/`unavailable`보다 우선 판정해 만료된 `Claude 클라우드 전용 크레딧` 등이 활성 섹션에 남지 않도록 수정하고, `minor` 단위 원시 문자열 노출을 정리했습니다.
+    - `/api/overview`와 `/api/reports`에 이번 달 진행 중 관측 요약(`current_month`)을 추가해 `개요` 탭은 현재 월 기준 구독 효율을 기본 표시하고, `사용량 > 효율 · 패턴 · 시뮬레이터`의 `구독료 대비 정가 환산 가치`에서 `이번 달`·`선택 기간`·과거 정산 월들을 전환·비교할 수 있게 했습니다.
+    - `stale` 한도 행의 흐린 진행률 바 구분 및 Antigravity 상태줄 미수신 원인 안내, `새로고침`의 `/api/collection` 완료 추적 및 완료 배너, `개요` 관측 사실 클릭 드릴다운, `사용량` 2단 정돈 툴바·필터 초기화·`프로젝트 · 세션` 검색/정렬, `리포트` 주간 토큰 추이 차트·월별 구독 효율 비교 바를 추가했습니다.
 
 ## 0.15.1 — 2026-11-25
 

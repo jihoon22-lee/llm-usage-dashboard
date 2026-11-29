@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertCircle, Check, Copy } from 'lucide-react';
-import { CalendarHeatmap } from '../components/Charts';
+import { CalendarHeatmap, MonthlyEfficiencyChart, WeeklyTrendChart } from '../components/Charts';
 import {
   compact,
   fmt,
@@ -179,6 +179,36 @@ export function ReportsView({
       {/* Current Week + Weekly Reports */}
       <section className="space-y-3">
         <h2 className="text-[15px] font-semibold">주간 리포트</h2>
+
+        {/* Weekly Trend Chart (B-8) */}
+        {(() => {
+          const trendItems = [
+            ...(tw
+              ? [
+                  {
+                    label: `${tw.start.slice(5)}~`,
+                    tokens: tw.totals?.tokens ?? tw.tokens ?? 0,
+                    cost: tw.totals?.cost ?? tw.cost ?? null,
+                    current: true,
+                  },
+                ]
+              : []),
+            ...reports.reports.slice(0, 8).map((r) => ({
+              label: r.start.slice(5),
+              tokens: r.totals?.tokens ?? r.tokens ?? 0,
+              cost: r.totals?.cost ?? r.cost ?? null,
+            })),
+          ];
+          return trendItems.length >= 2 ? (
+            <div className="card p-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[13px] font-semibold">최근 주간 토큰 추이</h3>
+                <span className="text-[11px] text-[var(--muted)]">최근 {trendItems.length}주</span>
+              </div>
+              <WeeklyTrendChart items={trendItems} />
+            </div>
+          ) : null;
+        })()}
         {tw && (
           <article className="card p-4 space-y-3 border-[var(--accent)]/40">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -358,6 +388,45 @@ export function ReportsView({
       {/* Monthly Settlements */}
       <section className="space-y-3">
         <h2 className="text-[15px] font-semibold">월간 정산</h2>
+
+        {/* Monthly Subscription Efficiency Chart (B-8) */}
+        {(() => {
+          const effItems = [
+            ...(reports.current_month
+              ? [
+                  {
+                    month: reports.current_month.month,
+                    price: reports.current_month.price,
+                    value: reports.current_month.value,
+                    ratio: reports.current_month.ratio,
+                    partial: true,
+                  },
+                ]
+              : []),
+            ...reports.months.map((m) => {
+              const subs = (m.subscriptions || []).filter((s) => s.monthly_usd > 0);
+              const price = subs.reduce((acc, s) => acc + s.monthly_usd, 0) || null;
+              const priced = subs.filter((s) => s.value != null);
+              const value = priced.length ? priced.reduce((acc, s) => acc + (s.value || 0), 0) : null;
+              return {
+                month: m.month,
+                price,
+                value,
+                ratio: price && value != null ? value / price : null,
+                partial: m.partial,
+              };
+            }),
+          ];
+          return effItems.some((i) => i.price || i.value) ? (
+            <div className="card p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[13px] font-semibold">월별 구독료 대비 정가 환산 가치</h3>
+                <span className="text-[11px] text-[var(--muted)]">이번 달 및 최근 정산 월</span>
+              </div>
+              <MonthlyEfficiencyChart items={effItems} />
+            </div>
+          ) : null;
+        })()}
         {reports.months.length === 0 ? (
           <div className="card p-4 text-[13px] text-[var(--muted)]">아직 생성된 월 정산이 없습니다.</div>
         ) : (

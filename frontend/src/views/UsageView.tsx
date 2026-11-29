@@ -8,6 +8,8 @@ import {
   Download,
   ExternalLink,
   Plus,
+  RotateCcw,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -43,6 +45,7 @@ import {
 import type {
   CodexActivityResponse,
   CodexConsumptionResponse,
+  ReportsResponse,
   SimulatorResponse,
   UsageResponse,
   UsageRow,
@@ -87,13 +90,18 @@ const COST_TYPE_LABELS: Record<string, string> = {
 };
 
 type SortKey = 'model' | 'requests' | 'uncached_input' | 'cached_input' | 'output' | 'total' | 'est_cost' | 'per_m';
+type ProjectSortKey = 'project' | 'sessions' | 'requests' | 'tokens' | 'cost';
+type SessionSortKey = 'requests' | 'tokens' | 'cost' | 'last_ts';
 
 export function UsageView({
   usage,
+  reports,
   query,
   subTab,
+  initialSubMonth,
   loading,
   onChangeQuery,
+  onResetQuery,
   onChangeSubTab,
   onOpenSession,
   onOpenProject,
@@ -101,10 +109,13 @@ export function UsageView({
   onOpenPricingSettings,
 }: {
   usage: UsageResponse | null;
+  reports: ReportsResponse | null;
   query: UsageQueryState;
   subTab: UsageSubTab;
+  initialSubMonth?: string;
   loading: boolean;
   onChangeQuery: (patch: Partial<UsageQueryState>) => void;
+  onResetQuery: () => void;
   onChangeSubTab: (tab: UsageSubTab) => void;
   onOpenSession: (id: string) => void;
   onOpenProject: (name: string) => void;
@@ -123,6 +134,21 @@ export function UsageView({
   const [hiddenLabels, setHiddenLabels] = useState<Set<string>>(new Set());
   const [sortKey, setSortKey] = useState<SortKey>('total');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  // Projects & Sessions search + sort (B-5)
+  const [projectSearch, setProjectSearch] = useState('');
+  const [projectSortKey, setProjectSortKey] = useState<ProjectSortKey>('tokens');
+  const [projectSortDir, setProjectSortDir] = useState<'asc' | 'desc'>('desc');
+  const [sessionSearch, setSessionSearch] = useState('');
+  const [sessionSortKey, setSessionSortKey] = useState<SessionSortKey>('tokens');
+  const [sessionSortDir, setSessionSortDir] = useState<'asc' | 'desc'>('desc');
+
+  // Subscription efficiency month selector (A-2): 'current' | 'period' | 'YYYY-MM'
+  const [subMonth, setSubMonth] = useState<string>(initialSubMonth || 'current');
+
+  useEffect(() => {
+    if (initialSubMonth) setSubMonth(initialSubMonth);
+  }, [initialSubMonth]);
 
   // Simulator state
   const [simRules, setSimRules] = useState<{ from_model: string; to_model: string; ratio: number }[]>([]);
@@ -306,6 +332,62 @@ export function UsageView({
     return rows;
   }, [usage, sortKey, sortDir]);
 
+  const filteredProjects = useMemo(() => {
+    const q = projectSearch.trim().toLowerCase();
+    const list = (usage?.projects || []).filter((p) =>
+      !q ? true : residualText(p.project).toLowerCase().includes(q)
+    );
+    const dir = projectSortDir === 'desc' ? -1 : 1;
+    return [...list].sort((a, b) => {
+      if (projectSortKey === 'project') return a.project.localeCompare(b.project) * dir;
+      if (projectSortKey === 'tokens') return (total(a) - total(b)) * dir;
+      if (projectSortKey === 'cost') return ((a.cost ?? -1) - (b.cost ?? -1)) * dir;
+      return ((a[projectSortKey] || 0) - (b[projectSortKey] || 0)) * dir;
+    });
+  }, [usage, projectSearch, projectSortKey, projectSortDir]);
+
+  const filteredSessions = useMemo(() => {
+    const q = sessionSearch.trim().toLowerCase();
+    const list = (usage?.sessions || []).filter((s) => {
+      if (!q) return true;
+      return (
+        s.session.toLowerCase().includes(q) ||
+        (s.project || '').toLowerCase().includes(q) ||
+        (ROUTE_NAMES[s.route] || s.route).toLowerCase().includes(q)
+      );
+    });
+    const dir = sessionSortDir === 'desc' ? -1 : 1;
+    return [...list].sort((a, b) => {
+      if (sessionSortKey === 'tokens') return (total(a) - total(b)) * dir;
+      if (sessionSortKey === 'cost') return ((a.cost ?? -1) - (b.cost ?? -1)) * dir;
+      return ((a[sessionSortKey] || 0) - (b[sessionSortKey] || 0)) * dir;
+    });
+  }, [usage, sessionSearch, sessionSortKey, sessionSortDir]);
+
+  const hasNonDefaultFilters =
+    query.period !== '7d' ||
+    query.granularity !== 'day' ||
+    query.group !== 'provider' ||
+    Boolean(query.scope) ||
+    Boolean(query.compare) ||
+    query.cumulative;
+
+  const handleProjectSort = (key: ProjectSortKey) => {
+    if (projectSortKey === key) setProjectSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    else {
+      setProjectSortKey(key);
+      setProjectSortDir('desc');
+    }
+  };
+
+  const handleSessionSort = (key: SessionSortKey) => {
+    if (sessionSortKey === key) setSessionSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    else {
+      setSessionSortKey(key);
+      setSessionSortDir('desc');
+    }
+  };
+
   const exportCsv = () => {
     if (!usage) return;
     const header = ['제작사', '서비스', '모델', '요청수', '일반입력', '캐시읽기', '출력', '캐시생성', '합계', '비용(USD)', '1M당비용(USD)'];
@@ -356,81 +438,107 @@ export function UsageView({
 
   return (
     <section id="view-usage" data-view="usage" className="space-y-5">
-      {/* Compact Toolbar (with Compare, Cumulative & Scope selectors restored) */}
-      <div className="card p-3 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
-            {PERIODS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                data-period={p.id}
-                onClick={() =>
-                  onChangeQuery({
-                    period: p.id,
-                    granularity: p.defaultGran,
-                  })
-                }
-                className={`rounded-md px-2.5 py-1 text-[12px] font-medium cursor-pointer border-0 ${
-                  query.period === p.id
-                    ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs'
-                    : 'bg-transparent text-[var(--text-secondary)] hover:text-[var(--text)]'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
+      {/* Structured 2-Row Toolbar with Reset (B-6) */}
+      <div className="card p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
+              {PERIODS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  data-period={p.id}
+                  onClick={() =>
+                    onChangeQuery({
+                      period: p.id,
+                      granularity: p.defaultGran,
+                    })
+                  }
+                  className={`rounded-md px-2.5 py-1 text-[12px] font-medium cursor-pointer border-0 ${
+                    query.period === p.id
+                      ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs'
+                      : 'bg-transparent text-[var(--text-secondary)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            {query.period === 'custom' && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={query.start}
+                  onChange={(e) => onChangeQuery({ start: e.target.value })}
+                  className="input h-8 text-[12px]"
+                />
+                <span className="text-[var(--muted)]">~</span>
+                <input
+                  type="date"
+                  value={query.end}
+                  onChange={(e) => onChangeQuery({ end: e.target.value })}
+                  className="input h-8 text-[12px]"
+                />
+              </div>
+            )}
+
+            <select
+              id="group"
+              aria-label="분류 기준"
+              value={query.group}
+              onChange={(e) => onChangeQuery({ group: e.target.value })}
+              className="select h-8 text-[12px]"
+            >
+              {GROUPS.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="집계 단위"
+              value={query.granularity}
+              onChange={(e) => onChangeQuery({ granularity: e.target.value })}
+              className="select h-8 text-[12px]"
+            >
+              <option value="hour">시간별</option>
+              <option value="day">일별</option>
+              <option value="week">주별</option>
+              <option value="month">월별</option>
+            </select>
           </div>
 
-          {query.period === 'custom' && (
-            <div className="flex items-center gap-1.5">
-              <input
-                type="date"
-                value={query.start}
-                onChange={(e) => onChangeQuery({ start: e.target.value })}
-                className="input h-8 text-[12px]"
-              />
-              <span className="text-[var(--muted)]">~</span>
-              <input
-                type="date"
-                value={query.end}
-                onChange={(e) => onChangeQuery({ end: e.target.value })}
-                className="input h-8 text-[12px]"
-              />
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {hasNonDefaultFilters && (
+              <button
+                type="button"
+                onClick={onResetQuery}
+                className="btn btn-ghost h-8 px-2 text-[12px]"
+                title="기본 조회 조건으로 초기화"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                초기화
+              </button>
+            )}
+            <button type="button" onClick={toggleCompact} className="btn h-8 text-[12px]">
+              {compactNums ? '축약 숫자' : '정확한 숫자'}
+            </button>
+            <button type="button" onClick={exportCsv} className="btn h-8 text-[12px]">
+              <Download className="h-3.5 w-3.5" />
+              CSV
+            </button>
+          </div>
+        </div>
 
-          <select
-            id="group"
-            aria-label="분류 기준"
-            value={query.group}
-            onChange={(e) => onChangeQuery({ group: e.target.value })}
-            className="select h-8 text-[12px]"
-          >
-            {GROUPS.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="집계 단위"
-            value={query.granularity}
-            onChange={(e) => onChangeQuery({ granularity: e.target.value })}
-            className="select h-8 text-[12px]"
-          >
-            <option value="hour">시간별</option>
-            <option value="day">일별</option>
-            <option value="week">주별</option>
-            <option value="month">월별</option>
-          </select>
-
+        {/* Secondary filter controls */}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border)] pt-2">
           <select
             aria-label="비교 기준"
             value={query.compare}
             onChange={(e) => onChangeQuery({ compare: e.target.value })}
-            className="select h-8 text-[12px]"
+            className="select h-7 text-[12px]"
           >
             <option value="">비교 없음</option>
             <option value="previous">직전 기간 비교</option>
@@ -443,7 +551,7 @@ export function UsageView({
               aria-label="범위 필터"
               value={query.scope}
               onChange={(e) => onChangeQuery({ scope: e.target.value })}
-              className="select h-8 max-w-[170px] text-[12px]"
+              className="select h-7 max-w-[190px] text-[12px]"
             >
               <option value="">전체 범위</option>
               {scopeChoices.map((g) => (
@@ -457,9 +565,16 @@ export function UsageView({
               ))}
             </select>
           )}
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onChangeQuery({ cumulative: !query.cumulative })}
+            className={`btn h-7 px-2.5 text-[12px] ${query.cumulative ? 'btn-primary' : ''}`}
+            aria-pressed={query.cumulative}
+          >
+            누적
+          </button>
+
           {query.scope && (
             <span className="badge badge-accent">
               {scopeText(query.scope)}
@@ -473,21 +588,6 @@ export function UsageView({
               </button>
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => onChangeQuery({ cumulative: !query.cumulative })}
-            className={`btn h-8 text-[12px] ${query.cumulative ? 'btn-primary' : ''}`}
-            aria-pressed={query.cumulative}
-          >
-            누적
-          </button>
-          <button type="button" onClick={toggleCompact} className="btn h-8 text-[12px]">
-            {compactNums ? '축약 숫자' : '정확한 숫자'}
-          </button>
-          <button type="button" onClick={exportCsv} className="btn h-8 text-[12px]">
-            <Download className="h-3.5 w-3.5" />
-            CSV
-          </button>
         </div>
       </div>
 
@@ -833,30 +933,62 @@ export function UsageView({
             </div>
           )}
 
-          {/* SUB-TAB 2: 프로젝트·세션 */}
+          {/* SUB-TAB 2: 프로젝트·세션 (with search & sort) */}
           {subTab === 'projects' && (
             <div className="space-y-5">
               <section className="card p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-[14px] font-semibold">프로젝트별 사용량 및 월 예산</h2>
-                  <span className="text-[11px] text-[var(--muted)]">
-                    {(usage.projects || []).length}개 프로젝트 · 클릭 시 상세 분석
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[14px] font-semibold">프로젝트별 사용량 및 월 예산</h2>
+                    <span className="text-[11px] text-[var(--muted)]">
+                      {filteredProjects.length} / {(usage.projects || []).length}개 프로젝트 · 클릭 시 상세 분석
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--muted)]" />
+                    <input
+                      value={projectSearch}
+                      onChange={(e) => setProjectSearch(e.target.value)}
+                      placeholder="프로젝트 검색…"
+                      aria-label="프로젝트 검색"
+                      className="input h-8 w-48 pl-8 text-[12px]"
+                    />
+                  </div>
                 </div>
                 <div className="table-wrap">
                   <table className="data-table table-sticky">
                     <thead>
                       <tr>
-                        <th>프로젝트</th>
-                        <th className="num">세션</th>
-                        <th className="num">요청</th>
-                        <th className="num">토큰</th>
-                        <th className="num">비용</th>
+                        <th>
+                          <button type="button" onClick={() => handleProjectSort('project')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                            프로젝트 <ArrowDownUp className="h-3 w-3" />
+                          </button>
+                        </th>
+                        <th className="num">
+                          <button type="button" onClick={() => handleProjectSort('sessions')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                            세션
+                          </button>
+                        </th>
+                        <th className="num">
+                          <button type="button" onClick={() => handleProjectSort('requests')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                            요청
+                          </button>
+                        </th>
+                        <th className="num">
+                          <button type="button" onClick={() => handleProjectSort('tokens')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                            토큰 <ArrowDownUp className="h-3 w-3" />
+                          </button>
+                        </th>
+                        <th className="num">
+                          <button type="button" onClick={() => handleProjectSort('cost')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                            비용 <ArrowDownUp className="h-3 w-3" />
+                          </button>
+                        </th>
                         <th>월 예산 진행률</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(usage.projects || []).map((p) => {
+                      {filteredProjects.map((p) => {
                         const budget = usage.project_budgets?.[p.project];
                         const monthUsage = usage.project_month?.projects?.[p.project];
                         const bState = budget ? budgetState(monthUsage, budget) : null;
@@ -891,11 +1023,23 @@ export function UsageView({
               </section>
 
               <section className="card p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-[14px] font-semibold">상위 세션 (심층 분석)</h2>
-                  <span className="text-[11px] text-[var(--muted)]">
-                    상위 {(usage.sessions || []).length} / 전체 {fmt(usage.sessions_total)}개 · 클릭 시 호출 트리·캐시 분석
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[14px] font-semibold">상위 세션 (심층 분석)</h2>
+                    <span className="text-[11px] text-[var(--muted)]">
+                      표시 {filteredSessions.slice(0, 50).length} / 전체 {fmt(usage.sessions_total)}개 · 클릭 시 호출 트리·캐시 분석
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--muted)]" />
+                    <input
+                      value={sessionSearch}
+                      onChange={(e) => setSessionSearch(e.target.value)}
+                      placeholder="세션 ID · 프로젝트 검색…"
+                      aria-label="세션 검색"
+                      className="input h-8 w-52 pl-8 text-[12px]"
+                    />
+                  </div>
                 </div>
                 <div className="table-wrap">
                   <table className="data-table table-sticky">
@@ -904,14 +1048,30 @@ export function UsageView({
                         <th>세션 ID</th>
                         <th>서비스 / 프로젝트</th>
                         <th>역할</th>
-                        <th className="num">요청</th>
-                        <th className="num">토큰</th>
-                        <th className="num">비용</th>
-                        <th className="num">최근 시각</th>
+                        <th className="num">
+                          <button type="button" onClick={() => handleSessionSort('requests')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                            요청
+                          </button>
+                        </th>
+                        <th className="num">
+                          <button type="button" onClick={() => handleSessionSort('tokens')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                            토큰 <ArrowDownUp className="h-3 w-3" />
+                          </button>
+                        </th>
+                        <th className="num">
+                          <button type="button" onClick={() => handleSessionSort('cost')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                            비용 <ArrowDownUp className="h-3 w-3" />
+                          </button>
+                        </th>
+                        <th className="num">
+                          <button type="button" onClick={() => handleSessionSort('last_ts')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                            최근 시각 <ArrowDownUp className="h-3 w-3" />
+                          </button>
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(usage.sessions || []).slice(0, 50).map((s) => (
+                      {filteredSessions.slice(0, 50).map((s) => (
                         <tr key={s.session}>
                           <td>
                             <button
@@ -1220,47 +1380,144 @@ export function UsageView({
                 </section>
 
                 <section className="card p-4 space-y-3">
-                  <h2 className="text-[14px] font-semibold">구독료 대비 정가 환산 가치</h2>
-                  {(usage.subscriptions || []).length === 0 ? (
-                    <p className="text-[12px] text-[var(--muted)]">설정된 구독료가 없습니다.</p>
-                  ) : (
-                    <div className="table-wrap">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>서비스</th>
-                            <th className="num">월 구독료</th>
-                            <th className="num">월 환산 가치</th>
-                            <th className="num">배수</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {usage.subscriptions.map((s) => {
-                            const ratio =
-                              s.monthly_equiv != null && s.effective_usd
-                                ? s.monthly_equiv / s.effective_usd
-                                : null;
-                            return (
-                              <tr key={s.route}>
-                                <td className="font-medium">{serviceFull(s.route)}</td>
-                                <td className="num">{usd(s.effective_usd ?? s.monthly_usd)}</td>
-                                <td className="num">{usd(s.monthly_equiv)}</td>
-                                <td className="num">
-                                  {ratio != null ? (
-                                    <span className={`badge ${ratio >= 1 ? 'badge-ok' : 'badge-mid'}`}>
-                                      {ratio.toFixed(2)}×
-                                    </span>
-                                  ) : (
-                                    '—'
-                                  )}
-                                </td>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-[14px] font-semibold">구독료 대비 정가 환산 가치</h2>
+                    <select
+                      aria-label="구독 효율 기준 월 선택"
+                      value={subMonth}
+                      onChange={(e) => setSubMonth(e.target.value)}
+                      className="select h-7 text-[12px]"
+                    >
+                      {reports?.current_month && (
+                        <option value="current">
+                          이번 달 ({reports.current_month.month} · {reports.current_month.days_elapsed}/{reports.current_month.days_in_month}일)
+                        </option>
+                      )}
+                      <option value="period">선택 기간 (월 환산)</option>
+                      {(reports?.months || []).map((m) => (
+                        <option key={m.month} value={m.month}>
+                          {m.month}{m.partial ? ' (부분 집계)' : ' (정산 완료)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {(() => {
+                    const effectiveChoice =
+                      subMonth === 'current' && !reports?.current_month ? 'period' : subMonth;
+                    if (effectiveChoice === 'period') {
+                      if ((usage.subscriptions || []).length === 0) {
+                        return <p className="text-[12px] text-[var(--muted)]">설정된 구독료가 없습니다.</p>;
+                      }
+                      return (
+                        <div className="table-wrap">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>서비스</th>
+                                <th className="num">월 구독료</th>
+                                <th className="num">월 환산 가치</th>
+                                <th className="num">배수</th>
                               </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
+                            </thead>
+                            <tbody>
+                              {usage.subscriptions.map((s) => {
+                                const ratio =
+                                  s.monthly_equiv != null && s.effective_usd
+                                    ? s.monthly_equiv / s.effective_usd
+                                    : null;
+                                return (
+                                  <tr key={s.route}>
+                                    <td className="font-medium">{serviceFull(s.route)}</td>
+                                    <td className="num">{usd(s.effective_usd ?? s.monthly_usd)}</td>
+                                    <td className="num">{usd(s.monthly_equiv)}</td>
+                                    <td className="num">
+                                      {ratio != null ? (
+                                        <span className={`badge ${ratio >= 1 ? 'badge-ok' : 'badge-mid'}`}>
+                                          {ratio.toFixed(2)}×
+                                        </span>
+                                      ) : (
+                                        '—'
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    }
+
+                    const selectedMonth =
+                      effectiveChoice === 'current'
+                        ? reports?.current_month
+                        : (reports?.months || []).find((m) => m.month === effectiveChoice);
+                    const subs = selectedMonth?.subscriptions || [];
+                    if (!selectedMonth || subs.length === 0) {
+                      return <p className="text-[12px] text-[var(--muted)]">해당 월의 구독 정산 기록이 없습니다.</p>;
+                    }
+                    const totalPrice = subs.reduce((acc, s) => acc + (s.monthly_usd || 0), 0);
+                    const pricedSubs = subs.filter((s) => s.value != null);
+                    const totalValue = pricedSubs.length
+                      ? pricedSubs.reduce((acc, s) => acc + (s.value || 0), 0)
+                      : null;
+                    const totalRatio = totalValue != null && totalPrice > 0 ? totalValue / totalPrice : null;
+
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)] px-3 py-2 text-[12px] tabular">
+                          <span className="text-[var(--text-secondary)]">
+                            {effectiveChoice === 'current' ? '이번 달 누적 정가' : `${selectedMonth.month} 정가 환산`}{' '}
+                            <strong className="text-[var(--text)]">{usd(totalValue)}</strong> / 구독료{' '}
+                            <strong className="text-[var(--text)]">{usd(totalPrice)}</strong>
+                          </span>
+                          {totalRatio != null && (
+                            <span className={`badge ${totalRatio >= 1 ? 'badge-ok' : 'badge-mid'}`}>
+                              합계 {totalRatio.toFixed(2)}×
+                            </span>
+                          )}
+                        </div>
+                        <div className="table-wrap">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>서비스</th>
+                                <th className="num">월 구독료</th>
+                                <th className="num">정가 환산</th>
+                                <th className="num">배수</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {subs.map((s) => (
+                                <tr key={s.route}>
+                                  <td>
+                                    <div className="font-medium">{s.label || serviceFull(s.route)}</div>
+                                    {s.price_segments && s.price_segments.length > 1 && (
+                                      <div className="text-[10px] text-[var(--muted)]">
+                                        요금 변경 반영 ({s.price_segments.length}구간)
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="num">{usd(s.monthly_usd)}</td>
+                                  <td className="num">{usd(s.value)}</td>
+                                  <td className="num">
+                                    {s.ratio != null ? (
+                                      <span className={`badge ${s.ratio >= 1 ? 'badge-ok' : 'badge-mid'}`}>
+                                        {s.ratio.toFixed(2)}×
+                                      </span>
+                                    ) : (
+                                      '—'
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </section>
               </div>
             </div>

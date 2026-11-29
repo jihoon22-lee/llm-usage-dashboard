@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   agyBucket,
+  antigravityStaleHint,
   blockedByText,
   budgetState,
   compact,
@@ -18,6 +19,7 @@ import {
   secondsToResetOf,
   sourceProblems,
   total,
+  unitLabel,
   usd,
 } from '../lib/format';
 import type { LimitRow, ResourceRow } from '../lib/types';
@@ -120,6 +122,38 @@ describe('format helpers', () => {
     const { primary, reference } = partitionResources([creditLater, allowanceOnly, codexReset], now);
     expect(primary.map((r) => r.id)).toEqual(['codex-reset', 'claude-credit']);
     expect(reference.map((r) => r.id)).toEqual(['claude-allowance']);
+
+    // Expired resource stuck in stale status must still fold into reference
+    const staleExpiredCloud: ResourceRow = {
+      id: 'claude-cloud-expired',
+      route: 'claude-code',
+      kind: 'usage_credit',
+      origin: 'auto',
+      label: 'Claude 클라우드 전용 크레딧',
+      unit: 'USD',
+      amount: 230.8,
+      status: 'stale',
+      expires: now - 86400,
+      expiry_known: true,
+      active_account: true,
+      effective: true,
+    };
+    const part2 = partitionResources([staleExpiredCloud, creditLater], now);
+    expect(part2.primary.map((r) => r.id)).toEqual(['claude-credit']);
+    expect(part2.reference.map((r) => r.id)).toEqual(['claude-cloud-expired']);
+    expect(unitLabel('minor')).toBe('');
+    expect(unitLabel('count')).toBe('회');
+    expect(unitLabel('USD')).toBe('USD');
+
+    const hint = antigravityStaleHint(
+      [
+        { name: 'antigravity-records', status: 'ok', checked: now - 60, detail: '' },
+        { name: 'antigravity-tokens', status: 'ok', checked: now - 120, detail: '' },
+      ],
+      now - 1800
+    );
+    expect(hint).toContain('정상 수집 중');
+    expect(hint).toContain('한도 값이 비어 있어');
   });
 
   it('handles seconds_to_reset, blocked_by object, KST date input, and hour labels', () => {
