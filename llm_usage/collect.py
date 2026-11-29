@@ -636,7 +636,10 @@ def run(settings, once=False):
                     attribute_accounts(store, current_settings, evidence=False)
                 last_local = time.time()
             manual_acked = False
-            if once or (manual and want_limits) or now - last_limits >= 300:
+            full_poll_due = once or now - last_limits >= 300
+            if full_poll_due:
+                provider_targets = None
+            if full_poll_due or (manual and want_limits):
                 fast_manual = manual and not once
                 poll_kwargs = dict(manual=manual, include_slow=not fast_manual)
                 if provider_targets is not None:
@@ -660,7 +663,8 @@ def run(settings, once=False):
                     from .codex_activity_collect import collect as collect_activity
 
                     collect_activity(store, current_settings)
-                last_limits = time.time()
+                if provider_targets is None:
+                    last_limits = time.time()
                 if current_settings.get('statusline_summary'):
                     write_summaries(store, current_settings)
                 report_local_settings(store, settings)

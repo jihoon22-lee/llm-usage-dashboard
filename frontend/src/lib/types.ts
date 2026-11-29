@@ -591,7 +591,7 @@ export interface NotifyLogEntry {
 export interface ConfigResponse {
   subscription_routes: string[];
   subscription_prices: Record<string, number>;
-  subscription_price_history: Record<string, unknown>;
+  subscription_price_history: Record<string, { until: number; usd: number }[]>;
   ended_subscriptions: Record<string, { since?: number }>;
   claude_accounts: ClaudeAccount[];
   claude_account_names: Record<string, string>;
@@ -692,12 +692,13 @@ export interface SimulatorResponse {
     to_model: string;
     ratio: number;
     shifted_tokens: number;
-    baseline_cost: number;
-    simulated_cost: number;
-    delta_cost: number;
+    baseline_cost: number | null;
+    simulated_cost: number | null;
+    delta_cost: number | null;
     target_priced: boolean;
   }[];
   unpriced_targets: string[];
+  unpriced_target_percent: number | null;
 }
 
 export interface CodexThreadConsumption {

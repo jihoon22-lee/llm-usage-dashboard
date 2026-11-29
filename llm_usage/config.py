@@ -1,6 +1,7 @@
 import json
 import fcntl
 import threading
+import tempfile
 import os
 from pathlib import Path
 
@@ -45,6 +46,8 @@ def _read_json(path):
 
 def with_local(data):
     """Overlay the web-edited keys stored in local.json on a config mapping."""
+    if data.get('database'):
+        recover_import(local_path(data))
     local = _read_json(local_path(data)) if data.get('database') else {}
     if not isinstance(local, dict):
         local = {}
@@ -73,7 +76,7 @@ def settings():
 _local_lock = threading.RLock()
 
 
-def update_local(patch, config):
+def update_local(patch, config, *, pricing=None):
     """Commit a mapping or a current-config -> patch callable before publishing it.
 
     The stable sidecar inode serializes processes across atomic local.json replaces.
@@ -86,6 +89,7 @@ def update_local(patch, config):
         with os.fdopen(fd, 'a+') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
+                recover_import(path)
                 try:
                     data = json.loads(path.read_text())
                 except FileNotFoundError:
@@ -95,16 +99,65 @@ def update_local(patch, config):
                 current = {**config, **{k: v for k, v in data.items() if k in LOCAL_KEYS}}
                 changes = patch(current) if callable(patch) else patch
                 data.update(changes)
-                atomic_json(path, data)
+                if pricing is None:
+                    atomic_json(path, data)
+                else:
+                    _publish_bundle(path, data, pricing)
                 config.update({k: v for k, v in data.items() if k in LOCAL_KEYS})
                 return data
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def atomic_json(path, data):
-    import tempfile
+def recover_import(local):
+    """Finish recovery after an interrupted two-file restore before serving settings."""
+    if local.with_name('.restore-pending').is_dir():
+        with local.with_name('pricing.lock').open('a+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _finish_import(local)
 
+
+def _finish_import(local):
+    # The pricing writer lock protects both publication and recovery. Moving
+    # local.json out of the journal is the commit point.
+    pending = local.with_name('.restore-pending')
+    if not pending.exists():
+        return
+    pricing = local.with_name('pricing.json')
+    if (pending / local.name).exists() and not (pending / pricing.name).exists():
+        previous = pending / 'previous'
+        if previous.exists():
+            os.replace(previous, pricing)
+        elif (pending / 'was-absent').exists():
+            pricing.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(dir=local.parent) as temp:
+        os.replace(pending, Path(temp) / 'finished')
+
+
+def _publish_bundle(local, settings, prices):
+    """Publish staged files under both writer locks, preserving the old pair on failure."""
+    pricing = local.with_name('pricing.json')
+    pending = local.with_name('.restore-pending')
+    fd = os.open(local.with_name('pricing.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, 'a+') as lock, tempfile.TemporaryDirectory(dir=local.parent) as temp:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        stage = Path(temp) / 'bundle'
+        stage.mkdir(mode=0o700)
+        atomic_json(stage / local.name, settings)
+        atomic_json(stage / pricing.name, prices)
+        try:
+            os.link(pricing, stage / 'previous')
+        except FileNotFoundError:
+            (stage / 'was-absent').touch()
+        os.replace(stage, pending)
+        try:
+            os.replace(pending / pricing.name, pricing)
+            os.replace(pending / local.name, local)
+        finally:
+            _finish_import(local)
+
+
+def atomic_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent)

@@ -149,10 +149,14 @@ class InstallerBoundaryTests(unittest.TestCase):
             if args[:3] == ('tailscale', 'serve', 'status'):
                 return '{}'
 
+        frontend = self.root / 'frontend'
+        frontend.mkdir()
+        (frontend / 'package.json').write_text('{}')
         with (
             patch.object(sys, 'argv', ['script', '--owner', 'fixture']),
             patch.object(os, 'geteuid', return_value=0),
             patch.object(pwd, 'getpwnam', return_value=self.owner),
+            patch.object(install.subprocess, 'run') as npm,
             patch.object(install, 'PROJECT', self.root),
             patch.object(install, 'UNITS', units, create=True),
             patch.object(install, 'BACKUPS', backups, create=True),
@@ -163,6 +167,12 @@ class InstallerBoundaryTests(unittest.TestCase):
         ):
             opener.return_value.open.return_value.__enter__.return_value.status = 200
             install.main()
+        for call, command in zip(npm.call_args_list, ('ci', 'run'), strict=True):
+            self.assertEqual(call.args[0][:6], ['sudo', '-H', '-u', self.owner.pw_name, '--', '/usr/bin/env'])
+            self.assertTrue(call.args[0][6].startswith('PATH=' + str(self.home / '.local/bin') + ':'))
+            self.assertEqual(call.args[0][7:9], ['npm', command])
+            self.assertEqual(call.kwargs['cwd'], frontend)
+
         text = (units / 'llm-usage-collector.service').read_text()
         self.assertIn(' -' + str(self.home / '.codex'), text)
         self.assertTrue((self.home / '.local/share/llm-usage').is_dir())

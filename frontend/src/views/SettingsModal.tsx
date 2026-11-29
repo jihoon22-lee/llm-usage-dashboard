@@ -42,6 +42,7 @@ export function SettingsModal({
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   // General & thresholds
   const [refreshSec, setRefreshSec] = useState('300');
@@ -119,13 +120,25 @@ export function SettingsModal({
       if (!dialog.open) dialog.showModal();
       setMsg('');
       setErr('');
-      api<ConfigResponse>('/api/config')
-        .then(hydrate)
-        .catch((e) => setErr(String(e?.message || e)));
     } else if (dialog.open) {
       dialog.close();
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setCfg(null);
+    setErr('');
+    api<ConfigResponse>('/api/config', undefined, { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) hydrate(data);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setErr(String(e?.message || e));
+      });
+    return () => controller.abort();
+  }, [open, loadAttempt]);
 
   const runAction = async (fn: () => Promise<void>, okText: string) => {
     setBusy(true);
@@ -200,10 +213,15 @@ export function SettingsModal({
 
   const saveCustomPrice = () =>
     runAction(async () => {
+      const model = newModel.model.trim();
+      const existing = cfg?.models.find((m) => m.model === model)?.rate || cfg?.pricing[model];
+      if (!existing && (!newModel.input.trim() || !newModel.output.trim())) {
+        throw new Error('새 모델은 입력·출력 단가를 모두 입력하세요.');
+      }
       await api('/api/config/pricing', {
-        model: newModel.model.trim(),
-        input: Number(newModel.input),
-        output: Number(newModel.output),
+        model,
+        ...(newModel.input.trim() ? { input: Number(newModel.input) } : {}),
+        ...(newModel.output.trim() ? { output: Number(newModel.output) } : {}),
         ...(newModel.cached.trim() ? { cached: Number(newModel.cached) } : {}),
         ...(newModel.cache_write.trim() ? { cache_write: Number(newModel.cache_write) } : {}),
       });
@@ -284,7 +302,7 @@ export function SettingsModal({
 
   const priceHistoryEntries = Object.entries(cfg?.subscription_price_history || {}).filter(
     ([, v]) => Array.isArray(v) && v.length > 0
-  ) as [string, { since: number; monthly_usd: number }[]][];
+  );
 
   const TABS: { id: SettingsTab; label: string }[] = [
     { id: 'general', label: '일반 · 테마' },
@@ -312,7 +330,7 @@ export function SettingsModal({
             onClick={() => {
               setTab(t.id);
               setMsg('');
-              setErr('');
+              if (cfg) setErr('');
             }}
             className={`px-3 py-2.5 text-[12px] font-medium border-b-2 whitespace-nowrap cursor-pointer bg-transparent ${
               tab === t.id
@@ -329,8 +347,11 @@ export function SettingsModal({
         {msg && <div className="rounded-lg bg-[var(--ok-soft)] px-3 py-2 text-[12px] text-[var(--ok)]">{msg}</div>}
         {err && <div className="rounded-lg bg-[var(--low-soft)] px-3 py-2 text-[12px] text-[var(--low)]">{err}</div>}
 
+        {!cfg && (err ? (
+          <button type="button" className="btn" onClick={() => setLoadAttempt((n) => n + 1)}>설정 다시 불러오기</button>
+        ) : <p role="status">설정을 불러오는 중입니다.</p>)}
         {/* TAB 1: 일반 · 테마 */}
-        {tab === 'general' && (
+        {cfg && tab === 'general' && (
           <div className="space-y-5">
             <section className="space-y-2.5">
               <h3 className="text-[13px] font-semibold">화면 모드 및 강조색</h3>
@@ -440,7 +461,7 @@ export function SettingsModal({
         )}
 
         {/* TAB 2: 구독 · 계정 · 예산 */}
-        {tab === 'subscriptions' && (
+        {cfg && tab === 'subscriptions' && (
           <div className="space-y-6">
             <section className="space-y-3">
               <h3 className="text-[13px] font-semibold">월 구독료 · 종료 상태 · 적용 시점</h3>
@@ -507,7 +528,7 @@ export function SettingsModal({
                     {priceHistoryEntries.map(([route, hist]) => (
                       <li key={route}>
                         <strong>{serviceFull(route)}</strong>:{' '}
-                        {hist.map((h) => `${formatDateTimeKst(h.since)}부터 ${usd(h.monthly_usd)}`).join(' → ')}
+                        {hist.map((h) => `${formatDateTimeKst(h.until)}까지 ${usd(h.usd)}`).join(' → ')}
                       </li>
                     ))}
                   </ul>
@@ -673,7 +694,7 @@ export function SettingsModal({
         )}
 
         {/* TAB 3: 모델 단가 (with per-row edit / reset / hide-unhide) */}
-        {tab === 'pricing' && (
+        {cfg && tab === 'pricing' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -824,7 +845,7 @@ export function SettingsModal({
         )}
 
         {/* TAB 4: 알림 (Webhook + ntfy + Telegram + Quiet hours + Channel clear) */}
-        {tab === 'notify' && (
+        {cfg && tab === 'notify' && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-[12px]">
               <div className="space-y-1">
@@ -991,7 +1012,7 @@ export function SettingsModal({
         )}
 
         {/* TAB 5: 백업 · 복원 */}
-        {tab === 'backup' && (
+        {cfg && tab === 'backup' && (
           <div className="space-y-5">
             <section className="card-subtle p-4 space-y-2.5">
               <h3 className="text-[13px] font-semibold">설정 · 사용자 단가 JSON 내보내기</h3>

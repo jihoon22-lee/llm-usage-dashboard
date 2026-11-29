@@ -7,11 +7,15 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from flask import abort, jsonify
+from flask import abort, jsonify, request
 
-from .config import ended_routes
+from .config import _finish_import, ended_routes, local_path
 from .pricing import edited_rates, load_pricing
 from .store import KST, Store
+
+
+# Applies to the combined portable bundle; individual API writes keep the default limit.
+BUNDLE_BYTES = 16 * 1024 * 1024
 
 
 def _today():
@@ -260,7 +264,8 @@ def register_config_routes(app, config, store, persist, json_object):
                 with os.fdopen(fd, 'a+') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
                     try:
-                        lower = Path(config['pricing_file'])
+                        _finish_import(local_path(config))
+                        lower = Path(config.get('pricing_file') or Path.home() / '.config/llm-usage/pricing.json')
                         lower_keys = set(config.get('pricing') or {}) | set(
                             _read_json(lower) if lower.resolve() != path.resolve() else {}
                         )
@@ -432,10 +437,20 @@ def register_config_routes(app, config, store, persist, json_object):
         persist({'project_aliases': clean})
         return jsonify(project_aliases=clean)
 
+    def valid_pricing_entry(model, entry):
+        from .pricing import _valid
+
+        if not isinstance(model, str) or not _webapp.MODEL_RE.fullmatch(model):
+            return False
+        if entry is None or entry == 'builtin':
+            return True
+        if isinstance(entry, list):
+            return bool(entry) and all(_valid(rate) for rate in entry)
+        return _valid(entry)
+
     @app.get('/api/config/export')
     def export_config():
         """Export portable non-secret settings and user pricing overrides as JSON."""
-        from .pricing import _read_json
         from .subscriptions import clean_history
 
         notify = config.get('notify') or {}
@@ -447,13 +462,20 @@ def register_config_routes(app, config, store, persist, json_object):
 
         path = pricing_write_path()
         if path:
-            overrides = _read_json(path) if path.exists() else {}
-            if not isinstance(overrides, dict):
+            try:
+                overrides = json.loads(path.read_text())
+                if not isinstance(overrides, dict):
+                    raise ValueError
+            except FileNotFoundError:
                 overrides = {}
+            except (OSError, ValueError):
+                abort(500, description='단가 파일을 읽을 수 없어 백업을 만들지 못했습니다.')
         else:
             overrides = dict(config.get('pricing') or {})
 
-        return jsonify(
+        if not all(valid_pricing_entry(model, entry) for model, entry in overrides.items()):
+            abort(500, description='단가 파일 형식이 올바르지 않아 백업을 만들지 못했습니다.')
+        bundle = jsonify(
             format='llm-usage-config-v1',
             exported_at=datetime.now(KST).isoformat(),
             settings=dict(
@@ -472,6 +494,10 @@ def register_config_routes(app, config, store, persist, json_object):
             pricing_overrides=overrides,
         )
 
+        if bundle.calculate_content_length() > BUNDLE_BYTES:
+            abort(413, description='설정 백업이 가져오기 용량 한도를 초과합니다.')
+        return bundle
+
     @app.post('/api/config/import')
     def import_config():
         """Import a validated non-secret settings & pricing JSON bundle.
@@ -480,9 +506,9 @@ def register_config_routes(app, config, store, persist, json_object):
         """
         from .aliases import validate_aliases
         from .notify import EVENTS
-        from .pricing import _valid
         from .subscriptions import clean_history
 
+        request.max_content_length = BUNDLE_BYTES
         body = json_object()
         if body.get('format') != 'llm-usage-config-v1':
             abort(400, description='지원하지 않는 설정 파일 형식입니다 (llm-usage-config-v1 필요).')
@@ -637,22 +663,13 @@ def register_config_routes(app, config, store, persist, json_object):
         raw_pricing = body.get('pricing_overrides')
         clean_pricing = None
         if raw_pricing is not None:
-            if not isinstance(raw_pricing, dict) or len(raw_pricing) > 500:
+            if not isinstance(raw_pricing, dict):
                 abort(400, description='단가 목록 형식을 확인하세요.')
-            clean_pricing = {}
-            for model, entry in raw_pricing.items():
-                if not isinstance(model, str) or not _webapp.MODEL_RE.fullmatch(model):
-                    abort(400, description='단가 모델 이름을 확인하세요.')
-                if entry is None or entry == 'builtin':
-                    clean_pricing[model] = entry
-                elif isinstance(entry, dict) and _valid(entry):
-                    clean_pricing[model] = entry
-                elif isinstance(entry, list) and entry and len(entry) <= 50 and all(_valid(e) for e in entry):
-                    clean_pricing[model] = entry
-                else:
-                    abort(400, description=f'모델 단가 형식이 올바르지 않습니다: {model}')
+            if not all(valid_pricing_entry(model, entry) for model, entry in raw_pricing.items()):
+                abort(400, description='모델 이름과 단가 형식을 확인하세요.')
+            clean_pricing = raw_pricing
 
-        if patch or notify_prefs_patch is not None:
+        if patch or notify_prefs_patch is not None or clean_pricing is not None:
 
             def apply_all(current):
                 merged = dict(patch)
@@ -665,22 +682,7 @@ def register_config_routes(app, config, store, persist, json_object):
                     merged['notify'] = cur_notify
                 return merged
 
-            persist(apply_all)
-
-        if clean_pricing is not None:
-            path = pricing_write_path()
-            with _webapp.pricing_lock:
-                if path:
-                    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    fd = os.open(path.with_name('pricing.lock'), os.O_CREAT | os.O_RDWR, 0o600)
-                    with os.fdopen(fd, 'a+') as lock:
-                        fcntl.flock(lock, fcntl.LOCK_EX)
-                        try:
-                            _webapp.atomic_json(path, clean_pricing)
-                        finally:
-                            fcntl.flock(lock, fcntl.LOCK_UN)
-                else:
-                    config['pricing'] = clean_pricing
+            persist(apply_all, pricing=clean_pricing)
 
         return jsonify(
             imported=True,

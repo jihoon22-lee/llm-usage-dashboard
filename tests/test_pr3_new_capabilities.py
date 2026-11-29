@@ -248,6 +248,24 @@ class TestSimulator(unittest.TestCase):
             self.assertEqual(result['baseline_api_monthly'], 730.56)
             self.assertEqual(result['baseline_vs_subscription']['verdict'], 'subscription_cheaper')
 
+    def test_unpriced_substitution_has_no_cost_or_verdict(self):
+        with tempfile.TemporaryDirectory() as td:
+            app, store = _make_app(Path(td))
+            with store.connect() as c:
+                store.event(c, 'one', time.time() - 60, 'OpenAI', 'codex', 'gpt-5', dict(uncached_input=1000))
+            _, post = _client_helpers(app)
+            data = post(
+                '/api/simulate',
+                {'substitutions': [{'from_model': 'gpt-5', 'to_model': 'unlisted-fixture', 'ratio': 0.5}]},
+            ).json
+            self.assertEqual(data['unpriced_targets'], ['unlisted-fixture'])
+            self.assertEqual(data['unpriced_target_percent'], 50)
+            for key in ('simulated_api_period', 'simulated_api_monthly', 'savings_monthly', 'savings_pct'):
+                self.assertIsNone(data[key])
+            self.assertEqual(data['simulated_vs_subscription']['verdict'], 'insufficient_data')
+            self.assertIsNone(data['breakdown'][0]['delta_cost'])
+            self.assertIsNone(next(r for r in data['by_route'] if r['route'] == 'codex')['simulated_api_period'])
+
     def test_partial_substitution_and_subscription_comparison(self):
         with tempfile.TemporaryDirectory() as td:
             app, store = _make_app(Path(td))
@@ -317,6 +335,21 @@ class TestDiagnosticsAndSelectiveRefresh(unittest.TestCase):
                 complete_refresh(store, c, full['request_id'], full['requested'], None)
             self.assertEqual(post('/api/refresh', {'targets': ['codex']}).json, full)
 
+    def test_usage_and_limits_agree_on_collector_and_partial_check(self):
+        with tempfile.TemporaryDirectory() as td:
+            app, store = _make_app(Path(td))
+            get, _ = _client_helpers(app)
+            with store.connect() as c:
+                store.save_state(c, 'collector', {'checked': time.time() - 86400, 'status': 'idle'})
+                store.save_state(
+                    c, 'verify', {'ts': time.time(), 'ok': True, 'codex_original': {'unreadable_records': 2}}
+                )
+            for endpoint in ('/api/usage', '/api/limits'):
+                statuses = {r['name']: r['status'] for r in get(endpoint).json['sources']}
+                self.assertEqual(statuses['수집기'], 'stale')
+                self.assertEqual(statuses['원본 대조'], 'partial')
+                self.assertIn('일일 백업', statuses)
+
     def test_diagnostics_system_backup_and_selective_refresh(self):
         with tempfile.TemporaryDirectory() as td:
             app, store = _make_app(Path(td))
@@ -362,6 +395,69 @@ class TestDiagnosticsAndSelectiveRefresh(unittest.TestCase):
 
 
 class TestConfigExportImport(unittest.TestCase):
+    def test_export_fails_closed_and_large_valid_bundle_roundtrips(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _ = _make_app(root)
+            get, post = _client_helpers(app)
+            path = root / 'pricing.json'
+            for malformed in ('{', '[]', '{"model": {"output":"wrong"}}'):
+                path.write_text(malformed)
+                self.assertEqual(get('/api/config/export').status_code, 500)
+            path.unlink()
+            aliases = {f'{i}-' + 'a' * 145: f'{i}-' + 'b' * 130 for i in range(160)}
+            budgets = {project: {'usd': 75} for project in aliases}
+            self.assertEqual(post('/api/config/project-aliases', {'aliases': aliases}).status_code, 200)
+            self.assertEqual(post('/api/config/project-budgets', {'budgets': budgets}).status_code, 200)
+            exported = get('/api/config/export')
+            self.assertGreater(len(exported.data), 65536)
+            self.assertEqual(post('/api/config/import', exported.json).status_code, 200)
+            self.assertEqual(get('/api/config').json['project_aliases'], aliases)
+            self.assertEqual(post('/api/config/thresholds', {'padding': 'x' * 70000}).status_code, 413)
+
+    def test_failed_bundle_publication_restores_files_and_memory(self):
+        import os
+        import json
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _ = _make_app(root)
+            get, post = _client_helpers(app)
+            post('/api/config/refresh', {'refresh_seconds': 300})
+            old = {'old': {'input': 1, 'output': 2}}
+            path = root / 'pricing.json'
+            path.write_text(json.dumps(old))
+            replace = os.replace
+
+            def fail_local(src, dst):
+                if Path(dst) == root / 'local.json':
+                    raise OSError('fixture publication failure')
+                replace(src, dst)
+
+            bundle = {'format': 'llm-usage-config-v1', 'settings': {'refresh_seconds': 90}, 'pricing_overrides': {}}
+            with patch('os.replace', side_effect=fail_local):
+                self.assertEqual(post('/api/config/import', bundle).status_code, 500)
+            self.assertEqual(get('/api/config').json['refresh_seconds'], 300)
+            self.assertEqual(json.loads(path.read_text()), old)
+            self.assertFalse((root / '.restore-pending').exists())
+            self.assertEqual(post('/api/config/import', bundle).status_code, 200)
+            self.assertEqual(get('/api/config').json['refresh_seconds'], 90)
+
+    def test_interrupted_restore_recovers_on_read(self):
+        from llm_usage.config import with_local
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pending = root / '.restore-pending'
+            pending.mkdir()
+            (pending / 'local.json').write_text('{"refresh_seconds":90}')
+            (pending / 'previous').write_text('{"old":null}')
+            (root / 'pricing.json').write_text('{}')
+            (root / 'local.json').write_text('{"refresh_seconds":300}')
+            self.assertEqual(with_local({'database': str(root / 'usage.db')})['refresh_seconds'], 300)
+            self.assertEqual((root / 'pricing.json').read_text(), '{"old":null}')
+            self.assertFalse(pending.exists())
+
     def test_export_excludes_secrets_and_import_preserves_notify_channels(self):
         with tempfile.TemporaryDirectory() as td:
             app, _store = _make_app(Path(td))

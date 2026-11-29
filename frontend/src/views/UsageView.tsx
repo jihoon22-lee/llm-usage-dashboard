@@ -1217,6 +1217,15 @@ export function UsageView({
                   </div>
                 )}
 
+                {simResult?.coverage != null && simResult.coverage < 100 && (
+                  <p className="text-[12px] text-[var(--muted)]">원본 단가 반영률 {percent(simResult.coverage)}</p>
+                )}
+                {!!simResult?.unpriced_targets.length && (
+                  <p role="status" className="text-[12px] text-[var(--muted)]">
+                    대체 단가 미제공 · {simResult.unpriced_targets.join(', ')} · 전체 토큰의 {percent(simResult.unpriced_target_percent)}.
+                    대체 후 비용과 구독 비교를 보류합니다.
+                  </p>
+                )}
                 {simError && <p className="text-[12px] text-[var(--low)]">{simError}</p>}
 
                 {simResult && (

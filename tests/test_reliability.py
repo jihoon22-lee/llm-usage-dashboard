@@ -241,6 +241,37 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(requests, [1, 2])
         self.assertEqual(completed, [1, 2])
 
+    def test_partial_refresh_does_not_postpone_full_quota_poll(self):
+        clock = [1000.0]
+        ticks = iter([(1240, 1), (1300, 2), (1540, 3), (1600, 0)])
+        calls = []
+
+        def poll(store, settings, targets=None, **kwargs):
+            calls.append((clock[0], targets))
+            return {'claude_accounts': []}
+
+        def sleep(_):
+            clock[0], request = next(ticks)
+            if request:
+                with self.store.connect() as c:
+                    self.store.save_state(c, 'refresh_request_id', request)
+                    self.store.save_state(c, 'refresh_requested', clock[0])
+                    self.store.save_state(c, 'refresh_targets', ['codex'])
+
+        with (
+            patch('llm_usage.collect.collect_status'),
+            patch('llm_usage.collect.collect_local'),
+            patch('llm_usage.collect.poll_limits', side_effect=poll),
+            patch('llm_usage.limits.poll_slow_sources'),
+            patch('llm_usage.codex_activity_collect.collect'),
+            patch('llm_usage.collect.due', return_value=False),
+            patch('llm_usage.collect.time.time', side_effect=lambda: clock[0]),
+            patch('llm_usage.collect.time.sleep', side_effect=sleep),
+        ):
+            with self.assertRaises(StopIteration):
+                run({'database': self.store.path, 'sources': []})
+        self.assertEqual(calls, [(1000, None), (1240, ['codex']), (1300, None), (1540, ['codex']), (1600, None)])
+
     def test_five_minute_collection_and_manual_request_before_next_interval(self):
         with self.store.connect() as c:
             self.store.save_state(c, 'normalized_version', 4)

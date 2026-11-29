@@ -344,10 +344,15 @@ class LimitsMixin:
                     if row['checked']
                     else None
                 )
+            from ..store_ops import live_sources
+
+            public_sources = live_sources(self, c, now)
+            collected_at = self.state(c, 'last_local')
         attach_scopes(rows)
         return dict(
             limits=rows,
-            sources=list(sources.values()),
+            sources=public_sources,
+            collected_at=collected_at,
             now=now,
             history_days=1,
             claude_accounts=claude,

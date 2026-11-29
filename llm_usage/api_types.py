@@ -208,6 +208,7 @@ class SimulatorResponse(TypedDict):
     by_route: list[dict[str, Any]]
     breakdown: list[dict[str, Any]]
     unpriced_targets: list[str]
+    unpriced_target_percent: float | None
 
 
 class SystemDiagnosticsResponse(TypedDict):

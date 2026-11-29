@@ -4,11 +4,11 @@
 
 서버는 Python 3.11+, Node 24(프런트엔드 빌드용), Git, uv 0.12.23, systemd, 로그인된 Tailscale이 있는 Linux/WSL에서 실행합니다.
 WSL은 systemd를 활성화한 배포판을 사용합니다. Windows/macOS 네이티브 서버는 지원하지 않습니다.
-설치 경로·사용자 홈·데이터 경로는 ASCII 영문자·숫자·`_ . / -`만 지원합니다. 공백·한글·systemd 특수문자는 거부합니다. 프런트엔드 소스(`frontend/`)는 설치기·배포기가 `npm ci && npm run build`로 `llm_usage/web/dist/`에 빌드합니다.
+설치 경로·사용자 홈·데이터 경로는 ASCII 영문자·숫자·`_ . / -`만 지원합니다. 공백·한글·systemd 특수문자는 거부합니다. 프런트엔드 소스(`frontend/`)는 설치기·배포기가 서비스 소유자 권한으로 `npm ci && npm run build`로 `llm_usage/web/dist/`에 빌드합니다.
 Tailscale에서 HTTPS와 Serve를 준비하고 `tailscale status`로 본인 로그인을 확인합니다. tagged device는 개인 계정으로 초기화할 수 없습니다.
 HTTPS 9444와 로컬 8766을 사용합니다. 설치기는 기존 Funnel·다른 프록시 충돌을 거부합니다.
 
-[README의 v0.16.2 설치 명령](../README.md)을 따릅니다. v0.16.2은 uv.lock과 React 프런트엔드(`frontend/`)를 포함한 릴리스이며 원격 main은 후속 개발 변경을 포함할 수 있습니다. 릴리스 태그 clone은 detached HEAD이므로 `git switch -c main`으로 설치·업데이트용 로컬 main을 생성합니다.
+[README의 v0.16.3 설치 명령](../README.md)을 따릅니다. v0.16.3은 uv.lock과 React 프런트엔드(`frontend/`)를 포함한 릴리스이며 원격 main은 후속 개발 변경을 포함할 수 있습니다. 릴리스 태그 clone은 detached HEAD이므로 `git switch -c main`으로 설치·업데이트용 로컬 main을 생성합니다.
 가상환경은 checkout의 `.venv`에 만듭니다. wheel·소스 ZIP만 있는 환경은 Git 기반 서비스 업데이트를 지원하지 않습니다.
 `init`은 설정을 생성하고 `collect --once`는 로컬 수집·계정 조회를 실행합니다.
 설치기는 root로 시스템 유닛·Serve를 설정하지만 서비스는 지정한 일반 사용자로 실행합니다.

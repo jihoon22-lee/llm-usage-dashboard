@@ -144,6 +144,8 @@ def fixture_client():
             secret_key='fixture-key-' * 4,
             allowed_logins=['fixture'],
             config_file=str(folder / 'config.json'),
+            pricing_file=str(folder / 'base-pricing.json'),
+            subscription_price_history={'codex': [{'until': 1767225600, 'usd': 19}]},
             subscription_prices={r: 20 for r, _, _ in models},
             pricing={m: dict(input=2, cached=0.2, output=8, cache_write=2) for _, _, m in models},
         )
