@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ProjectDrawer, SessionDrawer, ShortcutModal } from './components/Drawers';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CodexTaskDrawer, ProjectDrawer, SessionDrawer, ShortcutModal } from './components/Drawers';
 import { Header, type ViewId } from './components/Header';
 import { api, getOfflineSince, readMetaRefreshSeconds } from './lib/api';
-import { kstToday, setClaudeAccounts, setResidualName, sourceProblems } from './lib/format';
+import { expiringResources, kstToday, setClaudeAccounts, setResidualName, sourceProblems } from './lib/format';
 import {
   applyTheme,
   getSavedAccent,
@@ -10,13 +10,17 @@ import {
   type AccentColor,
   type ThemeMode,
 } from './lib/theme';
-import type { LimitsResponse, OverviewResponse, ReportsResponse, UsageResponse } from './lib/types';
-import { DiagnosticsView } from './views/DiagnosticsView';
+import type { LimitsResponse, OverviewResponse, ReportsResponse, ResourceRow, UsageResponse } from './lib/types';
 import { OverviewView } from './views/OverviewView';
 import { QuotaView } from './views/QuotaView';
-import { ReportsView } from './views/ReportsView';
-import { SettingsModal } from './views/SettingsModal';
-import { UsageView, type UsageQueryState } from './views/UsageView';
+import type { SettingsTab } from './views/SettingsModal';
+import type { UsageQueryState, UsageSubTab } from './views/UsageView';
+
+// Route-level code splitting for heavier secondary views (P2)
+const UsageView = lazy(() => import('./views/UsageView').then((m) => ({ default: m.UsageView })));
+const ReportsView = lazy(() => import('./views/ReportsView').then((m) => ({ default: m.ReportsView })));
+const DiagnosticsView = lazy(() => import('./views/DiagnosticsView').then((m) => ({ default: m.DiagnosticsView })));
+const SettingsModal = lazy(() => import('./views/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 
 const LEGACY_VIEWS: Record<string, ViewId> = {
   plan: 'quota',
@@ -24,6 +28,12 @@ const LEGACY_VIEWS: Record<string, ViewId> = {
   insights: 'reports',
   sources: 'status',
 };
+
+const VALID_PERIODS = new Set(['1h', 'today', '7d', '30d', 'all', 'custom']);
+const VALID_GRANS = new Set(['hour', 'day', 'week', 'month']);
+const VALID_GROUPS = new Set(['provider', 'route', 'model', 'project', 'account', 'effort']);
+const VALID_COMPARES = new Set(['', 'previous', 'week', 'month']);
+const VALID_SUBTABS = new Set<UsageSubTab>(['trend', 'projects', 'efficiency', 'codex']);
 
 function readViewFromUrl(): ViewId {
   const params = new URLSearchParams(window.location.search);
@@ -40,11 +50,54 @@ function readViewFromUrl(): ViewId {
   return 'overview';
 }
 
+function readQueryFromUrl(): UsageQueryState {
+  const params = new URLSearchParams(window.location.search);
+  const today = kstToday();
+  const period = params.get('period') || '7d';
+  const granularity = params.get('granularity') || 'day';
+  const group = params.get('group') || 'provider';
+  const compare = params.get('compare') || '';
+  const start = params.get('start') || today;
+  const end = params.get('end') || today;
+  return {
+    period: VALID_PERIODS.has(period) ? period : '7d',
+    start: /^\d{4}-\d{2}-\d{2}$/.test(start) ? start : today,
+    end: /^\d{4}-\d{2}-\d{2}$/.test(end) ? end : today,
+    granularity: VALID_GRANS.has(granularity) ? granularity : 'day',
+    group: VALID_GROUPS.has(group) ? group : 'provider',
+    scope: params.get('scope') || '',
+    compare: VALID_COMPARES.has(compare) ? compare : '',
+    cumulative: params.get('cumulative') === '1',
+  };
+}
+
+function readSubTabFromUrl(): UsageSubTab {
+  const params = new URLSearchParams(window.location.search);
+  const sub = params.get('sub') as UsageSubTab | null;
+  return sub && VALID_SUBTABS.has(sub) ? sub : 'trend';
+}
+
+function ViewFallback() {
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="card h-24 animate-pulse bg-[var(--surface-2)]" />
+        ))}
+      </div>
+      <div className="card h-56 animate-pulse bg-[var(--surface-2)]" />
+    </div>
+  );
+}
+
 export function App() {
   const [view, setView] = useState<ViewId>(() => readViewFromUrl());
+  const [usageSubTab, setUsageSubTab] = useState<UsageSubTab>(() => readSubTabFromUrl());
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedThemeMode());
   const [accent, setAccent] = useState<AccentColor>(() => getSavedAccent());
-  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() => applyTheme(getSavedThemeMode(), getSavedAccent()));
+  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() =>
+    applyTheme(getSavedThemeMode(), getSavedAccent())
+  );
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [limits, setLimits] = useState<LimitsResponse | null>(null);
@@ -56,25 +109,39 @@ export function App() {
   const [offlineSince, setOfflineSince] = useState(0);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
+  const [selectedCodexTask, setSelectedCodexTask] = useState<string | null>(null);
 
-  const [query, setQuery] = useState<UsageQueryState>(() => {
-    const today = kstToday();
-    return {
-      period: '7d',
-      start: today,
-      end: today,
-      granularity: 'day',
-      group: 'provider',
-      scope: '',
-      compare: '',
-      cumulative: false,
-    };
-  });
+  const [query, setQuery] = useState<UsageQueryState>(() => readQueryFromUrl());
 
   const abortRef = useRef<AbortController | null>(null);
+
+  // Sync view & usage filter state to URL query parameters (P2)
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (view !== 'overview') params.set('view', view);
+    if (view === 'usage') {
+      if (query.period !== '7d') params.set('period', query.period);
+      if (query.period === 'custom') {
+        params.set('start', query.start);
+        params.set('end', query.end);
+      }
+      if (query.granularity !== 'day') params.set('granularity', query.granularity);
+      if (query.group !== 'provider') params.set('group', query.group);
+      if (query.scope) params.set('scope', query.scope);
+      if (query.compare) params.set('compare', query.compare);
+      if (query.cumulative) params.set('cumulative', '1');
+      if (usageSubTab !== 'trend') params.set('sub', usageSubTab);
+    }
+    const qs = params.toString();
+    const target = qs ? `/?${qs}` : '/';
+    if (window.location.pathname + window.location.search !== target) {
+      window.history.replaceState(null, '', target);
+    }
+  }, [view, query, usageSubTab]);
 
   // Apply theme & listen to system color scheme changes
   useEffect(() => {
@@ -96,11 +163,11 @@ export function App() {
 
   const selectView = useCallback((next: ViewId) => {
     setView(next);
-    const params = new URLSearchParams(window.location.search);
-    if (next === 'overview') params.delete('view');
-    else params.set('view', next);
-    const qs = params.toString();
-    window.history.replaceState(null, '', qs ? `/?${qs}` : '/');
+  }, []);
+
+  const openSettings = useCallback((tab: SettingsTab = 'general') => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
   }, []);
 
   const fetchLimits = useCallback(async (signal?: AbortSignal) => {
@@ -110,41 +177,41 @@ export function App() {
     return data;
   }, []);
 
-  const fetchOverview = useCallback(async (signal?: AbortSignal) => {
-    const [ov] = await Promise.all([
-      api<OverviewResponse>('/api/overview', undefined, { signal }),
-      fetchLimits(signal),
-    ]);
-    setOverview(ov);
-  }, [fetchLimits]);
-
-  const fetchUsage = useCallback(
-    async (q: UsageQueryState, signal?: AbortSignal) => {
-      setUsageLoading(true);
-      try {
-        const params = new URLSearchParams({
-          period: q.period,
-          granularity: q.granularity,
-          group: q.group,
-          sections: 'all',
-        });
-        if (q.period === 'custom') {
-          params.set('start', q.start);
-          params.set('end', q.end);
-        }
-        if (q.scope) params.set('scope', q.scope);
-        if (q.compare) params.set('compare', q.compare);
-        if (q.cumulative) params.set('cumulative', '1');
-        const data = await api<UsageResponse>(`/api/usage?${params.toString()}`, undefined, { signal });
-        setClaudeAccounts(data.claude_accounts);
-        setResidualName(data.residual_label);
-        setUsage(data);
-      } finally {
-        setUsageLoading(false);
-      }
+  const fetchOverview = useCallback(
+    async (signal?: AbortSignal) => {
+      const [ov] = await Promise.all([
+        api<OverviewResponse>('/api/overview', undefined, { signal }),
+        fetchLimits(signal),
+      ]);
+      setOverview(ov);
     },
-    []
+    [fetchLimits]
   );
+
+  const fetchUsage = useCallback(async (q: UsageQueryState, signal?: AbortSignal) => {
+    setUsageLoading(true);
+    try {
+      const params = new URLSearchParams({
+        period: q.period,
+        granularity: q.granularity,
+        group: q.group,
+        sections: 'all',
+      });
+      if (q.period === 'custom') {
+        params.set('start', q.start);
+        params.set('end', q.end);
+      }
+      if (q.scope) params.set('scope', q.scope);
+      if (q.compare) params.set('compare', q.compare);
+      if (q.cumulative) params.set('cumulative', '1');
+      const data = await api<UsageResponse>(`/api/usage?${params.toString()}`, undefined, { signal });
+      setClaudeAccounts(data.claude_accounts);
+      setResidualName(data.residual_label);
+      setUsage(data);
+    } finally {
+      setUsageLoading(false);
+    }
+  }, []);
 
   const fetchReports = useCallback(
     async (signal?: AbortSignal) => {
@@ -165,7 +232,8 @@ export function App() {
     try {
       if (view === 'overview') await fetchOverview(ac.signal);
       else if (view === 'quota' || view === 'status') await fetchLimits(ac.signal);
-      else if (view === 'usage') await Promise.all([fetchUsage(query, ac.signal), limits ? Promise.resolve() : fetchLimits(ac.signal)]);
+      else if (view === 'usage')
+        await Promise.all([fetchUsage(query, ac.signal), limits ? Promise.resolve() : fetchLimits(ac.signal)]);
       else if (view === 'reports') await fetchReports(ac.signal);
       setOfflineSince(getOfflineSince());
     } catch (e) {
@@ -214,7 +282,13 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -223,18 +297,26 @@ export function App() {
       else if (e.key === '3') selectView('usage');
       else if (e.key === '4') selectView('reports');
       else if (e.key === '5') selectView('status');
-      else if (e.key === ',') setSettingsOpen(true);
+      else if (e.key === ',') openSettings('general');
       else if (e.key === '?') setShortcutsOpen(true);
       else if (e.key === 'r') void handleManualRefresh();
       else if (e.key === 't') handleToggleTheme();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectView, handleManualRefresh, handleToggleTheme]);
+  }, [selectView, openSettings, handleManualRefresh, handleToggleTheme]);
 
   const collectedAt = overview?.collected_at ?? limits?.collected_at ?? usage?.collected_at ?? null;
   const allSources = limits?.sources || usage?.sources || [];
   const problems = sourceProblems(allSources);
+
+  const expiringCount = useMemo(() => {
+    if (!limits) return 0;
+    const items: ResourceRow[] = Array.isArray(limits.resources)
+      ? limits.resources
+      : limits.resources?.items || [];
+    return expiringResources(items, limits.now ?? Date.now() / 1000, 86400).length;
+  }, [limits]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -246,16 +328,20 @@ export function App() {
         refreshing={refreshing}
         onRefresh={() => void handleManualRefresh()}
         problemCount={problems.action.length}
-        onOpenSettings={() => setSettingsOpen(true)}
+        expiringCount={expiringCount}
+        onOpenSettings={() => openSettings('general')}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         resolvedTheme={resolvedTheme}
         themeMode={themeMode}
         onToggleTheme={handleToggleTheme}
       />
 
-      <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-5 sm:px-6">
+      <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 pt-5 pb-20 sm:px-6 sm:pb-8">
         {error && (
-          <div role="alert" className="mb-4 rounded-lg border border-[var(--low)]/40 bg-[var(--low-soft)] px-4 py-2.5 text-[13px] text-[var(--low)]">
+          <div
+            role="alert"
+            className="mb-4 rounded-lg border border-[var(--low)]/40 bg-[var(--low-soft)] px-4 py-2.5 text-[13px] text-[var(--low)]"
+          >
             {error}
           </div>
         )}
@@ -267,6 +353,7 @@ export function App() {
             onOpenQuota={() => selectView('quota')}
             onOpenUsageScope={(scope) => {
               setQuery((q) => ({ ...q, scope, period: '30d', granularity: 'day' }));
+              setUsageSubTab('trend');
               selectView('usage');
             }}
             onOpenProject={setSelectedProject}
@@ -276,20 +363,32 @@ export function App() {
         {view === 'quota' && <QuotaView limits={limits} onReload={() => void loadCurrentView()} />}
 
         {view === 'usage' && (
-          <UsageView
-            usage={usage}
-            query={query}
-            loading={usageLoading}
-            onChangeQuery={(patch) => setQuery((prev) => ({ ...prev, ...patch }))}
-            onOpenSession={setSelectedSession}
-            onOpenProject={setSelectedProject}
-          />
+          <Suspense fallback={<ViewFallback />}>
+            <UsageView
+              usage={usage}
+              query={query}
+              subTab={usageSubTab}
+              loading={usageLoading}
+              onChangeQuery={(patch) => setQuery((prev) => ({ ...prev, ...patch }))}
+              onChangeSubTab={setUsageSubTab}
+              onOpenSession={setSelectedSession}
+              onOpenProject={setSelectedProject}
+              onOpenCodexTask={setSelectedCodexTask}
+              onOpenPricingSettings={() => openSettings('pricing')}
+            />
+          </Suspense>
         )}
 
-        {view === 'reports' && <ReportsView reports={reports} calendar={usage?.calendar || []} />}
+        {view === 'reports' && (
+          <Suspense fallback={<ViewFallback />}>
+            <ReportsView reports={reports} calendar={usage?.calendar || []} />
+          </Suspense>
+        )}
 
         {view === 'status' && (
-          <DiagnosticsView sources={allSources} onTriggerRefresh={handleManualRefresh} />
+          <Suspense fallback={<ViewFallback />}>
+            <DiagnosticsView sources={allSources} onTriggerRefresh={handleManualRefresh} />
+          </Suspense>
         )}
       </main>
 
@@ -299,17 +398,23 @@ export function App() {
         onClose={() => setSelectedProject(null)}
         onSelectSession={setSelectedSession}
       />
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        onSaved={() => void loadCurrentView()}
-        themeMode={themeMode}
-        accent={accent}
-        onChangeTheme={(mode, acc) => {
-          setThemeMode(mode);
-          setAccent(acc);
-        }}
-      />
+      <CodexTaskDrawer taskKey={selectedCodexTask} onClose={() => setSelectedCodexTask(null)} />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            initialTab={settingsInitialTab}
+            onClose={() => setSettingsOpen(false)}
+            onSaved={() => void loadCurrentView()}
+            themeMode={themeMode}
+            accent={accent}
+            onChangeTheme={(mode, acc) => {
+              setThemeMode(mode);
+              setAccent(acc);
+            }}
+          />
+        </Suspense>
+      )}
       <ShortcutModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );

@@ -1,6 +1,23 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowDownUp, Calculator, Download, Plus, Trash2, X } from 'lucide-react';
-import { DonutChart, RankingBars, StackedBarChart, WeekHourHeatmap } from '../components/Charts';
+import {
+  AlertTriangle,
+  ArrowDownUp,
+  Calculator,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  CacheTrendChart,
+  DonutChart,
+  RankingBars,
+  StackedBarChart,
+  WeekHourHeatmap,
+} from '../components/Charts';
 import { api } from '../lib/api';
 import {
   budgetState,
@@ -9,11 +26,13 @@ import {
   fmt,
   KIND_NAMES,
   kstToday,
+  ORIGIN_LABELS,
   percent,
   priorChange,
   reasoningKnown,
   residualText,
   ROUTE_NAMES,
+  SCOPE_LABELS,
   scopeText,
   serviceFull,
   shortId,
@@ -60,24 +79,38 @@ const GROUPS = [
   { id: 'effort', label: '추론 강도별' },
 ];
 
-type SortKey = 'model' | 'requests' | 'uncached_input' | 'cached_input' | 'output' | 'total' | 'est_cost';
+const COST_TYPE_LABELS: Record<string, string> = {
+  uncached_input: '일반 입력',
+  cached_input: '캐시 읽기',
+  output: '출력',
+  cache_creation: '캐시 생성',
+};
+
+type SortKey = 'model' | 'requests' | 'uncached_input' | 'cached_input' | 'output' | 'total' | 'est_cost' | 'per_m';
 
 export function UsageView({
   usage,
   query,
+  subTab,
   loading,
   onChangeQuery,
+  onChangeSubTab,
   onOpenSession,
   onOpenProject,
+  onOpenCodexTask,
+  onOpenPricingSettings,
 }: {
   usage: UsageResponse | null;
   query: UsageQueryState;
+  subTab: UsageSubTab;
   loading: boolean;
   onChangeQuery: (patch: Partial<UsageQueryState>) => void;
+  onChangeSubTab: (tab: UsageSubTab) => void;
   onOpenSession: (id: string) => void;
   onOpenProject: (name: string) => void;
+  onOpenCodexTask: (key: string) => void;
+  onOpenPricingSettings: () => void;
 }) {
-  const [subTab, setSubTab] = useState<UsageSubTab>('trend');
   const [metric, setMetric] = useState<'tokens' | 'cost' | 'requests'>('tokens');
   const [chartType, setChartType] = useState<'bar' | 'line'>('bar');
   const [compactNums, setCompactNums] = useState<boolean>(() => {
@@ -101,29 +134,45 @@ export function UsageView({
   const [codexActivity, setCodexActivity] = useState<CodexActivityResponse | null>(null);
   const [codexConsumption, setCodexConsumption] = useState<CodexConsumptionResponse | null>(null);
   const [codexDays, setCodexDays] = useState<7 | 30>(7);
+  const [codexPeriod, setCodexPeriod] = useState<'7d' | '30d' | 'all'>('30d');
+  const [codexKind, setCodexKind] = useState('');
+  const [codexState, setCodexState] = useState('');
   const [codexSearch, setCodexSearch] = useState('');
+  const [codexPage, setCodexPage] = useState(1);
 
   const hasCodex = useMemo(() => {
     if (!usage) return false;
     return (
       usage.rows.some((r) => r.route === 'codex') ||
-      (usage.sources || []).some((s) => s.name.startsWith('codex') && s.status !== 'ended' && s.status !== 'unavailable')
+      (usage.sources || []).some(
+        (s) => s.name.startsWith('codex') && s.status !== 'ended' && s.status !== 'unavailable'
+      )
     );
   }, [usage]);
 
   useEffect(() => {
-    if (subTab === 'codex' && !hasCodex) setSubTab('trend');
-  }, [subTab, hasCodex]);
+    if (subTab === 'codex' && !hasCodex) onChangeSubTab('trend');
+  }, [subTab, hasCodex, onChangeSubTab]);
+
+  useEffect(() => {
+    setCodexPage(1);
+  }, [codexPeriod, codexKind, codexState, codexSearch]);
 
   useEffect(() => {
     if (subTab !== 'codex' || !hasCodex) return;
     const ac = new AbortController();
+    const actParams = new URLSearchParams({
+      period: codexPeriod,
+      page: String(codexPage),
+    });
+    if (codexKind) actParams.set('kind', codexKind);
+    if (codexState) actParams.set('state', codexState);
+    if (codexSearch.trim()) actParams.set('search', codexSearch.trim());
+
     Promise.all([
-      api<CodexActivityResponse>(
-        `/api/codex/activity?period=${encodeURIComponent(query.period === 'custom' ? '30d' : query.period)}&search=${encodeURIComponent(codexSearch)}`,
-        undefined,
-        { signal: ac.signal }
-      ).catch(() => null),
+      api<CodexActivityResponse>(`/api/codex/activity?${actParams.toString()}`, undefined, {
+        signal: ac.signal,
+      }).catch(() => null),
       api<CodexConsumptionResponse>(`/api/codex/consumption?days=${codexDays}`, undefined, {
         signal: ac.signal,
       }).catch(() => null),
@@ -133,11 +182,56 @@ export function UsageView({
       setCodexConsumption(cons);
     });
     return () => ac.abort();
-  }, [subTab, hasCodex, query.period, codexDays, codexSearch]);
+  }, [subTab, hasCodex, codexPeriod, codexKind, codexState, codexSearch, codexPage, codexDays]);
+
+  // Aggregate Codex daily consumption across models & surfaces for easy reading
+  const codexAgg = useMemo(() => {
+    const days = codexConsumption?.days || [];
+    const byModel = new Map<string, { model: string; speed: string; pct: number }>();
+    const bySurface = new Map<string, number>();
+    let totalPct = 0;
+    for (const d of days) {
+      for (const m of d.models || []) {
+        const v = Number(m.value) || 0;
+        const k = `${m.model}::${m.speed}`;
+        const prev = byModel.get(k);
+        byModel.set(k, { model: m.model, speed: m.speed, pct: (prev?.pct || 0) + v });
+      }
+      for (const s of d.surfaces || []) {
+        const v = Number(s.value) || 0;
+        bySurface.set(s.surface, (bySurface.get(s.surface) || 0) + v);
+      }
+      const dayVal = Number(d.totals?.models ?? d.totals?.surfaces ?? d.totals?.attribution ?? 0);
+      if (Number.isFinite(dayVal)) totalPct += dayVal;
+    }
+    return {
+      models: [...byModel.values()].sort((a, b) => b.pct - a.pct),
+      surfaces: [...bySurface.entries()].map(([surface, pct]) => ({ surface, pct })).sort((a, b) => b.pct - a.pct),
+      totalPct,
+    };
+  }, [codexConsumption]);
 
   const modelNames = useMemo(() => {
     const names = [...new Set((usage?.rows || []).map((r) => r.model).filter((m) => m && !m.startsWith('/')))];
     return names;
+  }, [usage]);
+
+  const scopeChoices = useMemo(() => {
+    const opts = usage?.scope_options;
+    if (!opts) return [];
+    const out: { group: string; items: { value: string; label: string }[] }[] = [];
+    for (const kind of ['route', 'provider', 'account', 'model', 'project']) {
+      const vals = opts[kind];
+      if (!vals?.length) continue;
+      out.push({
+        group: SCOPE_LABELS[kind] || kind,
+        items: vals.slice(0, 40).map((v) => ({
+          value: `${kind}:${v}`,
+          label: kind === 'route' ? ROUTE_NAMES[v] || v : kind === 'account' ? serviceFull(v) : v,
+        })),
+      });
+    }
+    return out;
   }, [usage]);
 
   const runSimulation = async (rules = simRules) => {
@@ -193,6 +287,12 @@ export function UsageView({
     }
   };
 
+  const perMillionOf = (r: UsageRow): number | null => {
+    const t = total(r);
+    if (r.est_cost == null || t <= 0) return null;
+    return (r.est_cost / t) * 1_000_000;
+  };
+
   const sortedRows = useMemo(() => {
     const rows = [...(usage?.rows || [])];
     const dir = sortDir === 'desc' ? -1 : 1;
@@ -200,6 +300,7 @@ export function UsageView({
       if (sortKey === 'model') return a.model.localeCompare(b.model) * dir;
       if (sortKey === 'total') return (total(a) - total(b)) * dir;
       if (sortKey === 'est_cost') return ((a.est_cost ?? -1) - (b.est_cost ?? -1)) * dir;
+      if (sortKey === 'per_m') return ((perMillionOf(a) ?? -1) - (perMillionOf(b) ?? -1)) * dir;
       return ((a[sortKey] || 0) - (b[sortKey] || 0)) * dir;
     });
     return rows;
@@ -207,11 +308,12 @@ export function UsageView({
 
   const exportCsv = () => {
     if (!usage) return;
-    const header = ['제작사', '서비스', '모델', '요청수', '일반입력', '캐시읽기', '출력', '캐시생성', '합계', '비용(USD)'];
+    const header = ['제작사', '서비스', '모델', '요청수', '일반입력', '캐시읽기', '출력', '캐시생성', '합계', '비용(USD)', '1M당비용(USD)'];
     const lines = [
       header.join(','),
-      ...sortedRows.map((r) =>
-        [
+      ...sortedRows.map((r) => {
+        const pm = perMillionOf(r);
+        return [
           r.provider,
           r.route,
           residualText(r.model),
@@ -222,10 +324,11 @@ export function UsageView({
           r.cache_creation,
           total(r),
           r.est_cost ?? '',
+          pm != null ? pm.toFixed(2) : '',
         ]
           .map((v) => `"${String(v).replace(/"/g, '""')}"`)
-          .join(',')
-      ),
+          .join(',');
+      }),
     ];
     const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -239,9 +342,21 @@ export function UsageView({
   const numText = (v: number | null | undefined) => (compactNums ? compact(v) : fmt(v));
   const denom = usage ? total(usage.totals) : 0;
 
+  const costByType = usage?.cost?.by_type
+    ? Object.entries(usage.cost.by_type).filter(([, v]) => v > 0)
+    : [];
+  const costTypeTotal = costByType.reduce((s, [, v]) => s + v, 0);
+
+  const originEntries = usage?.reconciliation?.origin_tokens
+    ? Object.entries(usage.reconciliation.origin_tokens).filter(([, v]) => v > 0)
+    : [];
+  const originTotal = originEntries.reduce((s, [, v]) => s + v, 0);
+
+  const codexTotalPages = codexActivity ? Math.max(1, Math.ceil(codexActivity.total / (codexActivity.page_size || 20))) : 1;
+
   return (
     <section id="view-usage" data-view="usage" className="space-y-5">
-      {/* Compact Toolbar */}
+      {/* Compact Toolbar (with Compare, Cumulative & Scope selectors restored) */}
       <div className="card p-3 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
@@ -310,6 +425,38 @@ export function UsageView({
             <option value="week">주별</option>
             <option value="month">월별</option>
           </select>
+
+          <select
+            aria-label="비교 기준"
+            value={query.compare}
+            onChange={(e) => onChangeQuery({ compare: e.target.value })}
+            className="select h-8 text-[12px]"
+          >
+            <option value="">비교 없음</option>
+            <option value="previous">직전 기간 비교</option>
+            <option value="week">7일 전 비교</option>
+            <option value="month">28일 전 비교</option>
+          </select>
+
+          {scopeChoices.length > 0 && (
+            <select
+              aria-label="범위 필터"
+              value={query.scope}
+              onChange={(e) => onChangeQuery({ scope: e.target.value })}
+              className="select h-8 max-w-[170px] text-[12px]"
+            >
+              <option value="">전체 범위</option>
+              {scopeChoices.map((g) => (
+                <optgroup key={g.group} label={g.group}>
+                  {g.items.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -326,6 +473,14 @@ export function UsageView({
               </button>
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => onChangeQuery({ cumulative: !query.cumulative })}
+            className={`btn h-8 text-[12px] ${query.cumulative ? 'btn-primary' : ''}`}
+            aria-pressed={query.cumulative}
+          >
+            누적
+          </button>
           <button type="button" onClick={toggleCompact} className="btn h-8 text-[12px]">
             {compactNums ? '축약 숫자' : '정확한 숫자'}
           </button>
@@ -336,8 +491,28 @@ export function UsageView({
         </div>
       </div>
 
+      {/* Unpriced Models Warning Banner (P1) */}
+      {usage?.unpriced_models && usage.unpriced_models.length > 0 && (
+        <div className="card border-[var(--mid)]/40 bg-[var(--mid-soft)] p-3 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--mid)]" />
+            <span>
+              단가 미등록 모델 <strong>{usage.unpriced_models.length}개</strong> ({usage.unpriced_models.slice(0, 4).join(', ')}
+              {usage.unpriced_models.length > 4 ? ` 외 ${usage.unpriced_models.length - 4}개` : ''})는 정가 환산 비용에 포함되지 않았습니다.
+            </span>
+          </div>
+          <button type="button" onClick={onOpenPricingSettings} className="btn h-7 px-2.5 text-[11px] shrink-0">
+            단가 설정 열기
+          </button>
+        </div>
+      )}
+
       {/* 4 Purposeful Sub-tabs */}
-      <div role="tablist" aria-label="사용량 분석 영역" className="flex items-center gap-1 border-b border-[var(--border)] overflow-x-auto">
+      <div
+        role="tablist"
+        aria-label="사용량 분석 영역"
+        className="flex items-center gap-1 border-b border-[var(--border)] overflow-x-auto"
+      >
         {(
           [
             { id: 'trend', label: '추이 · 모델' },
@@ -351,7 +526,7 @@ export function UsageView({
             type="button"
             role="tab"
             aria-selected={subTab === tab.id}
-            onClick={() => setSubTab(tab.id)}
+            onClick={() => onChangeSubTab(tab.id)}
             className={`px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer bg-transparent ${
               subTab === tab.id
                 ? 'border-[var(--accent)] text-[var(--text)]'
@@ -384,8 +559,12 @@ export function UsageView({
                     {numText(denom)}
                   </div>
                   <div className="mt-1 text-[11px] text-[var(--muted)]">
-                    {priorChange(usage.prior, query.period, usage.prior?.current_tokens, usage.prior ? total(usage.prior) : null) ||
-                      `누적 ${compact(total(usage.lifetime))}`}
+                    {priorChange(
+                      usage.prior,
+                      query.period,
+                      usage.prior?.current_tokens,
+                      usage.prior ? total(usage.prior) : null
+                    ) || `누적 ${compact(total(usage.lifetime))}`}
                   </div>
                 </article>
                 <article className="stat card p-4">
@@ -413,7 +592,14 @@ export function UsageView({
 
               <section className="card p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[14px] font-semibold">사용량 추이</h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-[14px] font-semibold">
+                      사용량 추이{query.cumulative ? ' (누적)' : ''}
+                    </h2>
+                    {usage.compare && (
+                      <span className="badge badge-neutral">비교: {usage.compare.label}</span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1.5">
                     {(['tokens', 'cost', 'requests'] as const).map((m) => (
                       <button
@@ -436,6 +622,8 @@ export function UsageView({
                 </div>
                 <StackedBarChart
                   series={usage.series}
+                  compareSeries={usage.compare?.series || null}
+                  compareLabel={usage.compare?.label}
                   labels={usage.labels}
                   group={query.group}
                   granularity={usage.granularity}
@@ -443,6 +631,16 @@ export function UsageView({
                   chartType={chartType}
                   hiddenLabels={hiddenLabels}
                   onToggleLabel={toggleLabel}
+                  onSelectTime={
+                    usage.granularity !== 'hour'
+                      ? (iso) => {
+                          const day = iso.slice(0, 10);
+                          if (/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+                            onChangeQuery({ period: 'custom', start: day, end: day, granularity: 'hour' });
+                          }
+                        }
+                      : undefined
+                  }
                 />
               </section>
 
@@ -468,22 +666,87 @@ export function UsageView({
                 </section>
               </div>
 
+              {/* Cost Breakdown & Data Origin Breakdown (P1) */}
+              {(costByType.length > 0 || originEntries.length > 0) && (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  {costByType.length > 0 && (
+                    <section className="card p-4 space-y-3">
+                      <h2 className="text-[14px] font-semibold">정가 환산 비용 구성</h2>
+                      <div className="space-y-2 text-[12px]">
+                        {costByType.map(([k, v]) => {
+                          const share = costTypeTotal > 0 ? (v / costTypeTotal) * 100 : 0;
+                          return (
+                            <div key={k} className="space-y-1">
+                              <div className="flex justify-between gap-2">
+                                <span className="text-[var(--text-secondary)]">{COST_TYPE_LABELS[k] || k}</span>
+                                <span className="tabular font-medium">
+                                  {usd(v)} <span className="text-[var(--muted)]">({percent(share)})</span>
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+                                <div
+                                  className="h-full rounded-full bg-[var(--accent)]"
+                                  style={{ width: `${Math.max(2, Math.min(100, share))}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
+                  {originEntries.length > 0 && (
+                    <section className="card p-4 space-y-3">
+                      <h2 className="text-[14px] font-semibold">수집 출처별 토큰 분할</h2>
+                      <div className="space-y-2 text-[12px]">
+                        {originEntries.map(([k, v]) => {
+                          const share = originTotal > 0 ? (v / originTotal) * 100 : 0;
+                          return (
+                            <div key={k} className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-1.5 last:border-b-0 last:pb-0">
+                              <span className="text-[var(--text-secondary)]">{ORIGIN_LABELS[k] || k}</span>
+                              <span className="tabular font-medium">
+                                {numText(v)} <span className="text-[var(--muted)]">({percent(share)})</span>
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {usage.account_gap && usage.account_gap.total_gap > 0 && (
+                        <p className="text-[11px] text-[var(--muted)]">
+                          {ROUTE_NAMES[usage.account_gap.route] || usage.account_gap.route} 계정 합계와 로컬 기록 차이:{' '}
+                          <strong className="text-[var(--text)] tabular">{compact(usage.account_gap.total_gap)}</strong> 토큰 ({usage.account_gap.days.length}일)
+                        </p>
+                      )}
+                    </section>
+                  )}
+                </div>
+              )}
+
               <section className="card p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="text-[14px] font-semibold">모델별 사용량 상세</h2>
                   <span className="text-[11px] text-[var(--muted)]">{sortedRows.length}개 항목</span>
                 </div>
                 <div className="table-wrap">
-                  <table className="data-table">
+                  <table className="data-table table-sticky">
                     <thead>
                       <tr>
                         <th>
-                          <button type="button" onClick={() => handleSort('model')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                          <button
+                            type="button"
+                            onClick={() => handleSort('model')}
+                            className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit"
+                          >
                             서비스 / 모델 <ArrowDownUp className="h-3 w-3" />
                           </button>
                         </th>
                         <th className="num">
-                          <button type="button" onClick={() => handleSort('requests')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                          <button
+                            type="button"
+                            onClick={() => handleSort('requests')}
+                            className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit"
+                          >
                             요청
                           </button>
                         </th>
@@ -493,14 +756,31 @@ export function UsageView({
                         <th className="num">캐시 생성</th>
                         <th className="num">추론</th>
                         <th className="num">
-                          <button type="button" onClick={() => handleSort('total')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                          <button
+                            type="button"
+                            onClick={() => handleSort('total')}
+                            className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit"
+                          >
                             합계 <ArrowDownUp className="h-3 w-3" />
                           </button>
                         </th>
                         <th className="num">비중</th>
                         <th className="num">
-                          <button type="button" onClick={() => handleSort('est_cost')} className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit">
+                          <button
+                            type="button"
+                            onClick={() => handleSort('est_cost')}
+                            className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit"
+                          >
                             비용 <ArrowDownUp className="h-3 w-3" />
+                          </button>
+                        </th>
+                        <th className="num">
+                          <button
+                            type="button"
+                            onClick={() => handleSort('per_m')}
+                            className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0 text-inherit font-inherit"
+                          >
+                            1M당 비용
                           </button>
                         </th>
                       </tr>
@@ -510,6 +790,7 @@ export function UsageView({
                         const rowTotal = total(row);
                         const unclass = Boolean(row.unclassified_tokens && !row.recorded_tokens);
                         const ttlNote = cacheTTLText(row);
+                        const perM = perMillionOf(row);
                         return (
                           <tr key={`${row.provider}:${row.route}:${row.model}`}>
                             <td>
@@ -520,17 +801,28 @@ export function UsageView({
                               </div>
                             </td>
                             <td className="num">{fmt(row.requests)}</td>
-                            <td className="num" title={fmt(row.uncached_input)}>{unclass ? '미제공' : numText(row.uncached_input)}</td>
-                            <td className="num" title={fmt(row.cached_input)}>{unclass ? '미제공' : numText(row.cached_input)}</td>
-                            <td className="num" title={fmt(row.output)}>{unclass ? '미제공' : numText(row.output)}</td>
+                            <td className="num" title={fmt(row.uncached_input)}>
+                              {unclass ? '미제공' : numText(row.uncached_input)}
+                            </td>
+                            <td className="num" title={fmt(row.cached_input)}>
+                              {unclass ? '미제공' : numText(row.cached_input)}
+                            </td>
+                            <td className="num" title={fmt(row.output)}>
+                              {unclass ? '미제공' : numText(row.output)}
+                            </td>
                             <td className="num" title={fmt(row.cache_creation)}>
                               <div>{unclass ? '미제공' : numText(row.cache_creation)}</div>
                               {ttlNote && <div className="text-[10px] text-[var(--muted)]">{ttlNote}</div>}
                             </td>
                             <td className="num">{reasoningKnown(row) ? numText(row.reasoning) : '미제공'}</td>
-                            <td className="num font-semibold" title={fmt(rowTotal)}>{numText(rowTotal)}</td>
-                            <td className="num text-[var(--muted)]">{denom ? percent((rowTotal / denom) * 100) : '—'}</td>
+                            <td className="num font-semibold" title={fmt(rowTotal)}>
+                              {numText(rowTotal)}
+                            </td>
+                            <td className="num text-[var(--muted)]">
+                              {denom ? percent((rowTotal / denom) * 100) : '—'}
+                            </td>
                             <td className="num">{usd(row.est_cost)}</td>
+                            <td className="num text-[var(--muted)]">{perM != null ? usd(perM) : '—'}</td>
                           </tr>
                         );
                       })}
@@ -552,7 +844,7 @@ export function UsageView({
                   </span>
                 </div>
                 <div className="table-wrap">
-                  <table className="data-table">
+                  <table className="data-table table-sticky">
                     <thead>
                       <tr>
                         <th>프로젝트</th>
@@ -606,7 +898,7 @@ export function UsageView({
                   </span>
                 </div>
                 <div className="table-wrap">
-                  <table className="data-table">
+                  <table className="data-table table-sticky">
                     <thead>
                       <tr>
                         <th>세션 ID</th>
@@ -635,7 +927,9 @@ export function UsageView({
                             <div className="text-[11px] text-[var(--muted)]">{s.project || '미분류'}</div>
                           </td>
                           <td>
-                            <span className="badge badge-neutral">{KIND_NAMES[s.kind || 'main'] || s.kind || '메인'}</span>
+                            <span className="badge badge-neutral">
+                              {KIND_NAMES[s.kind || 'main'] || s.kind || '메인'}
+                            </span>
                           </td>
                           <td className="num">{fmt(s.requests)}</td>
                           <td className="num font-medium">{numText(total(s))}</td>
@@ -835,6 +1129,54 @@ export function UsageView({
                 )}
               </section>
 
+              {/* Cache Trend Chart & Period Comparison Contributions (P1) */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <section className="card p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-[14px] font-semibold">캐시 적중률 추이</h2>
+                    <span className="text-[12px] font-semibold tabular text-[var(--accent)]">
+                      평균 {percent(usage.insights?.cache?.rate)}
+                    </span>
+                  </div>
+                  <CacheTrendChart series={usage.insights?.cache?.series || []} />
+                </section>
+
+                <section className="card p-4 space-y-3">
+                  <h2 className="text-[14px] font-semibold">전기 대비 증감 기여 모델</h2>
+                  {(usage.insights?.comparison?.contributions || []).length === 0 ? (
+                    <p className="text-[12px] text-[var(--muted)]">
+                      {usage.insights?.comparison?.reason || '비교할 전기 기록이 충분하지 않습니다.'}
+                    </p>
+                  ) : (
+                    <div className="table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>모델</th>
+                            <th className="num">전기</th>
+                            <th className="num">당기</th>
+                            <th className="num">증감</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(usage.insights?.comparison?.contributions || []).slice(0, 8).map((c, idx) => (
+                            <tr key={`${c.route}-${c.model}-${idx}`}>
+                              <td className="font-medium">{c.model}</td>
+                              <td className="num text-[var(--muted)]">{compact(c.previous)}</td>
+                              <td className="num">{compact(c.current)}</td>
+                              <td className={`num font-medium ${c.delta > 0 ? 'text-[var(--low)]' : 'text-[var(--ok)]'}`}>
+                                {c.delta > 0 ? '+' : ''}
+                                {compact(c.delta)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              </div>
+
               {/* Heatmap */}
               <section className="card p-4 space-y-3">
                 <h2 className="text-[14px] font-semibold">요일 · 시간대별 사용 패턴 (KST)</h2>
@@ -924,12 +1266,22 @@ export function UsageView({
             </div>
           )}
 
-          {/* SUB-TAB 4: Conditional Codex 클라우드·소비 */}
+          {/* SUB-TAB 4: Conditional Codex 클라우드·소비 (P0 schema fix!) */}
           {subTab === 'codex' && hasCodex && (
             <div className="space-y-5">
-              <section className="card p-4 space-y-3">
+              {/* Codex Daily Consumption */}
+              <section className="card p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[14px] font-semibold">Codex 한도 소비 분석</h2>
+                  <div>
+                    <h2 className="text-[14px] font-semibold">Codex 한도 소비 분석</h2>
+                    {codexConsumption && (
+                      <p className="text-[11px] text-[var(--muted)]">
+                        {codexConsumption.start} ~ {codexConsumption.end} (제공사 날짜 기준 · 단위 %)
+                        {codexConsumption.missing_days > 0 ? ` · 미수집 ${codexConsumption.missing_days}일` : ''}
+                        {codexConsumption.plan?.approximate ? ' · 추정치 포함' : ''}
+                      </p>
+                    )}
+                  </div>
                   <div className="flex gap-1.5">
                     {([7, 30] as const).map((d) => (
                       <button
@@ -943,77 +1295,251 @@ export function UsageView({
                     ))}
                   </div>
                 </div>
-                {codexConsumption?.groups && codexConsumption.groups.length > 0 ? (
-                  <div className="table-wrap">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>모델 / 추론 / 속도</th>
-                          <th className="num">주간 기준</th>
-                          <th className="num">5시간 기준</th>
-                          <th className="num">크레딧</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {codexConsumption.groups.map((g, idx) => (
-                          <tr key={idx}>
-                            <td>
-                              <div className="font-medium">{g.model || '모델 미확인'}</div>
-                              <div className="text-[11px] text-[var(--muted)]">
-                                {g.reasoning_effort || '미제공'} · {g.speed || '미제공'}
-                              </div>
-                            </td>
-                            <td className="num">{percent(g.weekly_limit_percent)}</td>
-                            <td className="num">{percent(g.five_hour_limit_percent)}</td>
-                            <td className="num">{g.balance_usage_credits != null ? fmt(g.balance_usage_credits) : '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+
+                {codexConsumption && codexConsumption.days.length > 0 ? (
+                  <>
+                    {/* Model & Surface Aggregates */}
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                      <div className="card-subtle p-3 space-y-2">
+                        <div className="flex items-center justify-between text-[12px] font-semibold">
+                          <span>모델 · 속도별 누적 소비</span>
+                          <span className="tabular text-[var(--accent)]">합계 {codexAgg.totalPct.toFixed(1)}%</span>
+                        </div>
+                        <div className="table-wrap">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>모델</th>
+                                <th>속도</th>
+                                <th className="num">소비 (%)</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {codexAgg.models.map((m, idx) => (
+                                <tr key={`${m.model}-${m.speed}-${idx}`}>
+                                  <td className="font-medium">{m.model}</td>
+                                  <td><span className="badge badge-neutral">{m.speed}</span></td>
+                                  <td className="num font-medium">{m.pct.toFixed(1)}%</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      <div className="card-subtle p-3 space-y-2">
+                        <div className="text-[12px] font-semibold">표면(Surface)별 누적 소비</div>
+                        {codexAgg.surfaces.length === 0 ? (
+                          <p className="text-[12px] text-[var(--muted)]">표면별 세부 기록이 없습니다.</p>
+                        ) : (
+                          <div className="table-wrap">
+                            <table className="data-table">
+                              <thead>
+                                <tr>
+                                  <th>표면</th>
+                                  <th className="num">소비 (%)</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {codexAgg.surfaces.map((s) => (
+                                  <tr key={s.surface}>
+                                    <td className="font-medium">{s.surface}</td>
+                                    <td className="num font-medium">{s.pct.toFixed(1)}%</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Daily Breakdown Table */}
+                    <details className="border-t border-[var(--border)] pt-2.5">
+                      <summary className="cursor-pointer select-none text-[12px] font-medium text-[var(--text-secondary)]">
+                        일자별 소비 내역 ({codexConsumption.days.length}일)
+                      </summary>
+                      <div className="mt-2 table-wrap">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>날짜</th>
+                              <th className="num">모델 합계</th>
+                              <th className="num">표면 합계</th>
+                              <th>주요 모델</th>
+                              <th>비고</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {[...codexConsumption.days].reverse().map((d) => (
+                              <tr key={d.day}>
+                                <td className="tabular font-medium">{d.day}</td>
+                                <td className="num">{d.totals?.models != null ? `${Number(d.totals.models).toFixed(1)}%` : '—'}</td>
+                                <td className="num">{d.totals?.surfaces != null ? `${Number(d.totals.surfaces).toFixed(1)}%` : '—'}</td>
+                                <td className="text-[12px] text-[var(--text-secondary)]">
+                                  {(d.models || []).slice(0, 3).map((m) => `${m.model} (${Number(m.value).toFixed(1)}%)`).join(', ') || '—'}
+                                </td>
+                                <td>
+                                  {d.mismatch && <span className="badge badge-mid">합계 차이</span>}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </details>
+                  </>
                 ) : (
-                  <p className="text-[12px] text-[var(--muted)]">수집된 Codex 소비 데이터가 없습니다.</p>
+                  <p className="text-[12px] text-[var(--muted)]">
+                    수집된 Codex 일별 소비 데이터가 없습니다.
+                    {codexConsumption?.account_status === 'unavailable' ? ' (Codex 계정 연결 확인 필요)' : ''}
+                  </p>
                 )}
               </section>
 
+              {/* Codex Cloud Tasks */}
               <section className="card p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[14px] font-semibold">Codex 클라우드 작업 목록</h2>
-                  <input
-                    value={codexSearch}
-                    onChange={(e) => setCodexSearch(e.target.value)}
-                    placeholder="작업 제목·저장소 검색…"
-                    className="input h-8 w-56 text-[12px]"
-                  />
-                </div>
-                {codexActivity?.items && codexActivity.items.length > 0 ? (
-                  <div className="table-wrap">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>작업</th>
-                          <th>종류</th>
-                          <th>상태</th>
-                          <th className="num">크레딧</th>
-                          <th className="num">시각</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {codexActivity.items.map((item) => (
-                          <tr key={item.key}>
-                            <td>
-                              <div className="font-medium">{item.title || item.key}</div>
-                              {item.repo && <div className="text-[11px] text-[var(--muted)]">{item.repo}</div>}
-                            </td>
-                            <td><span className="badge badge-neutral">{item.kind}</span></td>
-                            <td><span className="badge badge-neutral">{item.state}</span></td>
-                            <td className="num">{item.credits != null ? fmt(item.credits) : '—'}</td>
-                            <td className="num text-[var(--muted)]">{when(item.updated_at || item.created_at)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div>
+                    <h2 className="text-[14px] font-semibold">Codex 클라우드 작업 목록</h2>
+                    {codexActivity && (
+                      <p className="text-[11px] text-[var(--muted)]">
+                        총 {fmt(codexActivity.total)}건 · PR {fmt(codexActivity.pr_count)}개 · 클릭 시 실행·스레드 상세
+                      </p>
+                    )}
                   </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      aria-label="작업 기간"
+                      value={codexPeriod}
+                      onChange={(e) => setCodexPeriod(e.target.value as '7d' | '30d' | 'all')}
+                      className="select h-8 text-[12px]"
+                    >
+                      <option value="7d">최근 7일</option>
+                      <option value="30d">최근 30일</option>
+                      <option value="all">전체</option>
+                    </select>
+                    <select
+                      aria-label="작업 종류"
+                      value={codexKind}
+                      onChange={(e) => setCodexKind(e.target.value)}
+                      className="select h-8 text-[12px]"
+                    >
+                      <option value="">전체 종류</option>
+                      <option value="task">task</option>
+                      <option value="code_review">code_review</option>
+                      <option value="security_review">security_review</option>
+                    </select>
+                    <select
+                      aria-label="작업 상태"
+                      value={codexState}
+                      onChange={(e) => setCodexState(e.target.value)}
+                      className="select h-8 text-[12px]"
+                    >
+                      <option value="">전체 상태</option>
+                      <option value="completed">completed</option>
+                      <option value="running">running</option>
+                      <option value="failed">failed</option>
+                      <option value="archived">archived</option>
+                    </select>
+                    <input
+                      value={codexSearch}
+                      onChange={(e) => setCodexSearch(e.target.value)}
+                      placeholder="작업 ID · PR 검색…"
+                      className="input h-8 w-44 text-[12px]"
+                    />
+                  </div>
+                </div>
+
+                {codexActivity?.items && codexActivity.items.length > 0 ? (
+                  <>
+                    <div className="table-wrap">
+                      <table className="data-table table-sticky">
+                        <thead>
+                          <tr>
+                            <th>작업 ID / PR</th>
+                            <th>종류</th>
+                            <th>상태</th>
+                            <th>모델</th>
+                            <th className="num">실행</th>
+                            <th>소비 추적</th>
+                            <th className="num">시각</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {codexActivity.items.map((item) => (
+                            <tr key={item.id}>
+                              <td>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenCodexTask(item.id)}
+                                    className="mono text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer bg-transparent border-0 p-0 text-left"
+                                  >
+                                    {shortId(item.task_id || item.id)}
+                                  </button>
+                                  {item.url && (
+                                    <a
+                                      href={item.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-[var(--muted)] hover:text-[var(--text)]"
+                                      aria-label="외부 링크"
+                                    >
+                                      <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  )}
+                                </div>
+                                {item.prs.length > 0 && (
+                                  <div className="text-[11px] text-[var(--muted)] truncate max-w-[260px]">
+                                    {item.prs
+                                      .map((p) => (p.repo ? `${p.repo}${p.number ? `#${p.number}` : ''}` : p.url))
+                                      .join(', ')}
+                                  </div>
+                                )}
+                              </td>
+                              <td><span className="badge badge-neutral">{item.kind}</span></td>
+                              <td><span className="badge badge-neutral">{item.status}</span></td>
+                              <td className="text-[12px] text-[var(--text-secondary)]">
+                                {item.models.length > 0 ? item.models.join(', ') : '—'}
+                              </td>
+                              <td className="num">{fmt(item.run_count)}</td>
+                              <td><span className="badge badge-neutral">{item.consumption_status}</span></td>
+                              <td className="num text-[var(--muted)]">{when(item.updated || item.created)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {codexTotalPages > 1 && (
+                      <div className="flex items-center justify-between pt-1 text-[12px] text-[var(--muted)]">
+                        <span className="tabular">
+                          {codexPage} / {codexTotalPages} 페이지
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={codexPage <= 1}
+                            onClick={() => setCodexPage((p) => Math.max(1, p - 1))}
+                            className="btn h-7 px-2 text-[11px]"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                            이전
+                          </button>
+                          <button
+                            type="button"
+                            disabled={codexPage >= codexTotalPages}
+                            onClick={() => setCodexPage((p) => Math.min(codexTotalPages, p + 1))}
+                            className="btn h-7 px-2 text-[11px]"
+                          >
+                            다음
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <p className="text-[12px] text-[var(--muted)]">표시할 Codex 클라우드 작업이 없습니다.</p>
                 )}

@@ -1,9 +1,13 @@
-import { ArrowUpRight, AlertCircle } from 'lucide-react';
-import { MiniSparkline, QuotaRing } from '../components/Charts';
+import { useEffect, useState } from 'react';
+import { AlertCircle, AlertTriangle, ArrowUpRight } from 'lucide-react';
+import { MiniSparkline, QuotaRing, RecentServicesChart } from '../components/Charts';
 import {
+  amountText,
   availability,
   compact,
+  expiringResources,
   fmt,
+  formatDateTimeKst,
   levelOf,
   pctChange,
   percent,
@@ -11,15 +15,16 @@ import {
   quotaLabel,
   quotaValue,
   ROUTE_NAMES,
+  secondsToResetOf,
   serviceFull,
   soon,
   usable,
   usd,
   weekName,
 } from '../lib/format';
-import type { LimitsResponse, OverviewFact, OverviewResponse } from '../lib/types';
+import type { LimitsResponse, OverviewFact, OverviewResponse, ResourceRow } from '../lib/types';
 
-function factText(f: OverviewFact): string {
+export function factText(f: OverviewFact): string {
   switch (f.kind) {
     case 'exhausted':
       return `${weekName(f.week || '')} ${quotaLabel({ route: f.route || '', bucket: f.bucket || '', display_name: f.display_name, account_label: f.account_label })} ${f.count}회 소진${f.streak && f.streak >= 2 ? ` (연속 ${f.streak}주)` : ''}`;
@@ -55,6 +60,12 @@ export function OverviewView({
   onOpenUsageScope: (scope: string) => void;
   onOpenProject: (name: string) => void;
 }) {
+  const [tickNow, setTickNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const id = setInterval(() => setTickNow(Date.now() / 1000), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
   if (!overview) {
     return (
       <section id="view-overview" data-view="overview" className="space-y-4">
@@ -67,14 +78,22 @@ export function OverviewView({
     );
   }
 
+  const now = limits?.now != null ? Math.max(limits.now, tickNow) : tickNow;
   const lowThreshold = limits?.low_percent ?? 15;
   const activeLimitRoutes = new Map<string, LimitsResponse['limits']>();
   for (const row of limits?.limits || []) {
-    if (row.status === 'ended') continue;
+    if (row.status === 'ended' || row.retired || row.previous_account) continue;
     const list = activeLimitRoutes.get(row.route) || [];
     list.push(row);
     activeLimitRoutes.set(row.route, list);
   }
+
+  const resourceItems: ResourceRow[] = limits
+    ? Array.isArray(limits.resources)
+      ? limits.resources
+      : limits.resources?.items || []
+    : [];
+  const expiringAlerts = expiringResources(resourceItems, now, 86400);
 
   const kpis = [
     {
@@ -106,6 +125,30 @@ export function OverviewView({
 
   return (
     <section id="view-overview" data-view="overview" className="space-y-6">
+      {/* 24h Expiring Resource Alert */}
+      {expiringAlerts.length > 0 && (
+        <div
+          role="status"
+          className="card border-[var(--low)]/50 bg-[var(--low-soft)] p-3.5 flex flex-wrap items-center justify-between gap-3 text-[13px]"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--low)]" />
+            <div className="text-[12px] text-[var(--text)]">
+              <strong className="text-[var(--low)]">24시간 이내 만료 자원 {expiringAlerts.length}건:</strong>{' '}
+              {expiringAlerts
+                .map(
+                  (a) =>
+                    `${serviceFull(a.resource.route)} ${a.resource.label}${a.grantAmount != null ? ` (${amountText(a.grantAmount, a.resource.unit)}${a.resource.unit === 'count' ? '회' : ` ${a.resource.unit}`})` : ''} · ${formatDateTimeKst(a.expires)} (${soon(a.secondsLeft)} 남음)`
+                )
+                .join(' / ')}
+            </div>
+          </div>
+          <button type="button" onClick={onOpenQuota} className="btn h-7 px-2.5 text-[11px] shrink-0">
+            한도·자원 보기
+          </button>
+        </div>
+      )}
+
       {/* Period KPI Row */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {kpis.map((kpi) => (
@@ -162,14 +205,15 @@ export function OverviewView({
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[12px] font-semibold text-[var(--text)]">{serviceFull(route)}</div>
                     <div className="flex items-baseline gap-2 mt-0.5">
-                      <span className={`text-[15px] font-semibold tabular ${lvl === 'low' ? 'text-[var(--low)]' : lvl === 'mid' ? 'text-[var(--mid)]' : 'text-[var(--text)]'}`}>
+                      <span
+                        className={`text-[15px] font-semibold tabular ${
+                          lvl === 'low' ? 'text-[var(--low)]' : lvl === 'mid' ? 'text-[var(--mid)]' : 'text-[var(--text)]'
+                        }`}
+                      >
                         {quotaValue(tightest)}
                       </span>
-                      <span className="truncate text-[11px] text-[var(--muted)]">
-                        {soon(
-                          tightest.seconds_left ??
-                            (tightest.resets != null ? tightest.resets - (limits?.now ?? Date.now() / 1000) : null)
-                        )}
+                      <span className="truncate text-[11px] text-[var(--muted)] tabular">
+                        {soon(secondsToResetOf(tightest, now))}
                       </span>
                     </div>
                   </div>
@@ -177,6 +221,28 @@ export function OverviewView({
               );
             })}
           </div>
+        </section>
+      )}
+
+      {/* 30-day Service Stacked Bar Chart (P1) */}
+      {overview.recent.services.length > 0 && (
+        <section className="card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14px] font-semibold">최근 30일 서비스별 일간 사용량</h2>
+              <p className="text-[11px] text-[var(--muted)]">
+                서비스 칩을 클릭하면 해당 서비스의 상세 분석으로 이동합니다.
+              </p>
+            </div>
+            <span className="text-[11px] text-[var(--muted)] tabular">
+              {overview.recent.start} ~ {overview.recent.days[overview.recent.days.length - 1] || ''}
+            </span>
+          </div>
+          <RecentServicesChart
+            days={overview.recent.days}
+            services={overview.recent.services}
+            onSelectRoute={(route) => onOpenUsageScope(`route:${route}`)}
+          />
         </section>
       )}
 
@@ -278,8 +344,12 @@ export function OverviewView({
               )}
             </div>
             <div className="flex items-baseline gap-4 text-[13px] text-[var(--text-secondary)]">
-              <span>정가 환산 <strong className="text-[var(--text)] tabular">{usd(overview.month.value)}</strong></span>
-              <span>구독료 합계 <strong className="text-[var(--text)] tabular">{usd(overview.month.price)}</strong></span>
+              <span>
+                정가 환산 <strong className="text-[var(--text)] tabular">{usd(overview.month.value)}</strong>
+              </span>
+              <span>
+                구독료 합계 <strong className="text-[var(--text)] tabular">{usd(overview.month.price)}</strong>
+              </span>
             </div>
             <div className="space-y-2">
               {overview.month.subscriptions.map((s) => (

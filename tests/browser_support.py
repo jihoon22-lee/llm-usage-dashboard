@@ -88,6 +88,48 @@ def fixture_client():
         )
         store.save_state(c, 'collector', dict(status='idle', checked=now - 30))
         store.save_state(c, 'last_local', now - 30)
+        from llm_usage.resources import observe_account, save_auto
+
+        observe_account(c, 'codex', 'fixture-codex-acct', now - 30)
+        save_auto(
+            c,
+            'codex',
+            'reset-grants',
+            'reset',
+            now - 30,
+            dict(
+                label='Codex 초기화권',
+                amount=2,
+                unit='count',
+                scope='unknown',
+                enabled=True,
+                observation='observed',
+                grants=[
+                    dict(
+                        id='g-soon',
+                        amount=1,
+                        expires=now + 6 * 3600,
+                        starts=None,
+                        targets=['five_hour'],
+                        scope='buckets',
+                        usable=True,
+                    ),
+                    dict(
+                        id='g-later',
+                        amount=1,
+                        expires=now + 5 * 86400,
+                        starts=None,
+                        targets=['seven_day'],
+                        scope='buckets',
+                        usable=True,
+                    ),
+                ],
+                details_known=True,
+                expires=None,
+                expiry_known=False,
+            ),
+            'codex',
+        )
     (folder / 'config.json').write_text('{}')
     app = create_app(
         dict(

@@ -34,8 +34,12 @@ with sync_playwright() as p:
     expect(page.get_by_text('현재 월 환산 API 비용')).to_be_visible()
     expect(page.get_by_text('대체 후 월 환산 API 비용')).to_be_visible()
 
-    # 3. Manual resource 2-step modal
+    # 3. Reset grant expiry visibility + 24h expiring alert + manual resource 2-step modal
     page.locator('#tab-quota').click()
+    expect(page.get_by_text('24시간 이내 만료 예정 자원')).to_be_visible()
+    expect(page.get_by_text('Codex 초기화권').first).to_be_visible()
+    expect(page.get_by_text('보유 초기화권 상세 (2건)')).to_be_visible()
+    expect(page.get_by_text('가장 빠른 만료').first).to_be_visible()
     page.locator('#btn-add-resource').click()
     page.get_by_placeholder('예: 프로모션 크레딧').fill('E2E 테스트 크레딧')
     page.get_by_placeholder('50').fill('25')

@@ -336,6 +336,21 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Sticky first column for wide tables on mobile */
+@media (max-width: 767px) {
+  .table-sticky th:first-child,
+  .table-sticky td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background-color: var(--surface);
+    box-shadow: 2px 0 6px -3px rgba(0, 0, 0, 0.14);
+  }
+  .table-sticky tbody tr:hover td:first-child {
+    background-color: var(--surface-hover);
+  }
+}
+
 /* Native dialog reset */
 dialog.app-dialog {
   background-color: var(--surface);

@@ -64,18 +64,46 @@ export interface LimitDecreaseRow {
   intervals: number;
 }
 
+export interface LimitBlockedBy {
+  bucket: string;
+  resets?: number | null;
+  seconds_to_reset?: number | null;
+}
+
+export interface LimitWindowSummary {
+  start?: number | null;
+  end?: number | null;
+  tokens?: number;
+  requests?: number;
+  complete?: boolean;
+}
+
+export interface LimitEventRow {
+  kind?: string;
+  ts?: number;
+  resets?: number | null;
+  remaining?: number | null;
+}
+
 export interface LimitRow {
   route: string;
   bucket: string;
   remaining: number | null;
   resets: number | null;
+  reset_kst?: string | null;
   checked: number | null;
   source?: string;
   status: string;
-  seconds_left: number | null;
+  seconds_to_reset?: number | null;
+  seconds_left?: number | null;
   display_name?: string | null;
   account_label?: string | null;
-  blocked_by?: string | null;
+  blocked_by?: string | LimitBlockedBy | null;
+  note?: string | null;
+  retired?: boolean;
+  previous_account?: boolean;
+  omitted_latest?: boolean;
+  identity_verified?: boolean;
   scope?: {
     role?: string;
     group?: string;
@@ -84,10 +112,33 @@ export interface LimitRow {
     locked?: boolean;
     reset_unparsed?: boolean;
   };
+  window?: LimitWindowSummary | null;
+  events?: LimitEventRow[];
   history?: LimitHistoryPoint[];
   history_source?: string;
   trends?: LimitTrend[];
   decreases?: LimitDecreaseRow[];
+}
+
+export interface ResourceGrant {
+  id: string;
+  amount: number;
+  expires?: number | null;
+  starts?: number | null;
+  scope?: string | null;
+  targets?: string[] | null;
+  usable?: boolean | null;
+  requires_limit?: boolean | null;
+  paused?: boolean | null;
+  status?: string | null;
+}
+
+export interface ResourceUsageConditions {
+  enabled?: boolean | null;
+  spend_remaining?: number | null;
+  spend_unlimited?: boolean | null;
+  checked?: number | null;
+  ttl?: number | null;
 }
 
 export interface ResourceRow {
@@ -98,9 +149,27 @@ export interface ResourceRow {
   label: string;
   unit: string;
   amount: number | null;
+  reported_total?: number | null;
   scope?: string | null;
   model?: string | null;
   expires?: number | null;
+  expiry_known?: boolean;
+  expiry_is_partial?: boolean;
+  grants?: ResourceGrant[];
+  details_known?: boolean;
+  cooldown_until?: number | null;
+  allowance?: boolean;
+  limit?: number | null;
+  spent?: number | null;
+  period_reset?: number | null;
+  rate_per_hour?: number | null;
+  usage_conditions?: ResourceUsageConditions | null;
+  observation?: string | null;
+  check_url?: string | null;
+  active_account?: boolean;
+  duplicate_of?: string | null;
+  effective?: boolean;
+  conflicts_with_auto?: boolean;
   checked?: number | null;
   revision?: number;
   status?: string;
@@ -427,19 +496,55 @@ export interface ReportsResponse {
   months: MonthlyReport[];
 }
 
+export interface ReportQuotaUseRow {
+  route: string;
+  bucket: string;
+  observed_hours?: number;
+  zero_hours?: number;
+  resets_observed?: number;
+  before_reset?: number | null;
+  exhausted?: number;
+  streak?: number;
+  display_name?: string;
+  account_label?: string;
+}
+
+export interface ReportAccountRow {
+  account: string;
+  label?: string;
+  tokens: number;
+  requests?: number;
+  cost?: number | null;
+}
+
 export interface WeeklyReport {
+  week?: string;
   start: string;
   end: string;
+  built?: number;
   generated?: number;
   tokens?: number;
   requests?: number;
   cost?: number | null;
+  cache_share?: number | null;
+  change_pct?: number | null;
   totals?: { tokens?: number; requests?: number; cost?: number | null; cache_share?: number | null };
-  routes?: { route: string; tokens: number; change_pct: number | null; cost?: number | null }[];
+  prior?: (TokenMetrics & {
+    mode: string;
+    running: boolean;
+    complete: boolean;
+    current_tokens?: number;
+    tokens?: number;
+    cost?: number | null;
+  }) | null;
+  routes?: { route: string; tokens: number; change_pct?: number | null; cost?: number | null }[];
   models?: { model: string; route?: string; tokens: number; cost?: number | null }[];
   projects?: { project: string; tokens: number; cost?: number | null }[];
+  accounts?: ReportAccountRow[];
+  residual?: { tokens: number; account_tokens: number; days: number } | null;
   exhausted?: { route: string; bucket: string; count: number; display_name?: string; account_label?: string }[];
-  quota_use?: { route: string; bucket: string; zero_hours?: number; streak?: number; display_name?: string; account_label?: string }[];
+  quota_use?: ReportQuotaUseRow[] | null;
+  quota_from?: number | null;
   facts?: OverviewFact[];
 }
 
@@ -451,10 +556,26 @@ export interface MonthlyReport {
     route: string;
     label?: string | null;
     monthly_usd: number;
+    list_usd?: number;
     value: number | null;
     ratio: number | null;
     tokens: number | null;
+    price_segments?: { start: number; end: number; monthly_usd: number; cost: number }[];
   }[];
+  models?: { model: string; route?: string; tokens: number; cost?: number | null }[];
+  projects?: { project: string; tokens: number; cost?: number | null }[];
+  accounts?: ReportAccountRow[];
+  quota_use?: ReportQuotaUseRow[] | null;
+  quota_from?: number | null;
+}
+
+export interface NotifyLogEntry {
+  ts: number;
+  kind: string;
+  title: string;
+  status: string;
+  error?: string;
+  channels?: string[];
 }
 
 export interface ConfigResponse {
@@ -569,35 +690,136 @@ export interface SimulatorResponse {
   unpriced_targets: string[];
 }
 
+export interface CodexThreadConsumption {
+  thread_id: string;
+  status: string;
+  checked: number | null;
+  payload: Record<string, unknown> | null;
+  previous?: Record<string, unknown> | null;
+  stale: boolean;
+}
+
+export interface CodexActivityPr {
+  url: string;
+  repo?: string | null;
+  number?: number | null;
+  state?: string | null;
+  title?: string | null;
+}
+
+export interface CodexActivityRun {
+  turn_id: string;
+  thread_id: string | null;
+  model: string | null;
+  status: string | null;
+  created: number | null;
+  parent_thread: string | null;
+}
+
+export interface CodexActivityTask {
+  id: string;
+  task_id: string;
+  kind: string;
+  created: number | null;
+  updated: number | null;
+  status: string;
+  checked: number | null;
+  url: string | null;
+  detail_status: string | null;
+  detail_error: string | null;
+  detail_checked: number | null;
+  prs: CodexActivityPr[];
+  models: string[];
+  run_count: number;
+  thread_count: number;
+  consumption_status: string;
+  consumption: CodexThreadConsumption | null;
+  runs?: CodexActivityRun[];
+  threads?: CodexThreadConsumption[];
+}
+
+export interface CodexActivityCoverage {
+  complete?: boolean;
+  checked?: number | null;
+  completed_at?: number | null;
+  oldest?: number | null;
+  pages?: number;
+  error?: string | null;
+  continuing?: boolean;
+}
+
 export interface CodexActivityResponse {
-  available?: boolean;
-  items: {
-    key: string;
-    kind: string;
-    state: string;
-    title: string;
-    repo?: string | null;
-    created_at?: number | null;
-    updated_at?: number | null;
-    credits?: number | null;
-  }[];
+  account_key: string | null;
+  account_status: string;
+  sources: SourceRow[];
+  coverage: Record<string, CodexActivityCoverage>;
+  now: number;
+  items: CodexActivityTask[];
   total: number;
+  pr_count: number;
   page: number;
-  pages: number;
-  counts?: Record<string, number>;
+  page_size: number;
+  unknown_dates: number;
+  period: string;
+  start: string | null;
+  end_exclusive: string | null;
+  timezone: string;
+}
+
+export interface CodexActivityDetailResponse {
+  account_key: string | null;
+  account_status: string;
+  sources: SourceRow[];
+  coverage: Record<string, CodexActivityCoverage>;
+  now: number;
+  task: CodexActivityTask;
+}
+
+export interface CodexConsumptionDay {
+  day: string;
+  units: string;
+  attribution: {
+    thread_source: string;
+    turn_trigger: string;
+    model: string;
+    surface: string;
+    value: string;
+  }[];
+  models: { model: string; speed: string; value: string }[];
+  surfaces: { surface: string; value: string }[];
+  totals: { attribution: string | null; models: string | null; surfaces: string | null };
+  mismatch: boolean;
+  invalid_rows: number;
+  checked: number;
+}
+
+export interface CodexConsumptionPlan {
+  checked?: number | null;
+  data_as_of?: number | null;
+  coverage_start?: number | null;
+  coverage_complete?: boolean | null;
+  approximate?: boolean | null;
+  periods?: {
+    starts_at: number | null;
+    ends_at: number | null;
+    plan_type: string | null;
+    window_minutes: number | null;
+    accounting_complete: boolean | null;
+  }[];
 }
 
 export interface CodexConsumptionResponse {
-  available?: boolean;
-  days: number;
-  daily?: { day: string; credits?: number; weekly_limit_percent?: number; five_hour_limit_percent?: number }[];
-  groups?: {
-    model?: string;
-    reasoning_effort?: string;
-    speed?: string;
-    weekly_limit_percent?: number;
-    five_hour_limit_percent?: number;
-    balance_usage_credits?: number;
-  }[];
-  threads?: { key: string; title?: string; credits?: number; weekly_limit_percent?: number; five_hour_limit_percent?: number }[];
+  account_key: string | null;
+  account_status: string;
+  sources: SourceRow[];
+  coverage: Record<string, CodexActivityCoverage>;
+  now: number;
+  days: CodexConsumptionDay[];
+  requested_days: number;
+  units: string;
+  date_basis: string;
+  start: string;
+  end: string;
+  missing_days: number;
+  plan?: CodexConsumptionPlan;
 }

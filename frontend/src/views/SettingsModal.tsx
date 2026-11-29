@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Plus, Trash2, Upload, X } from 'lucide-react';
+import { Download, Eye, EyeOff, Pencil, Plus, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import { api, clearStatisticsCache } from '../lib/api';
-import { compact, ROUTE_NAMES, serviceFull, usd } from '../lib/format';
+import { compact, formatDateTimeKst, serviceFull, usd } from '../lib/format';
 import { ACCENTS, type AccentColor, type ThemeMode } from '../lib/theme';
 import type { ConfigResponse } from '../lib/types';
 
-type SettingsTab = 'general' | 'subscriptions' | 'pricing' | 'notify' | 'backup';
+export type SettingsTab = 'general' | 'subscriptions' | 'pricing' | 'notify' | 'backup';
 
 const NOTIFY_EVENT_LABELS: Record<string, string> = {
   low: '한도 잔여 적음',
@@ -21,6 +21,7 @@ const NOTIFY_EVENT_LABELS: Record<string, string> = {
 
 export function SettingsModal({
   open,
+  initialTab,
   onClose,
   onSaved,
   themeMode,
@@ -28,6 +29,7 @@ export function SettingsModal({
   onChangeTheme,
 }: {
   open: boolean;
+  initialTab?: SettingsTab;
   onClose: () => void;
   onSaved: () => void;
   themeMode: ThemeMode;
@@ -41,27 +43,54 @@ export function SettingsModal({
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Editable states
+  // General & thresholds
   const [refreshSec, setRefreshSec] = useState('300');
   const [thresholds, setThresholds] = useState<Record<string, string>>({});
+  const [valueAlertUsd, setValueAlertUsd] = useState('');
+
+  // Subscriptions, Claude account names, price effective mode
   const [prices, setPrices] = useState<Record<string, string>>({});
+  const [effectiveMode, setEffectiveMode] = useState<'now' | 'at' | 'correct' | 'all'>('now');
+  const [effectiveAt, setEffectiveAt] = useState('');
+  const [claudeNames, setClaudeNames] = useState<Record<string, string>>({});
   const [ended, setEnded] = useState<Set<string>>(new Set());
   const [residualLabel, setResidualLabel] = useState('');
   const [aliases, setAliases] = useState<{ src: string; dst: string }[]>([]);
   const [budgets, setBudgets] = useState<{ project: string; usd: string; tokens: string }[]>([]);
+
+  // Pricing
   const [pricingQuery, setPricingQuery] = useState('');
   const [pricingFilter, setPricingFilter] = useState<'all' | 'custom' | 'unpriced'>('all');
-  const [newModel, setNewModel] = useState({ model: '', input: '', cached: '', output: '' });
+  const [newModel, setNewModel] = useState({ model: '', input: '', cached: '', cache_write: '', output: '' });
+
+  // Notify (Webhook, ntfy, Telegram, Quiet hours)
   const [notifyWebhook, setNotifyWebhook] = useState('');
   const [notifyNtfy, setNotifyNtfy] = useState('');
+  const [notifyTelegramToken, setNotifyTelegramToken] = useState('');
+  const [notifyTelegramChat, setNotifyTelegramChat] = useState('');
   const [notifyEvents, setNotifyEvents] = useState<Record<string, boolean>>({});
+  const [quietEnabled, setQuietEnabled] = useState(false);
+  const [quietStart, setQuietStart] = useState('23');
+  const [quietEnd, setQuietEnd] = useState('8');
+
+  // Backup / Import
   const [importText, setImportText] = useState('');
 
   const hydrate = (c: ConfigResponse) => {
     setCfg(c);
     setRefreshSec(String(c.refresh_seconds || 300));
     setThresholds(Object.fromEntries(Object.entries(c.thresholds || {}).map(([k, v]) => [k, String(v)])));
-    setPrices(Object.fromEntries(c.subscription_routes.map((r) => [r, c.subscription_prices[r] != null ? String(c.subscription_prices[r]) : ''])));
+    setValueAlertUsd(c.value_alert_usd != null ? String(c.value_alert_usd) : '');
+    setPrices(
+      Object.fromEntries(
+        c.subscription_routes.map((r) => [r, c.subscription_prices[r] != null ? String(c.subscription_prices[r]) : ''])
+      )
+    );
+    setClaudeNames(
+      Object.fromEntries(
+        (c.claude_accounts || []).map((a) => [a.route, c.claude_account_names?.[a.route] || ''])
+      )
+    );
     setEnded(new Set(Object.keys(c.ended_subscriptions || {})));
     setResidualLabel(c.residual_label || '');
     setAliases(Object.entries(c.project_aliases || {}).map(([src, dst]) => ({ src, dst })));
@@ -73,12 +102,20 @@ export function SettingsModal({
       }))
     );
     setNotifyEvents(c.notify?.events || {});
+    if (Array.isArray(c.notify?.quiet) && c.notify.quiet.length === 2) {
+      setQuietEnabled(true);
+      setQuietStart(String(c.notify.quiet[0]));
+      setQuietEnd(String(c.notify.quiet[1]));
+    } else {
+      setQuietEnabled(false);
+    }
   };
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     if (open) {
+      if (initialTab) setTab(initialTab);
       if (!dialog.open) dialog.showModal();
       setMsg('');
       setErr('');
@@ -88,7 +125,7 @@ export function SettingsModal({
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [open]);
+  }, [open, initialTab]);
 
   const runAction = async (fn: () => Promise<void>, okText: string) => {
     setBusy(true);
@@ -115,7 +152,10 @@ export function SettingsModal({
         if (v.trim() !== '') th[k] = Number(v);
       }
       await api('/api/config/thresholds', th);
-    }, '일반 설정을 저장했습니다.');
+      await api('/api/config/value-alert', {
+        value_alert_usd: valueAlertUsd.trim() !== '' ? Number(valueAlertUsd) : null,
+      });
+    }, '일반 · 임계값 · 월 환산 알림 설정을 저장했습니다.');
 
   const saveSubscriptions = () =>
     runAction(async () => {
@@ -123,12 +163,18 @@ export function SettingsModal({
       for (const [r, v] of Object.entries(prices)) {
         if (v.trim() !== '') cleanPrices[r] = Number(v);
       }
-      await api('/api/config/subscription-prices', {
+      const body: Record<string, unknown> = {
         prices: cleanPrices,
         ended: [...ended],
         residual_label: residualLabel,
-      });
-    }, '구독 설정을 저장했습니다.');
+        effective: effectiveMode,
+        names: claudeNames,
+      };
+      if (effectiveMode === 'at' && effectiveAt) {
+        body.effective_at = new Date(effectiveAt).getTime() / 1000;
+      }
+      await api('/api/config/subscription-prices', body);
+    }, '구독 · 계정 이름 설정을 저장했습니다.');
 
   const saveAliases = () =>
     runAction(async () => {
@@ -159,19 +205,48 @@ export function SettingsModal({
         input: Number(newModel.input),
         output: Number(newModel.output),
         ...(newModel.cached.trim() ? { cached: Number(newModel.cached) } : {}),
+        ...(newModel.cache_write.trim() ? { cache_write: Number(newModel.cache_write) } : {}),
       });
-      setNewModel({ model: '', input: '', cached: '', output: '' });
+      setNewModel({ model: '', input: '', cached: '', cache_write: '', output: '' });
     }, '모델 단가를 저장했습니다.');
+
+  const resetModelPrice = (model: string) =>
+    runAction(async () => {
+      await api('/api/config/pricing', { model, delete: true });
+    }, `${model} 단가를 기본값으로 복원했습니다.`);
+
+  const toggleHideModelPrice = (model: string, hide: boolean) =>
+    runAction(async () => {
+      await api('/api/config/pricing', hide ? { model, hide: true } : { model, unhide: true });
+    }, hide ? `${model} 단가를 숨겼습니다.` : `${model} 단가 숨김을 해제했습니다.`);
 
   const saveNotify = () =>
     runAction(async () => {
-      const payload: Record<string, unknown> = { events: notifyEvents };
+      const payload: Record<string, unknown> = {
+        events: notifyEvents,
+        quiet: quietEnabled ? [Number(quietStart), Number(quietEnd)] : null,
+      };
       if (notifyWebhook.trim()) payload.webhook_url = notifyWebhook.trim();
       if (notifyNtfy.trim()) payload.ntfy_url = notifyNtfy.trim();
+      if (notifyTelegramToken.trim()) payload.telegram_token = notifyTelegramToken.trim();
+      if (notifyTelegramChat.trim()) payload.telegram_chat = notifyTelegramChat.trim();
       await api('/api/config/notify', payload);
       setNotifyWebhook('');
       setNotifyNtfy('');
+      setNotifyTelegramToken('');
+      setNotifyTelegramChat('');
     }, '알림 설정을 저장했습니다.');
+
+  const clearNotifyChannel = (channel: 'webhook' | 'ntfy' | 'telegram') =>
+    runAction(async () => {
+      const payload: Record<string, string> =
+        channel === 'webhook'
+          ? { webhook_url: '' }
+          : channel === 'ntfy'
+            ? { ntfy_url: '' }
+            : { telegram_token: '', telegram_chat: '' };
+      await api('/api/config/notify', payload);
+    }, `${channel} 채널 설정을 해제했습니다.`);
 
   const exportConfigJson = async () => {
     setBusy(true);
@@ -206,6 +281,10 @@ export function SettingsModal({
     if (pricingFilter === 'custom') return cfg?.pricing_origins?.[m.model] === 'user';
     return true;
   });
+
+  const priceHistoryEntries = Object.entries(cfg?.subscription_price_history || {}).filter(
+    ([, v]) => Array.isArray(v) && v.length > 0
+  ) as [string, { since: number; monthly_usd: number }[]][];
 
   const TABS: { id: SettingsTab; label: string }[] = [
     { id: 'general', label: '일반 · 테마' },
@@ -283,7 +362,7 @@ export function SettingsModal({
             </section>
 
             <section className="space-y-3 border-t border-[var(--border)] pt-4">
-              <h3 className="text-[13px] font-semibold">갱신 주기 · 임계값</h3>
+              <h3 className="text-[13px] font-semibold">갱신 주기 · 임계값 · 월 환산 경고</h3>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-[12px]">
                 <label className="space-y-1">
                   <span className="text-[var(--text-secondary)]">자동 갱신 주기 (초)</span>
@@ -318,6 +397,40 @@ export function SettingsModal({
                     className="input w-full tabular"
                   />
                 </label>
+                <label className="space-y-1">
+                  <span className="text-[var(--text-secondary)]">미관측 숨김 기간 (일)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={thresholds.quota_hide_days ?? '7'}
+                    onChange={(e) => setThresholds({ ...thresholds, quota_hide_days: e.target.value })}
+                    className="input w-full tabular"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[var(--text-secondary)]">한도 이력 보관 (일)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={thresholds.retention_days ?? '30'}
+                    onChange={(e) => setThresholds({ ...thresholds, retention_days: e.target.value })}
+                    className="input w-full tabular"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[var(--text-secondary)]">월 환산 가치 경고 (USD)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    placeholder="비워두면 꺼짐"
+                    value={valueAlertUsd}
+                    onChange={(e) => setValueAlertUsd(e.target.value)}
+                    className="input w-full tabular"
+                  />
+                </label>
               </div>
               <button type="button" disabled={busy} onClick={saveGeneral} className="btn btn-primary h-8 text-[12px]">
                 일반 설정 저장
@@ -326,11 +439,11 @@ export function SettingsModal({
           </div>
         )}
 
-        {/* TAB 2: 구독 · 예산 · 별칭 */}
+        {/* TAB 2: 구독 · 계정 · 예산 */}
         {tab === 'subscriptions' && (
           <div className="space-y-6">
             <section className="space-y-3">
-              <h3 className="text-[13px] font-semibold">월 구독료 및 종료 상태</h3>
+              <h3 className="text-[13px] font-semibold">월 구독료 · 종료 상태 · 적용 시점</h3>
               <div className="space-y-2">
                 {(cfg?.subscription_routes || []).map((route) => (
                   <div key={route} className="flex flex-wrap items-center gap-2 text-[12px]">
@@ -360,7 +473,69 @@ export function SettingsModal({
                   </div>
                 ))}
               </div>
-              <label className="block space-y-1 text-[12px]">
+
+              {/* Price Effective Mode */}
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-[12px]">
+                <span className="text-[var(--text-secondary)]">가격 변경 적용 시점:</span>
+                <select
+                  aria-label="가격 변경 적용 시점"
+                  value={effectiveMode}
+                  onChange={(e) => setEffectiveMode(e.target.value as 'now' | 'at' | 'correct' | 'all')}
+                  className="select h-8 text-[12px]"
+                >
+                  <option value="now">지금부터 (플랜 변경)</option>
+                  <option value="at">지정 시각부터</option>
+                  <option value="correct">현재 가격 오타 수정</option>
+                  <option value="all">전체 기간에 적용</option>
+                </select>
+                {effectiveMode === 'at' && (
+                  <input
+                    type="datetime-local"
+                    value={effectiveAt}
+                    onChange={(e) => setEffectiveAt(e.target.value)}
+                    className="input h-8 text-[12px]"
+                  />
+                )}
+              </div>
+
+              {priceHistoryEntries.length > 0 && (
+                <details className="text-[11px] text-[var(--muted)]">
+                  <summary className="cursor-pointer hover:text-[var(--text)]">
+                    기록된 구독료 변경 이력 ({priceHistoryEntries.length}개 서비스)
+                  </summary>
+                  <ul className="mt-1.5 space-y-1 pl-2">
+                    {priceHistoryEntries.map(([route, hist]) => (
+                      <li key={route}>
+                        <strong>{serviceFull(route)}</strong>:{' '}
+                        {hist.map((h) => `${formatDateTimeKst(h.since)}부터 ${usd(h.monthly_usd)}`).join(' → ')}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              {/* Claude Account Display Names */}
+              {(cfg?.claude_accounts || []).length > 0 && (
+                <div className="space-y-2 border-t border-[var(--border)] pt-3">
+                  <h4 className="text-[12px] font-semibold">Claude 계정 표시 이름</h4>
+                  <div className="space-y-1.5">
+                    {(cfg?.claude_accounts || []).map((a) => (
+                      <div key={a.route} className="flex flex-wrap items-center gap-2 text-[12px]">
+                        <span className="w-44 truncate mono text-[11px] text-[var(--muted)]">{a.route}</span>
+                        <input
+                          value={claudeNames[a.route] ?? ''}
+                          onChange={(e) => setClaudeNames({ ...claudeNames, [a.route]: e.target.value })}
+                          placeholder={a.label || '표시 이름 (최대 40자)'}
+                          maxLength={40}
+                          className="input h-8 w-52"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <label className="block space-y-1 text-[12px] pt-1">
                 <span className="text-[var(--text-secondary)]">Codex 계정 합계 차이 표시 이름</span>
                 <input
                   value={residualLabel}
@@ -371,7 +546,7 @@ export function SettingsModal({
                 />
               </label>
               <button type="button" disabled={busy} onClick={saveSubscriptions} className="btn btn-primary h-8 text-[12px]">
-                구독 설정 저장
+                구독 · 계정 설정 저장
               </button>
             </section>
 
@@ -400,14 +575,18 @@ export function SettingsModal({
                       list="raw-projects-list"
                       placeholder="원본 폴더명"
                       value={row.src}
-                      onChange={(e) => setAliases(aliases.map((a, i) => (i === idx ? { ...a, src: e.target.value } : a)))}
+                      onChange={(e) =>
+                        setAliases(aliases.map((a, i) => (i === idx ? { ...a, src: e.target.value } : a)))
+                      }
                       className="input h-8 flex-1"
                     />
                     <span className="text-[var(--muted)]">→</span>
                     <input
                       placeholder="통합 프로젝트명"
                       value={row.dst}
-                      onChange={(e) => setAliases(aliases.map((a, i) => (i === idx ? { ...a, dst: e.target.value } : a)))}
+                      onChange={(e) =>
+                        setAliases(aliases.map((a, i) => (i === idx ? { ...a, dst: e.target.value } : a)))
+                      }
                       className="input h-8 flex-1"
                     />
                     <button
@@ -451,7 +630,9 @@ export function SettingsModal({
                       list="raw-projects-list"
                       placeholder="프로젝트명"
                       value={row.project}
-                      onChange={(e) => setBudgets(budgets.map((b, i) => (i === idx ? { ...b, project: e.target.value } : b)))}
+                      onChange={(e) =>
+                        setBudgets(budgets.map((b, i) => (i === idx ? { ...b, project: e.target.value } : b)))
+                      }
                       className="input h-8 flex-1 min-w-[140px]"
                     />
                     <input
@@ -459,14 +640,18 @@ export function SettingsModal({
                       step="any"
                       placeholder="USD"
                       value={row.usd}
-                      onChange={(e) => setBudgets(budgets.map((b, i) => (i === idx ? { ...b, usd: e.target.value } : b)))}
+                      onChange={(e) =>
+                        setBudgets(budgets.map((b, i) => (i === idx ? { ...b, usd: e.target.value } : b)))
+                      }
                       className="input h-8 w-24 tabular"
                     />
                     <input
                       type="number"
                       placeholder="토큰"
                       value={row.tokens}
-                      onChange={(e) => setBudgets(budgets.map((b, i) => (i === idx ? { ...b, tokens: e.target.value } : b)))}
+                      onChange={(e) =>
+                        setBudgets(budgets.map((b, i) => (i === idx ? { ...b, tokens: e.target.value } : b)))
+                      }
                       className="input h-8 w-32 tabular"
                     />
                     <button
@@ -487,7 +672,7 @@ export function SettingsModal({
           </div>
         )}
 
-        {/* TAB 3: 모델 단가 */}
+        {/* TAB 3: 모델 단가 (with per-row edit / reset / hide-unhide) */}
         {tab === 'pricing' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -510,13 +695,13 @@ export function SettingsModal({
             </div>
 
             <div className="card-subtle p-3 space-y-2">
-              <div className="text-[12px] font-medium">모델 단가 직접 입력 (USD / 1M 토큰)</div>
+              <div className="text-[12px] font-medium">모델 단가 편집 · 추가 (USD / 1M 토큰)</div>
               <div className="flex flex-wrap items-center gap-2 text-[12px]">
                 <input
                   placeholder="모델명"
                   value={newModel.model}
                   onChange={(e) => setNewModel({ ...newModel, model: e.target.value })}
-                  className="input h-8 flex-1 min-w-[160px]"
+                  className="input h-8 flex-1 min-w-[150px]"
                 />
                 <input
                   type="number"
@@ -529,9 +714,17 @@ export function SettingsModal({
                 <input
                   type="number"
                   step="any"
-                  placeholder="캐시"
+                  placeholder="캐시읽기"
                   value={newModel.cached}
                   onChange={(e) => setNewModel({ ...newModel, cached: e.target.value })}
+                  className="input h-8 w-20 tabular"
+                />
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="캐시생성"
+                  value={newModel.cache_write}
+                  onChange={(e) => setNewModel({ ...newModel, cache_write: e.target.value })}
                   className="input h-8 w-20 tabular"
                 />
                 <input
@@ -558,58 +751,209 @@ export function SettingsModal({
                     <th className="num">캐시</th>
                     <th className="num">출력</th>
                     <th>출처</th>
+                    <th className="num">작업</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredModels.slice(0, 40).map((m) => (
-                    <tr key={m.model}>
-                      <td className="font-medium">{m.model}</td>
-                      <td className="num text-[var(--muted)]">{compact(cfg?.model_usage_30d?.[m.model] || 0)}</td>
-                      <td className="num">{m.rate ? usd(m.rate.input) : '—'}</td>
-                      <td className="num">{m.rate?.cached != null ? usd(m.rate.cached) : '—'}</td>
-                      <td className="num">{m.rate ? usd(m.rate.output) : '—'}</td>
-                      <td>
-                        <span className="badge badge-neutral">
-                          {cfg?.pricing_origins?.[m.model] === 'user' ? '사용자' : m.rate ? '기본' : '미산정'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredModels.slice(0, 50).map((m) => {
+                    const origin = cfg?.pricing_origins?.[m.model];
+                    const isUser = origin === 'user';
+                    const isHidden = origin === 'hidden' || (!m.rate && cfg?.pricing_builtin?.includes(m.model));
+                    return (
+                      <tr key={m.model}>
+                        <td className="font-medium">{m.model}</td>
+                        <td className="num text-[var(--muted)]">{compact(cfg?.model_usage_30d?.[m.model] || 0)}</td>
+                        <td className="num">{m.rate ? usd(m.rate.input) : '—'}</td>
+                        <td className="num">{m.rate?.cached != null ? usd(m.rate.cached) : '—'}</td>
+                        <td className="num">{m.rate ? usd(m.rate.output) : '—'}</td>
+                        <td>
+                          <span className={`badge ${isUser ? 'badge-accent' : m.rate ? 'badge-neutral' : 'badge-mid'}`}>
+                            {isUser ? '사용자' : isHidden ? '숨김' : m.rate ? '기본' : '미산정'}
+                          </span>
+                        </td>
+                        <td className="num">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNewModel({
+                                  model: m.model,
+                                  input: m.rate?.input != null ? String(m.rate.input) : '',
+                                  cached: m.rate?.cached != null ? String(m.rate.cached) : '',
+                                  cache_write: m.rate?.cache_write != null ? String(m.rate.cache_write) : '',
+                                  output: m.rate?.output != null ? String(m.rate.output) : '',
+                                })
+                              }
+                              className="btn btn-ghost h-6 w-6 p-0"
+                              title="편집 폼에 불러오기"
+                              aria-label={`${m.model} 수정`}
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            {isUser && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => resetModelPrice(m.model)}
+                                className="btn btn-ghost h-6 w-6 p-0"
+                                title="기본값으로 복원"
+                                aria-label={`${m.model} 복원`}
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => toggleHideModelPrice(m.model, !isHidden)}
+                              className="btn btn-ghost h-6 w-6 p-0"
+                              title={isHidden ? '숨김 해제' : '단가 숨김'}
+                              aria-label={isHidden ? `${m.model} 숨김 해제` : `${m.model} 숨김`}
+                            >
+                              {isHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
         )}
 
-        {/* TAB 4: 알림 */}
+        {/* TAB 4: 알림 (Webhook + ntfy + Telegram + Quiet hours + Channel clear) */}
         {tab === 'notify' && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-[12px]">
-              <label className="space-y-1">
-                <span className="text-[var(--text-secondary)]">
-                  Webhook URL ({cfg?.notify?.channels?.webhook ? '설정됨 · 비워두면 유지' : '미설정'})
-                </span>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--text-secondary)]">
+                    Webhook URL ({cfg?.notify?.channels?.webhook ? `설정됨: ${cfg.notify.channels.webhook}` : '미설정'})
+                  </span>
+                  {cfg?.notify?.channels?.webhook && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => clearNotifyChannel('webhook')}
+                      className="text-[11px] text-[var(--low)] hover:underline cursor-pointer bg-transparent border-0 p-0"
+                    >
+                      해제
+                    </button>
+                  )}
+                </div>
                 <input
                   type="url"
                   value={notifyWebhook}
                   onChange={(e) => setNotifyWebhook(e.target.value)}
-                  placeholder="https://..."
+                  placeholder="https://... (비워두면 유지)"
                   className="input w-full"
                 />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[var(--text-secondary)]">
-                  ntfy URL ({cfg?.notify?.channels?.ntfy ? '설정됨 · 비워두면 유지' : '미설정'})
-                </span>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--text-secondary)]">
+                    ntfy URL ({cfg?.notify?.channels?.ntfy ? `설정됨: ${cfg.notify.channels.ntfy}` : '미설정'})
+                  </span>
+                  {cfg?.notify?.channels?.ntfy && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => clearNotifyChannel('ntfy')}
+                      className="text-[11px] text-[var(--low)] hover:underline cursor-pointer bg-transparent border-0 p-0"
+                    >
+                      해제
+                    </button>
+                  )}
+                </div>
                 <input
                   type="url"
                   value={notifyNtfy}
                   onChange={(e) => setNotifyNtfy(e.target.value)}
-                  placeholder="https://ntfy.sh/..."
+                  placeholder="https://ntfy.sh/... (비워두면 유지)"
                   className="input w-full"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--text-secondary)]">
+                    Telegram 봇 토큰 ({cfg?.notify?.channels?.telegram ? '설정됨' : '미설정'})
+                  </span>
+                  {cfg?.notify?.channels?.telegram && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => clearNotifyChannel('telegram')}
+                      className="text-[11px] text-[var(--low)] hover:underline cursor-pointer bg-transparent border-0 p-0"
+                    >
+                      해제
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={notifyTelegramToken}
+                  onChange={(e) => setNotifyTelegramToken(e.target.value)}
+                  placeholder="123456:ABC... (비워두면 유지)"
+                  className="input w-full"
+                />
+              </div>
+
+              <label className="space-y-1">
+                <span className="text-[var(--text-secondary)]">Telegram 채팅 ID</span>
+                <input
+                  value={notifyTelegramChat}
+                  onChange={(e) => setNotifyTelegramChat(e.target.value)}
+                  placeholder="예: 123456789 (비워두면 유지)"
+                  className="input w-full tabular"
                 />
               </label>
             </div>
+
+            {/* Quiet hours */}
+            <div className="card-subtle p-3 space-y-2 text-[12px]">
+              <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={quietEnabled}
+                  onChange={(e) => setQuietEnabled(e.target.checked)}
+                />
+                방해 금지 시간 사용 (KST, 해당 시간 알림은 보류 후 요약 전송)
+              </label>
+              {quietEnabled && (
+                <div className="flex items-center gap-2 pl-5">
+                  <select
+                    aria-label="방해 금지 시작 시"
+                    value={quietStart}
+                    onChange={(e) => setQuietStart(e.target.value)}
+                    className="select h-8 text-[12px]"
+                  >
+                    {Array.from({ length: 24 }, (_, h) => (
+                      <option key={h} value={String(h)}>
+                        {String(h).padStart(2, '0')}시
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[var(--muted)]">~</span>
+                  <select
+                    aria-label="방해 금지 종료 시"
+                    value={quietEnd}
+                    onChange={(e) => setQuietEnd(e.target.value)}
+                    className="select h-8 text-[12px]"
+                  >
+                    {Array.from({ length: 24 }, (_, h) => (
+                      <option key={h} value={String(h)}>
+                        {String(h).padStart(2, '0')}시
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
             <div className="space-y-2">
               <div className="text-[12px] font-semibold">알림 이벤트</div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 text-[12px]">
@@ -625,6 +969,7 @@ export function SettingsModal({
                 ))}
               </div>
             </div>
+
             <div className="flex gap-2">
               <button type="button" disabled={busy} onClick={saveNotify} className="btn btn-primary h-8 text-[12px]">
                 알림 저장
@@ -632,7 +977,11 @@ export function SettingsModal({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => runAction(async () => { await api('/api/notify/test', {}); }, '테스트 알림을 전송했습니다.')}
+                onClick={() =>
+                  runAction(async () => {
+                    await api('/api/notify/test', {});
+                  }, '테스트 알림을 전송했습니다.')
+                }
                 className="btn h-8 text-[12px]"
               >
                 테스트 전송
@@ -649,7 +998,13 @@ export function SettingsModal({
               <p className="text-[12px] text-[var(--muted)]">
                 구독료, 예산, 프로젝트 별칭, 임계값, 사용자 모델 단가를 내보냅니다. 세션 키와 알림 웹훅·토큰 등 비밀 값은 제외됩니다.
               </p>
-              <button id="btn-export-config" type="button" disabled={busy} onClick={exportConfigJson} className="btn btn-primary h-8 text-[12px]">
+              <button
+                id="btn-export-config"
+                type="button"
+                disabled={busy}
+                onClick={exportConfigJson}
+                className="btn btn-primary h-8 text-[12px]"
+              >
                 <Download className="h-3.5 w-3.5" />
                 JSON 다운로드
               </button>
@@ -696,9 +1051,6 @@ export function SettingsModal({
           </div>
         )}
       </div>
-
-      {/* Unused import silence check: ROUTE_NAMES */}
-      <span className="hidden">{Object.keys(ROUTE_NAMES).length}</span>
     </dialog>
   );
 }

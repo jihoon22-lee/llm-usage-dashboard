@@ -17,6 +17,11 @@
   - 제공사별 한도 조회(`poll_limits`)를 병렬화하고, 수동 갱신 시 빠른 로컬·한도 완료 후 클라우드·스레드 프로브를 후속 실행하도록 개선했습니다.
   - 미사용 `llm_usage/planning.py`·dead 필드 및 레거시 바닐라 JS 13개를 제거하고, `store.py`→`llm_usage/db/*`(`PRAGMA user_version` 순차 마이그레이션 도입), `limits.py`→`llm_usage/providers/*`, `collect.py`→`collect_sources.py`/`collect_backfill.py`로 모듈화했습니다.
   - 배포기(`packaging/deploy.py`), 설치기(`packaging/install.py`), CI 워크플로에 `frontend/` Node 24 빌드(`npm ci && npm run build`) 및 빌드 후 `node_modules` 정리를 통합했습니다.
+- **React 대시보드 기능 복원 · 스키마 정합성 수정 · UX 고도화 (P0+P1+P2):**
+  - **초기화권(리셋권) 개별 만료일 및 자원 카드 복원 (`QuotaView`, `OverviewView`):** Codex·Claude 초기화권의 `grants[]` 개별 만료일·남은 시간 카운트다운·적용 대상 버킷·사용 가능/대기 상태를 표시하고, 24시간 내 만료 임박 배너, 가장 빠른 만료일 순 정렬, `allowance` 지출 한도 중복 카드 접힘, `usage_conditions`·소진 속도·외부 확인 링크를 복원했습니다. 수동 자원 수정 모달의 KST 만료일 하루 밀림 버그도 수정했습니다.
+  - **Codex 클라우드·소비 및 한도 스키마 정합성 수정 (`UsageView`, `QuotaView`, `Drawers`):** `/api/codex/consumption`(`days[]`)과 `/api/codex/activity`(`items[]`·필터·페이지네이션·`/api/codex/activity/<key>` 작업 상세 드로어)를 실제 백엔드 스키마에 맞춰 수정했고, `/api/limits`의 `seconds_to_reset`·`blocked_by` 객체·`retired`/`omitted_latest`/`previous_account` 접힘·`window` 요약·`note`·다중 Claude 계정 묶음·다음 초기화 일정을 반영했습니다.
+  - **분석·리포트·진단·설정 누락 기능 복원:** 개요의 최근 30일 서비스별 스택 차트, 사용량 비교(`compare`)·누적(`cumulative`)·범위(`scope`) 컨트롤·미등록 단가 배너·비용/출처 분해·캐시 적중률 추이·전기 증감 기여 모델·`1M당 비용`, 리포트의 주간/월간 `quota_use`·`this_week.prior`·`facts`·`projects`, 진단의 외부 알림 발송 이력(`/api/notify/log`), 설정의 Claude 계정 이름·구독료 적용 시점(`effective`)/이력·월 환산 가치 경고(`value_alert_usd`)·Telegram/방해 금지 시간(`quiet`)/채널 해제·모델 단가 행별 인라인 수정/복원/숨김을 추가했습니다.
+  - **UX 및 번들 최적화:** 선(Line) 그래프 호버 크로스헤어·클릭 일자 드릴다운, 사용량 URL 쿼리 상태 동기화, 1분 단위 실시간 카운트다운, 모바일 하단 고정 네비게이션 바 및 테이블 첫 컬럼 고정(`.table-sticky`), 라틴 서브셋 전용 폰트 번들링(13→4개 `.woff2`) 및 뷰별 `React.lazy` 코드 스플리팅을 적용했습니다.
 
 ## 0.15.1 — 2026-11-25
 

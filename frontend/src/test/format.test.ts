@@ -1,18 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
   agyBucket,
+  blockedByText,
   budgetState,
   compact,
+  expiringResources,
   fmt,
+  formatHours,
+  kstDateInput,
   modelQuota,
   niceStep,
+  partitionResources,
   priorChange,
   quotaLabel,
   rankLevels,
+  resourceSoonestExpiry,
+  secondsToResetOf,
   sourceProblems,
   total,
   usd,
 } from '../lib/format';
+import type { LimitRow, ResourceRow } from '../lib/types';
 
 describe('format helpers', () => {
   it('formats tokens, currency, and steps accurately', () => {
@@ -53,5 +61,85 @@ describe('format helpers', () => {
     const prob = sourceProblems([{ name: '수집기', status: 'error', checked: 10, detail: 'down' }], 100);
     expect(prob.action.length).toBe(1);
     expect(prob.collectorDown).toBe(true);
+  });
+
+  it('extracts reset grant expiry dates, alerts within 24h, and partitions resources cleanly', () => {
+    const now = 1_760_000_000;
+    const codexReset: ResourceRow = {
+      id: 'codex-reset',
+      route: 'codex',
+      kind: 'reset',
+      origin: 'auto',
+      label: 'Codex 초기화권',
+      unit: 'count',
+      amount: 2,
+      expires: null,
+      expiry_known: false,
+      active_account: true,
+      effective: true,
+      grants: [
+        { id: 'g1', amount: 1, expires: now + 3600 * 6, targets: ['five_hour'], usable: true },
+        { id: 'g2', amount: 1, expires: now + 86400 * 5, targets: ['seven_day'], usable: true },
+      ],
+    };
+    const allowanceOnly: ResourceRow = {
+      id: 'claude-allowance',
+      route: 'claude-code',
+      kind: 'usage_credit',
+      origin: 'auto',
+      label: 'Claude 추가 사용 지출 한도',
+      unit: 'USD',
+      amount: 50,
+      allowance: true,
+      active_account: true,
+      effective: true,
+    };
+    const creditLater: ResourceRow = {
+      id: 'claude-credit',
+      route: 'claude-code',
+      kind: 'usage_credit',
+      origin: 'auto',
+      label: 'Claude 사용 크레딧',
+      unit: 'USD',
+      amount: 25,
+      expires: now + 86400 * 10,
+      active_account: true,
+      effective: true,
+    };
+
+    const info = resourceSoonestExpiry(codexReset, now);
+    expect(info.expires).toBe(now + 3600 * 6);
+    expect(info.activeGrants).toHaveLength(2);
+    expect(info.isPartial).toBe(true);
+
+    const alerts = expiringResources([creditLater, allowanceOnly, codexReset], now, 86400);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].resource.id).toBe('codex-reset');
+    expect(alerts[0].grantAmount).toBe(1);
+
+    const { primary, reference } = partitionResources([creditLater, allowanceOnly, codexReset], now);
+    expect(primary.map((r) => r.id)).toEqual(['codex-reset', 'claude-credit']);
+    expect(reference.map((r) => r.id)).toEqual(['claude-allowance']);
+  });
+
+  it('handles seconds_to_reset, blocked_by object, KST date input, and hour labels', () => {
+    const now = 1_760_000_000;
+    const row: LimitRow = {
+      route: 'claude-code',
+      bucket: 'five_hour',
+      remaining: 80,
+      resets: now + 7200,
+      checked: now - 60,
+      status: 'fresh',
+      seconds_to_reset: 7200,
+      blocked_by: { bucket: 'seven_day', resets: now + 86400 * 2, seconds_to_reset: 86400 * 2 },
+    };
+    expect(secondsToResetOf(row, now)).toBe(7200);
+    expect(blockedByText(row, now)).toContain('주간 소진으로 사용 불가');
+    // 2026-11-29 01:00 KST is 2026-11-28 16:00 UTC -> must remain 2026-11-29 in KST!
+    const kstMorningTs = Date.parse('2026-11-29T01:00:00+09:00') / 1000;
+    expect(kstDateInput(kstMorningTs)).toBe('2026-11-29');
+    expect(formatHours(0.5)).toBe('30분');
+    expect(formatHours(2)).toBe('2시간');
   });
 });

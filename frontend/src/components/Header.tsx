@@ -1,4 +1,15 @@
-import { Activity, Moon, RefreshCw, Settings, Sun, Keyboard } from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  FileText,
+  Gauge,
+  Keyboard,
+  LayoutDashboard,
+  Moon,
+  RefreshCw,
+  Settings,
+  Sun,
+} from 'lucide-react';
 import { when } from '../lib/format';
 import type { ThemeMode } from '../lib/theme';
 
@@ -12,6 +23,7 @@ interface HeaderProps {
   refreshing: boolean;
   onRefresh: () => void;
   problemCount: number;
+  expiringCount: number;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
   resolvedTheme: 'light' | 'dark';
@@ -19,11 +31,11 @@ interface HeaderProps {
   onToggleTheme: () => void;
 }
 
-const MAIN_TABS: { id: ViewId; label: string }[] = [
-  { id: 'overview', label: '개요' },
-  { id: 'quota', label: '한도' },
-  { id: 'usage', label: '사용량' },
-  { id: 'reports', label: '리포트' },
+const MAIN_TABS: { id: ViewId; label: string; Icon: typeof LayoutDashboard }[] = [
+  { id: 'overview', label: '개요', Icon: LayoutDashboard },
+  { id: 'quota', label: '한도', Icon: Gauge },
+  { id: 'usage', label: '사용량', Icon: BarChart3 },
+  { id: 'reports', label: '리포트', Icon: FileText },
 ];
 
 export function Header({
@@ -34,6 +46,7 @@ export function Header({
   refreshing,
   onRefresh,
   problemCount,
+  expiringCount,
   onOpenSettings,
   onOpenShortcuts,
   resolvedTheme,
@@ -41,8 +54,12 @@ export function Header({
   onToggleTheme,
 }: HeaderProps) {
   return (
-    <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/90 backdrop-blur-md">
-      <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+    <header className="sticky top-0 z-30 border-b border-[var(--border)]">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 -z-10 bg-[var(--bg)]/90 backdrop-blur-md"
+      />
+      <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-2 px-4 py-2.5 sm:gap-3 sm:px-6">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -69,42 +86,51 @@ export function Header({
           </span>
         </div>
 
+        {/* Single responsive tab bar: fixed bottom bar on mobile, inline pill bar on sm+ */}
         <nav
           id="tabs"
           role="tablist"
           aria-label="대시보드 메뉴"
-          className="order-3 flex w-full items-center gap-1 overflow-x-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1 sm:order-2 sm:w-auto"
+          className="fixed bottom-0 inset-x-0 z-30 grid grid-cols-4 border-t border-[var(--border)] bg-[var(--surface)]/95 px-2 py-1 backdrop-blur-md sm:static sm:flex sm:w-auto sm:items-center sm:gap-1 sm:rounded-lg sm:border sm:bg-[var(--surface)] sm:p-1"
         >
-          {MAIN_TABS.map((tab) => {
-            const active = view === tab.id;
+          {MAIN_TABS.map(({ id, label, Icon }) => {
+            const active = view === id;
             return (
               <button
-                key={tab.id}
-                id={`tab-${tab.id}`}
+                key={id}
+                id={`tab-${id}`}
                 type="button"
                 role="tab"
-                data-view={tab.id}
+                data-view={id}
                 aria-selected={active}
-                onClick={() => onSelectView(tab.id)}
-                className={`flex-1 sm:flex-none rounded-md px-3 py-1 text-[13px] font-medium transition-colors cursor-pointer border-0 ${
+                onClick={() => onSelectView(id)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-md py-1.5 text-[11px] font-medium transition-colors cursor-pointer border-0 sm:flex-row sm:gap-1.5 sm:px-3 sm:py-1 sm:text-[13px] ${
                   active
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs'
+                    ? 'text-[var(--accent)] sm:bg-[var(--accent)] sm:text-[var(--accent-fg)] sm:shadow-xs'
                     : 'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
                 }`}
               >
-                {tab.label}
+                <Icon className="h-4 w-4 sm:hidden" aria-hidden="true" />
+                <span>{label}</span>
+                {id === 'quota' && expiringCount > 0 && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--low)]"
+                    aria-hidden="true"
+                    title={`24시간 이내 만료 자원 ${expiringCount}건`}
+                  />
+                )}
               </button>
             );
           })}
         </nav>
 
-        <div className="order-2 flex items-center gap-1.5 sm:order-3">
+        <div className="flex items-center gap-1.5">
           <button
             id="btn-status"
             type="button"
             onClick={() => onSelectView('status')}
             aria-current={view === 'status' ? 'page' : undefined}
-            className={`btn h-8 px-2.5 text-[12px] ${
+            className={`btn h-8 px-2 sm:px-2.5 text-[12px] ${
               view === 'status' ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : ''
             }`}
             title="수집·운영 진단 (5)"
@@ -122,7 +148,7 @@ export function Header({
             id="btn-settings"
             type="button"
             onClick={onOpenSettings}
-            className="btn h-8 px-2.5 text-[12px]"
+            className="btn h-8 px-2 sm:px-2.5 text-[12px]"
             title="설정 (,)"
           >
             <Settings className="h-3.5 w-3.5" />
@@ -156,7 +182,7 @@ export function Header({
             type="button"
             onClick={onRefresh}
             disabled={refreshing}
-            className="btn btn-primary h-8 px-2.5 text-[12px]"
+            className="btn btn-primary h-8 px-2 sm:px-2.5 text-[12px]"
             title="지금 새로고침 (r)"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />

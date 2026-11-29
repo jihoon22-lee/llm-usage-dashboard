@@ -3,7 +3,14 @@
  * Mirrors llm_usage/notify.py quota labels 1:1 and is unit-tested in Vitest.
  */
 
-import type { ClaudeAccount, LimitRow, SourceRow, TokenMetrics } from './types';
+import type {
+  ClaudeAccount,
+  LimitRow,
+  ResourceGrant,
+  ResourceRow,
+  SourceRow,
+  TokenMetrics,
+} from './types';
 
 export const NAMES: Record<string, string> = {
   codex: 'OpenAI / Codex',
@@ -103,6 +110,17 @@ export function setClaudeAccounts(list: ClaudeAccount[] | undefined): boolean {
 
 export function multiClaude(): boolean {
   return claudeAccountList.some((a) => a.route !== 'claude-code');
+}
+
+export function getClaudeAccounts(): ClaudeAccount[] {
+  return claudeAccountList;
+}
+
+export function claudeAccountHomeText(acct: ClaudeAccount | undefined): string {
+  if (!acct?.homes?.length) return '';
+  return acct.homes
+    .map((h) => (h.kind === 'wsl' ? `WSL${h.name ? `(${h.name})` : ''}` : h.kind === 'windows' ? 'Windows' : 'Linux'))
+    .join(' · ');
 }
 
 export function setResidualName(name: string | null | undefined): void {
@@ -509,4 +527,207 @@ export function seriesDisplayLabel(label: string, group: string): string {
   if (group === 'agent') return KIND_NAMES[label] || label;
   if (label === 'Unknown' || label === 'Other') return '제작사 미확인';
   return label;
+}
+
+export const RESOURCE_STATUS_LABELS: Record<string, string> = {
+  fresh: '자동 확인',
+  manual: '수동 기록',
+  stale: '오래된 값',
+  error: '확인 실패',
+  unavailable: '미제공',
+  conflict: '값 충돌',
+  expired: '만료됨',
+  previous_account: '이전 계정',
+};
+
+export const RESOURCE_SCOPE_LABELS: Record<string, string> = {
+  subscription: '구독 추가 사용',
+  cloud: '클라우드 전용',
+  api: 'API 선불',
+  five_hour: '5시간 창',
+  weekly: '주간 창',
+  model: '특정 모델',
+  buckets: '지정 한도 창',
+  unknown: '범위 미상',
+};
+
+export const ORIGIN_LABELS: Record<string, string> = {
+  local: '로컬 기록',
+  supplemental: '계정 보완 집계',
+  telemetry: '상태줄/텔레메트리',
+  aside: 'Aside',
+  residual: '계정 합계 차이',
+  cloud: '클라우드',
+};
+
+export const NOTIFY_LOG_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
+  sent: { label: '전송 완료', cls: 'badge-ok' },
+  partial: { label: '일부 실패', cls: 'badge-mid' },
+  held: { label: '방해 금지 보류', cls: 'badge-neutral' },
+  failed: { label: '전송 실패', cls: 'badge-low' },
+  expired: { label: '유효 만료', cls: 'badge-neutral' },
+};
+
+export function kstDateInput(ts: number | null | undefined): string {
+  if (!ts) return '';
+  return kstToday(ts * 1000);
+}
+
+export function formatDateTimeKst(ts: number | null | undefined): string {
+  if (!ts) return '기한 없음';
+  const d = new Date(ts * 1000);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+  return `${get('year')}.${get('month')}.${get('day')} ${get('hour')}:${get('minute')}`;
+}
+
+export function formatHours(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  if (value <= 0) return '0분';
+  if (value < 1) return `${Math.max(1, Math.round(value * 60))}분`;
+  return `${value.toFixed(1).replace(/\.0$/, '')}시간`;
+}
+
+export function secondsToResetOf(row: LimitRow, now = Date.now() / 1000): number | null {
+  if (row.resets != null) return row.resets - now;
+  if (row.seconds_to_reset != null) return row.seconds_to_reset;
+  if (row.seconds_left != null) return row.seconds_left;
+  return null;
+}
+
+export function blockedByText(row: LimitRow, now = Date.now() / 1000): string | null {
+  if (!row.blocked_by) return null;
+  if (typeof row.blocked_by === 'string') {
+    const bName = bucketName({ route: row.route, bucket: row.blocked_by });
+    return `${bName} 소진으로 사용 불가`;
+  }
+  const bName = bucketName({ route: row.route, bucket: row.blocked_by.bucket });
+  const rem =
+    row.blocked_by.resets != null
+      ? row.blocked_by.resets - now
+      : (row.blocked_by.seconds_to_reset ?? null);
+  return `${bName} 소진으로 사용 불가${rem != null ? ` · ${soon(rem)} 후 해제` : ''}`;
+}
+
+export interface ResourceExpiryInfo {
+  expires: number | null;
+  soonestGrant: ResourceGrant | null;
+  activeGrants: ResourceGrant[];
+  expiredGrants: ResourceGrant[];
+  hasKnownExpiry: boolean;
+  isPartial: boolean;
+}
+
+export function resourceSoonestExpiry(res: ResourceRow, now = Date.now() / 1000): ResourceExpiryInfo {
+  if (Array.isArray(res.grants) && res.grants.length > 0) {
+    const activeGrants = res.grants.filter(
+      (g) => (g.amount ?? 0) > 0 && (g.expires == null || g.expires > now)
+    );
+    const expiredGrants = res.grants.filter((g) => g.expires != null && g.expires <= now);
+    const futureExpiring = activeGrants
+      .filter((g) => g.expires != null)
+      .sort((a, b) => (a.expires ?? Infinity) - (b.expires ?? Infinity));
+    const soonestGrant = futureExpiring[0] ?? null;
+    const expires =
+      soonestGrant?.expires ??
+      (expiredGrants.length > 0 && activeGrants.length === 0
+        ? Math.max(...expiredGrants.map((g) => g.expires!))
+        : null);
+    return {
+      expires,
+      soonestGrant,
+      activeGrants,
+      expiredGrants,
+      hasKnownExpiry: soonestGrant != null || expiredGrants.length > 0,
+      isPartial:
+        activeGrants.length > 1 ||
+        activeGrants.some((g) => g.expires == null) ||
+        Boolean(res.expiry_is_partial),
+    };
+  }
+  return {
+    expires: res.expires ?? null,
+    soonestGrant: null,
+    activeGrants: [],
+    expiredGrants: [],
+    hasKnownExpiry: res.expires != null,
+    isPartial: Boolean(res.expiry_is_partial),
+  };
+}
+
+export interface ExpiringResourceAlert {
+  resource: ResourceRow;
+  expires: number;
+  secondsLeft: number;
+  grantAmount: number | null;
+}
+
+export function expiringResources(
+  items: ResourceRow[] | undefined,
+  now = Date.now() / 1000,
+  withinSeconds = 86400
+): ExpiringResourceAlert[] {
+  const alerts: ExpiringResourceAlert[] = [];
+  for (const res of items || []) {
+    if (res.allowance) continue;
+    if (res.active_account === false || res.status === 'previous_account') continue;
+    if (res.effective === false || res.status === 'expired') continue;
+    const info = resourceSoonestExpiry(res, now);
+    if (info.expires == null) continue;
+    const rem = info.expires - now;
+    if (rem <= 0 || rem > withinSeconds) continue;
+    if (res.kind === 'reset') {
+      if (res.grants?.length && info.activeGrants.length === 0) continue;
+      if (!res.grants?.length && (res.amount ?? 0) <= 0) continue;
+    } else if ((res.amount ?? 0) <= 0) {
+      continue;
+    }
+    alerts.push({
+      resource: res,
+      expires: info.expires,
+      secondsLeft: rem,
+      grantAmount: info.soonestGrant?.amount ?? res.amount,
+    });
+  }
+  return alerts.sort((a, b) => a.expires - b.expires);
+}
+
+export function partitionResources(
+  items: ResourceRow[] | undefined,
+  now = Date.now() / 1000
+): { primary: ResourceRow[]; reference: ResourceRow[] } {
+  const primary: ResourceRow[] = [];
+  const reference: ResourceRow[] = [];
+  for (const res of items || []) {
+    const info = resourceSoonestExpiry(res, now);
+    const isZeroReset =
+      res.kind === 'reset' &&
+      ((res.grants && res.grants.length > 0 && info.activeGrants.length === 0) ||
+        (!res.grants?.length && res.amount === 0));
+    const isZeroCredit = res.kind !== 'reset' && res.amount === 0;
+    const isRef =
+      Boolean(res.allowance) ||
+      res.active_account === false ||
+      res.status === 'previous_account' ||
+      res.effective === false ||
+      res.status === 'expired' ||
+      isZeroReset ||
+      isZeroCredit;
+    if (isRef) reference.push(res);
+    else primary.push(res);
+  }
+  const sortKey = (r: ResourceRow) => {
+    const exp = resourceSoonestExpiry(r, now).expires;
+    return exp != null && exp > now ? exp : Number.MAX_SAFE_INTEGER;
+  };
+  primary.sort((a, b) => sortKey(a) - sortKey(b) || a.route.localeCompare(b.route) || a.label.localeCompare(b.label));
+  return { primary, reference };
 }
