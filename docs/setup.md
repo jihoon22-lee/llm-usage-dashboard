@@ -2,9 +2,9 @@
 
 ## 준비와 설치
 
-서버는 Python 3.11+, Git, uv 0.12.23, systemd, 로그인된 Tailscale이 있는 Linux/WSL에서 실행합니다.
+서버는 Python 3.11+, Node 24(프런트엔드 빌드용), Git, uv 0.12.23, systemd, 로그인된 Tailscale이 있는 Linux/WSL에서 실행합니다.
 WSL은 systemd를 활성화한 배포판을 사용합니다. Windows/macOS 네이티브 서버는 지원하지 않습니다.
-설치 경로·사용자 홈·데이터 경로는 ASCII 영문자·숫자·`_ . / -`만 지원합니다. 공백·한글·systemd 특수문자는 거부합니다. 업데이트 검사에는 Node 24도 필요합니다.
+설치 경로·사용자 홈·데이터 경로는 ASCII 영문자·숫자·`_ . / -`만 지원합니다. 공백·한글·systemd 특수문자는 거부합니다. 프런트엔드 소스(`frontend/`)는 설치기·배포기가 `npm ci && npm run build`로 `llm_usage/web/dist/`에 빌드합니다.
 Tailscale에서 HTTPS와 Serve를 준비하고 `tailscale status`로 본인 로그인을 확인합니다. tagged device는 개인 계정으로 초기화할 수 없습니다.
 HTTPS 9444와 로컬 8766을 사용합니다. 설치기는 기존 Funnel·다른 프록시 충돌을 거부합니다.
 

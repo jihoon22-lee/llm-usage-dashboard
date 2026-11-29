@@ -438,6 +438,7 @@ export function UsageView({
                   series={usage.series}
                   labels={usage.labels}
                   group={query.group}
+                  granularity={usage.granularity}
                   metric={metric}
                   chartType={chartType}
                   hiddenLabels={hiddenLabels}
@@ -803,6 +804,33 @@ export function UsageView({
                         월 차액 {usd(simResult.simulated_vs_subscription.delta_monthly)}
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {simResult && simResult.by_route.length > 0 && (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>서비스</th>
+                          <th className="num">월 구독료</th>
+                          <th className="num">현재 월 API</th>
+                          <th className="num">대체 후 월 API</th>
+                          <th className="num">토큰</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {simResult.by_route.map((r) => (
+                          <tr key={r.route}>
+                            <td className="font-medium">{serviceFull(r.route)}</td>
+                            <td className="num">{usd(r.subscription_monthly)}</td>
+                            <td className="num">{usd(r.baseline_api_monthly)}</td>
+                            <td className="num text-[var(--accent)] font-medium">{usd(r.simulated_api_monthly)}</td>
+                            <td className="num text-[var(--muted)]">{compact(r.tokens)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </section>

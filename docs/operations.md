@@ -13,7 +13,7 @@ journalctl -u llm-usage.service -u llm-usage-collector.service --since '10 minut
 
 ## 릴리스 실행과 업데이트
 
-운영은 커밋마다 내보낸 릴리스(`~/.local/lib/llm-usage/releases/<commit>`)를 `current` 링크로 실행합니다. 배포기는 릴리스마다 그 릴리스의 `uv.lock`으로 전용 가상환경 `releases/<commit>/.venv`를 만듭니다. uv 0.12.23으로 개발 그룹 없이 동기화하고 바이트코드를 미리 컴파일합니다. 앱 코드는 설치하지 않고 유닛이 실행하는 릴리스 폴더에서 읽습니다.
+운영은 커밋마다 내보낸 릴리스(`~/.local/lib/llm-usage/releases/<commit>`)를 `current` 링크로 실행합니다. 배포기는 릴리스마다 `frontend/`를 `npm ci && npm run build`로 `llm_usage/web/dist/`에 빌드한 뒤 `frontend/node_modules`를 즉시 정리하고, 그 릴리스의 `uv.lock`으로 전용 가상환경 `releases/<commit>/.venv`를 만듭니다. uv 0.12.23으로 개발 그룹 없이 동기화하고 바이트코드를 미리 컴파일합니다. 앱 코드는 설치하지 않고 유닛이 실행하는 릴리스 폴더에서 읽습니다.
 
 두 유닛이 `current/.venv`의 gunicorn과 python을 실행하는 **릴리스 환경**에서는 런타임 의존성이 바뀐 버전도 같은 배포기로 전환하고, `--rollback`이 코드와 의존성을 함께 되돌립니다. 기본 checkout의 `.venv`는 배포 도구와 개발에만 쓰입니다. 유닛이 아직 기본 checkout의 `.venv`를 실행하면 **공유 환경**입니다. 어느 쪽인지는 실행 파일 경로로 확인합니다.
 

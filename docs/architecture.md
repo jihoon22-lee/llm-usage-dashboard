@@ -17,9 +17,8 @@ flowchart LR
 
 로컬 기록·계정 한도는 기본 5분, 상태줄 수신함은 2초 루프에서 확인합니다. 최초 원본 수집은 더 오래 걸릴 수 있습니다. 수집기 heartbeat는 수집을 마칠 때와 대기 중 30초마다 기록합니다.
 웹은 수집 요청 ID를 기록하고 수집기는 완료 ID와 소스별 결과를 갱신합니다. Resource Guard는 선택적 통합입니다.
-collect/antigravity/devin/limits/statusline은 원본·한도, store는 이벤트·상태·한도·롤업, pricing은 단가 이력, webapp은 인증·조회·설정 API를 담당합니다.
-resources는 자원·계정 관측과 수동 기록을 담당합니다. 브라우저 observations/resources 모듈은 quota/app보다 먼저 로드하며 관측 시계·오프라인 경과·자원 갱신을 유지합니다.
-프런트엔드는 빌드 없는 JavaScript이며 theme, core·format·charts, 기능 모듈의 로딩 순서에 의존합니다.
+collect/collect_sources/collect_backfill/antigravity/devin/statusline과 `llm_usage/providers/*`는 원본·한도 수집을, `llm_usage/db/*`(명시적 `PRAGMA user_version` 순차 마이그레이션 포함)와 `store.py`/`store_ops.py`는 이벤트·상태·한도·롤업을, `pricing.py`는 `llm_usage/data/builtin_pricing.json` 기반 단가 이력을, `aliases.py`/`simulator.py`/`diagnostics.py`/`compress.py`는 프로젝트 별칭·시뮬레이션·운영 진단·`zstd`/`gzip` 응답 압축을, `webapp.py`/`webapp_config.py`는 인증·조회·설정 API를 담당합니다.
+프런트엔드는 `frontend/`의 React 19 + TypeScript + Vite + Tailwind CSS v4 앱이며, 빌드 산출물(`llm_usage/web/dist/`)을 Flask가 콘텐츠 해시 불변 캐시(`Cache-Control: private, max-age=31536000, immutable`)와 함께 서빙합니다. API 응답은 모두 `Cache-Control: no-store`를 유지하며 `Accept-Encoding`에 따라 `zstd` 우선·`gzip` 폴백으로 압축합니다.
 provider(모델 제작사)·route(구독 경로)·model을 구분하고 요청/세션 식별자로 스트리밍·재수집·사본·부모 상속 중복을 제거합니다.
 Codex 누적 카운터의 초기화·부분 시작·동일 시각 모호성은 별도 표시합니다. Antigravity의 상충 요청 수치는 한 관측을 유지하고 경고합니다.
 events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. 정확한 시각 경계·세션은 이벤트를 사용합니다. [합계 규칙](usage.md)을 따릅니다.
@@ -110,11 +109,14 @@ Claude Code는 계정마다 설정 홈(`CLAUDE_CONFIG_DIR`, 기본 `~/.claude`)�
 | GET /api/usage | 기간·간격·분류·scope 통계 |
 | GET /api/overview | 개요: 오늘·이번 주·최근 30일 합계(사용량 탭과 같은 계산), 상위 모델·프로젝트, 지난달 결산, 관측 사실 |
 | GET /api/limits, /api/collection | 한도·자원 관측 / 수집 상태 |
-| GET /api/session, /api/project | 세션·프로젝트 상세 |
+| GET /api/session, /api/project | 세션 심층 분석(호출 트리·추론 강도/속도·시간대 캐시/컨텍스트)·프로젝트 상세(병합 별칭 포함) |
+| POST /api/simulate | 모델 A→B 부분 대체 및 월 구독료 대비 API 종량제 손익 시뮬레이션 |
+| GET /api/diagnostics/system, POST /api/diagnostics/backup | DB/WAL 크기·스키마 버전·백업 목록·훅 점검 / 30초 쿨다운 수동 온라인 백업 |
 | GET /api/reports, /api/notify/log | 저장된 주간 리포트(주마다 그 주의 관측 사실 `facts` 포함)·월간 구독 결산과 이번 주 현황·비밀 제외 알림 결과 |
-| GET /api/bootstrap, /api/config | CSRF 초기화·마스킹 설정 |
-| POST /api/refresh | 202 수집 요청, collection의 완료 ID 확인 |
-| POST /api/config/*, /api/notify/test | 허용 설정 저장·알림 시험 |
+| GET /api/bootstrap, /api/config | CSRF 초기화·마스킹 설정(`project_aliases`·`raw_projects` 포함) |
+| GET /api/config/export, POST /api/config/import | 비밀키·알림 토큰을 제외한 설정·사용자 단가 JSON 내보내기/불러오기 |
+| POST /api/refresh | 202 수집 요청(선택적 `targets` 지원), collection의 완료 ID 확인 |
+| POST /api/config/*, /api/notify/test | 허용 설정(`project-aliases` 포함) 저장·알림 시험 |
 | POST /api/resources/manual | 수동 자원 생성, 같은 request_id의 재시도 중복 방지 |
 | PATCH /api/resources/manual/{id} | revision이 일치할 때 수동 기록 수정 |
 | DELETE /api/resources/manual/{id} | revision이 일치할 때 수동 기록 삭제 |
