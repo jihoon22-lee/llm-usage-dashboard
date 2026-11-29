@@ -41,6 +41,7 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 import urllib.parse
@@ -339,7 +340,25 @@ def code_checks(python):
 
 def checks():
     tree_checks()
+    frontend = PROJECT / 'frontend'
+    if (frontend / 'package.json').is_file():
+        subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=frontend, check=True)
     code_checks(str(PROJECT / '.venv/bin/python'))
+    if (frontend / 'package.json').is_file():
+        # Vite empties outDir. Build beside the served bundle so a failed build
+        # leaves it usable, then publish hashed assets before the entry point.
+        web = PROJECT / 'llm_usage/web'
+        dist = web / 'dist'
+        with tempfile.TemporaryDirectory(dir=web) as stage:
+            subprocess.run(['npm', 'run', 'build', '--', '--outDir', stage], cwd=frontend, check=True)
+            assets = Path(stage) / 'assets'
+            index = Path(stage) / 'index.html'
+            if not index.is_file() or not list(assets.glob('*.js')):
+                raise RuntimeError('프런트엔드 빌드에 필요한 파일이 없습니다.')
+            (dist / 'assets').mkdir(parents=True, exist_ok=True)
+            for asset in assets.iterdir():
+                os.replace(asset, dist / 'assets' / asset.name)
+            os.replace(index, dist / 'index.html')
 
 
 def deploy_release(target, rollback_to, label, database):

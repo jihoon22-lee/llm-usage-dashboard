@@ -128,7 +128,9 @@ def simulate(
             )
         ]
 
-    elapsed_days = max(1.0, (min(b, now_dt) - a).total_seconds() / 86400.0)
+    elapsed_days = (min(b, now_dt) - a).total_seconds() / 86400
+    if period != '1h':
+        elapsed_days = max(1.0, elapsed_days)
     scale_to_month = MONTH_DAYS / elapsed_days
 
     by_src = {}

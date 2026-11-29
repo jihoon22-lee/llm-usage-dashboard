@@ -5,7 +5,10 @@ import {
   agyBucket,
   agyFamilies,
   amountText,
-  availability,
+  quotaObservation,
+  isArchivedRow,
+  modelQuota,
+  STATUSES,
   bucketName,
   compact,
   expiringResources,
@@ -90,7 +93,7 @@ export function OverviewView({
   const lowThreshold = limits?.low_percent ?? 15;
   const activeLimitRoutes = new Map<string, LimitsResponse['limits']>();
   for (const row of limits?.limits || []) {
-    if (row.status === 'ended' || row.retired || row.previous_account) continue;
+    if (row.status === 'ended' || isArchivedRow(row) || modelQuota(row)) continue;
     const list = activeLimitRoutes.get(row.route) || [];
     list.push(row);
     activeLimitRoutes.set(row.route, list);
@@ -199,7 +202,16 @@ export function OverviewView({
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[...activeLimitRoutes.entries()].map(([route, rows]) => {
-              const tightest = availability(rows) || rows[0];
+              const tightest = quotaObservation(rows);
+              if (!tightest) {
+                const status = rows.some((r) => r.status === 'error') ? STATUSES.error : '현재 한도 미확인';
+                return (
+                  <button key={route} type="button" onClick={onOpenQuota} className="card-subtle p-3 text-left">
+                    <span className="block text-[12px] font-semibold">{serviceFull(route)}</span>
+                    <span className="text-[11px] text-[var(--muted)]">{status}</span>
+                  </button>
+                );
+              }
               const isStale = tightest.status === 'stale';
               const val = usable(tightest);
               const lvl = levelOf(val, lowThreshold);
@@ -231,7 +243,7 @@ export function OverviewView({
                       <div className="mt-1 space-y-0.5 text-[11px] tabular">
                         {families.slice(0, 2).map((fam) => {
                           const fRow = fam.tightest;
-                          if (!fRow) return null;
+                          if (!fRow) return <div key={fam.family}>{fam.shortName} 미확인</div>;
                           const fVal = usable(fRow);
                           const fLvl = levelOf(fVal, lowThreshold);
                           const fStale = fRow.status === 'stale';
@@ -250,7 +262,7 @@ export function OverviewView({
                                           : 'text-[var(--text)]'
                                   }`}
                                 >
-                                  {fam.shortName} {quotaValue(fRow)}
+                                  {fam.shortName} {quotaValue(fRow)}{fStale ? ' (이전 값)' : ''}
                                 </strong>
                                 {fAgy && fVal < 100 ? ` (${fAgy.window})` : ''}
                               </span>

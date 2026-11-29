@@ -1061,8 +1061,20 @@ class BackupTests(unittest.TestCase):
                 store.event(c, 'k1', time.time(), 'OpenAI', 'codex', 'gpt-6-sol', dict(uncached_input=1, output=2))
             (root / 'pricing.json').write_text('{"m":{"input":1,"output":2}}')
             (root / 'local.json').write_text('{"refresh_seconds":120}')
-            result = backup_now(str(db))
-            self.assertTrue(result['ok'], result)
+            from concurrent.futures import ThreadPoolExecutor
+            from threading import Barrier
+
+            ready = Barrier(2)
+
+            def save():
+                ready.wait(timeout=10)
+                return backup_now(str(db))
+
+            with ThreadPoolExecutor(2) as pool:
+                futures = [pool.submit(save) for _ in range(2)]
+                for future in futures:
+                    result = future.result(timeout=15)
+                    self.assertTrue(result['ok'], result)
             copy = root / 'backups' / result['file']
             self.assertTrue(copy.exists())
             import gzip, sqlite3

@@ -556,8 +556,17 @@ def create_app(config=None):
             requested = store.state(c, 'refresh_requested', 0)
             request_id = store.state(c, 'refresh_request_id', 0)
             completed_id = store.state(c, 'refresh_completed_id', 0)
-            # Coalesce concurrent requests and rate-limit remote polling across sessions/workers.
-            if request_id <= completed_id and time.time() - requested >= 10:
+            pending = request_id > completed_id
+            previous = (
+                store.state(c, 'refresh_targets', None) if pending else store.state(c, 'refresh_completed_targets', [])
+            )
+            covered = previous is None or (targets is not None and set(targets).issubset(previous))
+            if request_id and covered and (pending or time.time() - requested < 10):
+                targets = previous
+            else:
+                if pending and targets is not None:
+                    # The collector may have already claimed the earlier ID.
+                    targets = list(dict.fromkeys([*previous, *targets]))
                 requested = time.time()
                 store.save_state(c, 'refresh_requested', requested)
                 store.save_state(c, 'refresh_targets', targets)

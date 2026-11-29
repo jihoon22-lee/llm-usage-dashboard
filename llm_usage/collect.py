@@ -546,6 +546,14 @@ def sync_thresholds(store, settings, seen):
     return mtime
 
 
+def complete_refresh(store, c, request, requested_at, targets):
+    store.save_state(c, 'refresh_completed_id', request)
+    store.save_state(c, 'refresh_completed', requested_at)
+    store.save_state(c, 'refresh_completed_targets', targets)
+    if store.state(c, 'refresh_request_id', 0) == request:
+        store.save_state(c, 'refresh_targets', None)
+
+
 def run(settings, once=False):
     store = Store(settings['database'], thresholds=settings.get('thresholds'))
     lock = Path(settings['database']).parent / 'collector.lock'
@@ -597,6 +605,7 @@ def run(settings, once=False):
                 attribute_accounts(store, current_settings)
                 last_accounts = time.time()
             with store.connect() as c:
+                c.execute('BEGIN')
                 request = store.state(c, 'refresh_request_id', 0)
                 requested_at = store.state(c, 'refresh_requested', 0)
                 completed = store.state(c, 'refresh_completed_id', 0)
@@ -637,9 +646,7 @@ def run(settings, once=False):
                     # Interactive refresh: unblock the web UI as soon as local files and live quotas finish,
                     # then run heavier cloud-session and Codex activity sync immediately after.
                     with store.connect() as c:
-                        store.save_state(c, 'refresh_completed_id', request)
-                        store.save_state(c, 'refresh_completed', requested_at)
-                        store.save_state(c, 'refresh_targets', None)
+                        complete_refresh(store, c, request, requested_at, refresh_targets)
                     manual_acked = True
                     from .limits import poll_slow_sources
 
@@ -779,9 +786,7 @@ def run(settings, once=False):
                     store.save_state(c, 'collector', dict(status='idle', checked=last_beat))
                 # A request arriving during these calls stays pending for the next loop.
                 if manual and not manual_acked:
-                    store.save_state(c, 'refresh_completed_id', request)
-                    store.save_state(c, 'refresh_completed', requested_at)
-                    store.save_state(c, 'refresh_targets', None)
+                    complete_refresh(store, c, request, requested_at, refresh_targets)
                 store.prune_history(c)
             if once:
                 return

@@ -336,6 +336,7 @@ export function agyFamilies(rows: LimitRow[]): AgyFamilyGroup[] {
   const buckets = new Map<string, LimitRow[]>();
   const other: LimitRow[] = [];
   for (const r of rows) {
+    if (isArchivedRow(r) || modelQuota(r)) continue;
     const info = agyBucket(r.bucket);
     if (!info) {
       other.push(r);
@@ -359,7 +360,7 @@ export function agyFamilies(rows: LimitRow[]): AgyFamilyGroup[] {
       family,
       shortName: family === '3rd party' ? '3P' : family,
       rows: sorted,
-      tightest: availability(sorted) || sorted[0],
+      tightest: quotaObservation(sorted),
     });
   }
   if (other.length) {
@@ -367,13 +368,21 @@ export function agyFamilies(rows: LimitRow[]): AgyFamilyGroup[] {
       family: '기타',
       shortName: '기타',
       rows: other,
-      tightest: availability(other) || other[0],
+      tightest: quotaObservation(other),
     });
   }
   return groups;
 }
 
-export function availability(rows: LimitRow[]): LimitRow | null {
+export function isArchivedRow(row: LimitRow): boolean {
+  return Boolean(row.retired || row.previous_account || row.omitted_latest);
+}
+
+export function quotaObservation(rows: LimitRow[]): LimitRow | null {
+  return availability(rows) ?? availability(rows, 'stale');
+}
+
+export function availability(rows: LimitRow[], status: 'fresh' | 'stale' = 'fresh'): LimitRow | null {
   const pickTightest = (list: LimitRow[]) =>
     list.reduce((a, b) => {
       const ua = usable(a);
@@ -383,11 +392,9 @@ export function availability(rows: LimitRow[]): LimitRow | null {
       if (a.blocked_by && !b.blocked_by) return b;
       return a;
     });
-  const common = rows.filter((r) => !modelQuota(r) && !r.retired && !r.previous_account && !r.omitted_latest && r.remaining != null);
-  const fresh = common.filter((r) => r.status === 'fresh');
-  if (fresh.length) return pickTightest(fresh);
-  const stale = common.filter((r) => r.status === 'stale');
-  if (stale.length) return pickTightest(stale);
+  const common = rows.filter((r) =>
+    r.status === status && !modelQuota(r) && !isArchivedRow(r) && r.remaining != null
+  );
   return common.length ? pickTightest(common) : null;
 }
 
@@ -662,17 +669,18 @@ export function secondsToResetOf(row: LimitRow, now = Date.now() / 1000): number
   if (row.resets != null && row.resets > 0) return row.resets - now;
   if (row.seconds_to_reset != null) return row.seconds_to_reset;
   if (row.seconds_left != null) return row.seconds_left;
-  if (row.blocked_by && typeof row.blocked_by === 'object') {
-    if (row.blocked_by.resets != null && row.blocked_by.resets > 0) return row.blocked_by.resets - now;
-    if (row.blocked_by.seconds_to_reset != null) return row.blocked_by.seconds_to_reset;
-  }
   return null;
+}
+
+function unusedAntigravityWindow(row: LimitRow): boolean {
+  return row.route === 'antigravity' && row.remaining === 100 && row.resets === 0 && !row.scope?.reset_unparsed;
 }
 
 export function resetCountdownText(row: LimitRow, now = Date.now() / 1000): string {
   const sec = secondsToResetOf(row, now);
   if (sec != null) return left(sec);
-  if (row.remaining != null && row.remaining >= 100 && (!row.resets || row.resets <= 0)) {
+  if (row.scope?.reset_unparsed) return '초기화 시각 해석 실패';
+  if (unusedAntigravityWindow(row)) {
     return '미사용 (사용 시 초기화 시작)';
   }
   return '초기화 정보 미제공';
@@ -680,8 +688,9 @@ export function resetCountdownText(row: LimitRow, now = Date.now() / 1000): stri
 
 export function shortResetText(row: LimitRow, now = Date.now() / 1000): string {
   const sec = secondsToResetOf(row, now);
-  if (sec != null) return `${soon(sec)} 후 초기화`;
-  if (row.remaining != null && row.remaining >= 100 && (!row.resets || row.resets <= 0)) {
+  if (sec != null) return sec <= 0 ? '초기화 경과 · 재확인 대기' : `${soon(sec)} 후 초기화`;
+  if (row.scope?.reset_unparsed) return '초기화 시각 해석 실패';
+  if (unusedAntigravityWindow(row)) {
     return '미사용';
   }
   return '초기화 미제공';

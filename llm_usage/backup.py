@@ -6,6 +6,7 @@ against WAL writers, so collection does not pause.
 """
 
 from datetime import datetime
+import fcntl
 import gzip
 import os
 import shutil
@@ -35,7 +36,17 @@ def error_text(exc):
 def backup_now(database):
     database = Path(database)
     backups = database.parent / 'backups'
-    backups.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        backups.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Both processes must hold the same inode through publication and cleanup.
+        with (backups / '.backup.lock').open('a+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return _daily_snapshot(database, backups)
+    except OSError as exc:
+        return dict(ts=time.time(), ok=False, error=error_text(exc))
+
+
+def _daily_snapshot(database, backups):
     stamp = datetime.now(KST).strftime('%Y%m%d')
     target = backups / f'usage-{stamp}.db.gz'
     tmp = backups / f'usage-{stamp}.db.tmp'
