@@ -4,7 +4,8 @@ import { QuotaHistoryCharts, QuotaRing } from '../components/Charts';
 import { ManualResourceModal } from '../components/Drawers';
 import { api } from '../lib/api';
 import {
-  agyWindows,
+  agyBucket,
+  agyFamilies,
   amountText,
   antigravityStaleHint,
   availability,
@@ -18,7 +19,6 @@ import {
   fmt,
   formatDateTimeKst,
   getClaudeAccounts,
-  left,
   levelOf,
   modelQuota,
   multiClaude,
@@ -26,6 +26,7 @@ import {
   percent,
   quotaLabel,
   quotaValue,
+  resetCountdownText,
   RESOURCE_SCOPE_LABELS,
   RESOURCE_STATUS_LABELS,
   resourceSoonestExpiry,
@@ -39,7 +40,21 @@ import {
 } from '../lib/format';
 import type { LimitRow, LimitsResponse, ResourceGrant, ResourceRow, SourceRow } from '../lib/types';
 
-function LimitRowItem({ row, low, now }: { row: LimitRow; low: number; now: number }) {
+function LimitRowItem({
+  row,
+  low,
+  now,
+  labelOverride,
+  hideSharedChecked,
+  hideUniformStaleBadge,
+}: {
+  row: LimitRow;
+  low: number;
+  now: number;
+  labelOverride?: string;
+  hideSharedChecked?: boolean;
+  hideUniformStaleBadge?: boolean;
+}) {
   const val = usable(row);
   const isStale = row.status === 'stale';
   const lvl = row.remaining == null ? 'neutral' : levelOf(val, low);
@@ -56,24 +71,26 @@ function LimitRowItem({ row, low, now }: { row: LimitRow; low: number; now: numb
     row.status === 'fresh' && !row.scope?.identity_unverified
       ? (row.trends || []).filter((t) => t.available && (t.observed_minutes || 0) >= 15)
       : [];
-  const secLeft = secondsToResetOf(row, now);
   const blockedText = blockedByText(row, now);
+  const showStatusBadge = !(hideUniformStaleBadge && isStale) && row.status !== 'fresh';
 
   return (
-    <div className={`space-y-2 border-t border-[var(--border)] pt-3 first:border-t-0 first:pt-0 ${isStale ? 'opacity-80' : ''}`}>
+    <div className={`space-y-1.5 border-t border-[var(--border)] pt-2.5 first:border-t-0 first:pt-0 ${isStale ? 'opacity-80' : ''}`}>
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[13px] font-medium text-[var(--text)]">{bucketName(row)}</span>
-            <span className={`badge ${badgeCls}`}>{STATUSES[row.status] || row.status}</span>
+            <span className="text-[13px] font-medium text-[var(--text)]">{labelOverride || bucketName(row)}</span>
+            {showStatusBadge && (
+              <span className={`badge ${badgeCls}`}>{STATUSES[row.status] || row.status}</span>
+            )}
             {row.retired && <span className="badge badge-neutral">종료 창</span>}
             {row.previous_account && <span className="badge badge-neutral">이전 계정</span>}
             {row.omitted_latest && <span className="badge badge-neutral">최신 응답 생략</span>}
           </div>
           <p className="text-[11px] text-[var(--muted)] mt-0.5" title={row.reset_kst || undefined}>
-            {left(secLeft)}
-            {row.resets ? ` (${formatDateTimeKst(row.resets)})` : ''}
-            {row.checked ? ` · 확인 ${when(row.checked)}` : ''}
+            {resetCountdownText(row, now)}
+            {row.resets && row.resets > 0 ? ` (${formatDateTimeKst(row.resets)})` : ''}
+            {!hideSharedChecked && row.checked ? ` · 확인 ${when(row.checked)}` : ''}
           </p>
           {blockedText && (
             <p className="text-[11px] font-medium text-[var(--low)] mt-0.5">{blockedText}</p>
@@ -166,34 +183,71 @@ function RouteCard({
   const common = activeRows.filter((r) => !modelQuota(r));
   const perModel = activeRows.filter((r) => modelQuota(r));
 
-  let primaryRows = common;
-  if (route === 'antigravity') {
-    const agy = agyWindows(common);
-    primaryRows = [...agy.h5, ...agy.wk, ...agy.other];
-  }
+  const agyFamilyGroups = route === 'antigravity' ? agyFamilies(common) : null;
+  const primaryRows = agyFamilyGroups ? agyFamilyGroups.flatMap((g) => g.rows) : common;
+
+  // Consolidate identical checked timestamp & uniform stale state to the card header
+  const checkedTimes = primaryRows.map((r) => r.checked).filter((t): t is number => Boolean(t));
+  const sharedChecked =
+    checkedTimes.length > 0 && Math.max(...checkedTimes) - Math.min(...checkedTimes) < 60
+      ? Math.max(...checkedTimes)
+      : null;
+  const allPrimaryStale = primaryRows.length > 0 && primaryRows.every((r) => r.status === 'stale');
 
   const agyHint =
     route === 'antigravity' && common.some((r) => r.status === 'stale')
       ? antigravityStaleHint(sources, Math.max(0, ...common.map((r) => r.checked || 0)) || null)
       : null;
 
+  const tightestWindowLabel = tightest
+    ? route === 'antigravity' && agyBucket(tightest.bucket)
+      ? `${agyBucket(tightest.bucket)!.family} ${agyBucket(tightest.bucket)!.window}`
+      : bucketName(tightest)
+    : '';
+
   return (
     <article className="limit-card card p-4 space-y-3" data-route={route}>
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <QuotaRing row={tightest || activeRows[0] || rows[0] || null} low={low} size={42} />
           <div className="min-w-0">
-            <h3 className="truncate text-[14px] font-semibold text-[var(--text)]">{serviceFull(route)}</h3>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h3 className="truncate text-[14px] font-semibold text-[var(--text)]">{serviceFull(route)}</h3>
+              {allPrimaryStale && <span className="badge badge-mid">오래된 값</span>}
+            </div>
             <p className="truncate text-[11px] text-[var(--muted)]">
               {subtitle || (activeRows.length > 0 ? `${activeRows.length}개 활성 한도 창` : '수집된 활성 한도 창 없음')}
+              {sharedChecked ? ` · 확인 ${when(sharedChecked)}` : ''}
             </p>
           </div>
         </div>
-        {tightest && (
+        {agyFamilyGroups && agyFamilyGroups.length > 1 ? (
           <div className="text-right shrink-0">
-            <div className="text-[11px] text-[var(--muted)]">현재 가용</div>
-            <div className="text-[16px] font-semibold tabular">{quotaValue(tightest)}</div>
+            <div className="text-[11px] text-[var(--muted)]">
+              {allPrimaryStale ? '이전 잔여' : '현재 가용'}
+            </div>
+            <div className={`text-[13px] font-semibold tabular ${allPrimaryStale ? 'text-[var(--text-secondary)]' : ''}`}>
+              {agyFamilyGroups
+                .slice(0, 2)
+                .map((g) => `${g.shortName} ${g.tightest ? quotaValue(g.tightest) : '—'}`)
+                .join(' · ')}
+            </div>
           </div>
+        ) : (
+          tightest && (
+            <div className="text-right shrink-0">
+              <div className="text-[11px] text-[var(--muted)]">
+                {tightest.status === 'stale' ? '이전 가용' : '현재 가용'} · {tightestWindowLabel}
+              </div>
+              <div
+                className={`text-[16px] font-semibold tabular ${
+                  tightest.status === 'stale' ? 'text-[var(--text-secondary)]' : ''
+                }`}
+              >
+                {quotaValue(tightest)}
+              </div>
+            </div>
+          )
         )}
       </div>
 
@@ -211,10 +265,51 @@ function RouteCard({
 
       {primaryRows.length === 0 && perModel.length === 0 ? (
         <p className="text-[12px] text-[var(--muted)]">아직 수신된 원본 한도 값이 없습니다.</p>
+      ) : agyFamilyGroups ? (
+        <div className="space-y-3">
+          {agyFamilyGroups.map((fam) => (
+            <div key={fam.family} className="card-subtle p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-[var(--text)]">{fam.family}</span>
+                {fam.tightest && (
+                  <span className="text-[11px] font-medium tabular text-[var(--text-secondary)]">
+                    최소 {quotaValue(fam.tightest)}
+                  </span>
+                )}
+              </div>
+              <div className="space-y-2.5">
+                {fam.rows.map((row) => {
+                  const info = agyBucket(row.bucket);
+                  const rowLabel = info
+                    ? `${info.window}${info.suffix ? ` · ${info.suffix}` : ''}`
+                    : bucketName(row);
+                  return (
+                    <LimitRowItem
+                      key={`${row.route}:${row.bucket}`}
+                      row={row}
+                      low={low}
+                      now={now}
+                      labelOverride={rowLabel}
+                      hideSharedChecked={sharedChecked != null}
+                      hideUniformStaleBadge={allPrimaryStale}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
       ) : (
         <div className="space-y-3">
           {primaryRows.map((row) => (
-            <LimitRowItem key={`${row.route}:${row.bucket}`} row={row} low={low} now={now} />
+            <LimitRowItem
+              key={`${row.route}:${row.bucket}`}
+              row={row}
+              low={low}
+              now={now}
+              hideSharedChecked={sharedChecked != null}
+              hideUniformStaleBadge={allPrimaryStale}
+            />
           ))}
         </div>
       )}

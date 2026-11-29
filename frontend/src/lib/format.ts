@@ -324,9 +324,71 @@ export function agyWindows(rows: LimitRow[]): { h5: LimitRow[]; wk: LimitRow[]; 
   };
 }
 
+export interface AgyFamilyGroup {
+  family: string;
+  shortName: string;
+  rows: LimitRow[];
+  tightest: LimitRow | null;
+}
+
+export function agyFamilies(rows: LimitRow[]): AgyFamilyGroup[] {
+  const winRank = (w: string) => (w === '5시간' ? 0 : w === '주간' ? 1 : 2);
+  const buckets = new Map<string, LimitRow[]>();
+  const other: LimitRow[] = [];
+  for (const r of rows) {
+    const info = agyBucket(r.bucket);
+    if (!info) {
+      other.push(r);
+      continue;
+    }
+    const list = buckets.get(info.family) || [];
+    list.push(r);
+    buckets.set(info.family, list);
+  }
+  const order = ['Gemini', '3rd party', ...[...buckets.keys()].filter((k) => k !== 'Gemini' && k !== '3rd party')];
+  const groups: AgyFamilyGroup[] = [];
+  for (const family of order) {
+    const list = buckets.get(family);
+    if (!list?.length) continue;
+    const sorted = [...list].sort((a, b) => {
+      const wa = agyBucket(a.bucket)?.window || '';
+      const wb = agyBucket(b.bucket)?.window || '';
+      return winRank(wa) - winRank(wb) || a.bucket.localeCompare(b.bucket);
+    });
+    groups.push({
+      family,
+      shortName: family === '3rd party' ? '3P' : family,
+      rows: sorted,
+      tightest: availability(sorted) || sorted[0],
+    });
+  }
+  if (other.length) {
+    groups.push({
+      family: '기타',
+      shortName: '기타',
+      rows: other,
+      tightest: availability(other) || other[0],
+    });
+  }
+  return groups;
+}
+
 export function availability(rows: LimitRow[]): LimitRow | null {
-  const fresh = rows.filter((r) => !modelQuota(r) && r.status === 'fresh' && r.remaining != null);
-  return fresh.length ? fresh.reduce((a, b) => (usable(b) < usable(a) ? b : a)) : null;
+  const pickTightest = (list: LimitRow[]) =>
+    list.reduce((a, b) => {
+      const ua = usable(a);
+      const ub = usable(b);
+      if (ub !== ua) return ub < ua ? b : a;
+      // Tie-breaker: prefer the actually exhausted root bucket over a bucket blocked by it
+      if (a.blocked_by && !b.blocked_by) return b;
+      return a;
+    });
+  const common = rows.filter((r) => !modelQuota(r) && !r.retired && !r.previous_account && !r.omitted_latest && r.remaining != null);
+  const fresh = common.filter((r) => r.status === 'fresh');
+  if (fresh.length) return pickTightest(fresh);
+  const stale = common.filter((r) => r.status === 'stale');
+  if (stale.length) return pickTightest(stale);
+  return common.length ? pickTightest(common) : null;
 }
 
 const PRIOR_NAMES: Record<string, string> = {
@@ -597,10 +659,42 @@ export function formatHours(value: number | null | undefined): string {
 }
 
 export function secondsToResetOf(row: LimitRow, now = Date.now() / 1000): number | null {
-  if (row.resets != null) return row.resets - now;
+  if (row.resets != null && row.resets > 0) return row.resets - now;
   if (row.seconds_to_reset != null) return row.seconds_to_reset;
   if (row.seconds_left != null) return row.seconds_left;
+  if (row.blocked_by && typeof row.blocked_by === 'object') {
+    if (row.blocked_by.resets != null && row.blocked_by.resets > 0) return row.blocked_by.resets - now;
+    if (row.blocked_by.seconds_to_reset != null) return row.blocked_by.seconds_to_reset;
+  }
   return null;
+}
+
+export function resetCountdownText(row: LimitRow, now = Date.now() / 1000): string {
+  const sec = secondsToResetOf(row, now);
+  if (sec != null) return left(sec);
+  if (row.remaining != null && row.remaining >= 100 && (!row.resets || row.resets <= 0)) {
+    return '미사용 (사용 시 초기화 시작)';
+  }
+  return '초기화 정보 미제공';
+}
+
+export function shortResetText(row: LimitRow, now = Date.now() / 1000): string {
+  const sec = secondsToResetOf(row, now);
+  if (sec != null) return `${soon(sec)} 후 초기화`;
+  if (row.remaining != null && row.remaining >= 100 && (!row.resets || row.resets <= 0)) {
+    return '미사용';
+  }
+  return '초기화 미제공';
+}
+
+export function hhmmKst(t: number | null | undefined): string {
+  if (!t) return '';
+  return new Date(t * 1000).toLocaleTimeString('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 }
 
 export function blockedByText(row: LimitRow, now = Date.now() / 1000): string | null {
