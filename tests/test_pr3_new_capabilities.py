@@ -233,6 +233,21 @@ class TestProjectAliases(unittest.TestCase):
 
 
 class TestSimulator(unittest.TestCase):
+    def test_hourly_rate_projects_a_full_month(self):
+        from llm_usage.simulator import simulate
+
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(Path(td) / 'usage.db')
+            now = time.time()
+            with store.connect() as c:
+                store.event(c, 'hour', now - 1800, 'OpenAI', 'codex', 'test', dict(uncached_input=1_000_000))
+            result = simulate(
+                store, period='1h', pricing={'test': {'input': 1, 'output': 1}}, subscriptions={'codex': 100}, now=now
+            )
+            self.assertEqual(result['baseline_api_period'], 1)
+            self.assertEqual(result['baseline_api_monthly'], 730.56)
+            self.assertEqual(result['baseline_vs_subscription']['verdict'], 'subscription_cheaper')
+
     def test_partial_substitution_and_subscription_comparison(self):
         with tempfile.TemporaryDirectory() as td:
             app, store = _make_app(Path(td))
@@ -281,6 +296,27 @@ class TestSimulator(unittest.TestCase):
 
 
 class TestDiagnosticsAndSelectiveRefresh(unittest.TestCase):
+    def test_overlapping_targets_survive_completion_of_the_earlier_pass(self):
+        from llm_usage.collect import complete_refresh
+
+        with tempfile.TemporaryDirectory() as td:
+            app, store = _make_app(Path(td))
+            get, post = _client_helpers(app)
+            first = post('/api/refresh', {'targets': ['local']}).json
+            second = post('/api/refresh', {'targets': ['codex']}).json
+            self.assertGreater(second['request_id'], first['request_id'])
+            self.assertEqual(second['targets'], ['local', 'codex'])
+            self.assertEqual(post('/api/refresh', {'targets': ['local']}).json, second)
+            with store.connect() as c:
+                complete_refresh(store, c, first['request_id'], first['requested'], first['targets'])
+            self.assertEqual(get('/api/diagnostics/system').json['refresh']['pending_targets'], second['targets'])
+            full = post('/api/refresh').json
+            self.assertGreater(full['request_id'], second['request_id'])
+            self.assertEqual(post('/api/refresh', {'targets': ['devin']}).json, full)
+            with store.connect() as c:
+                complete_refresh(store, c, full['request_id'], full['requested'], None)
+            self.assertEqual(post('/api/refresh', {'targets': ['codex']}).json, full)
+
     def test_diagnostics_system_backup_and_selective_refresh(self):
         with tempfile.TemporaryDirectory() as td:
             app, store = _make_app(Path(td))

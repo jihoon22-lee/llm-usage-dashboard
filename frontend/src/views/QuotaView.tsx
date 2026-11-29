@@ -9,6 +9,8 @@ import {
   amountText,
   antigravityStaleHint,
   availability,
+  quotaObservation,
+  isArchivedRow,
   blockedByText,
   BUCKET_NAMES,
   bucketName,
@@ -156,10 +158,6 @@ function LimitRowItem({
   );
 }
 
-function isArchivedRow(row: LimitRow): boolean {
-  return Boolean(row.retired || row.previous_account || row.omitted_latest);
-}
-
 function RouteCard({
   route,
   rows,
@@ -179,7 +177,7 @@ function RouteCard({
 }) {
   const activeRows = rows.filter((r) => !isArchivedRow(r));
   const archivedRows = rows.filter((r) => isArchivedRow(r));
-  const tightest = availability(activeRows.length ? activeRows : rows);
+  const tightest = quotaObservation(activeRows);
   const common = activeRows.filter((r) => !modelQuota(r));
   const perModel = activeRows.filter((r) => modelQuota(r));
 
@@ -209,7 +207,7 @@ function RouteCard({
     <article className="limit-card card p-4 space-y-3" data-route={route}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <QuotaRing row={tightest || activeRows[0] || rows[0] || null} low={low} size={42} />
+          <QuotaRing row={tightest} low={low} size={42} />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="truncate text-[14px] font-semibold text-[var(--text)]">{serviceFull(route)}</h3>
@@ -224,12 +222,12 @@ function RouteCard({
         {agyFamilyGroups && agyFamilyGroups.length > 1 ? (
           <div className="text-right shrink-0">
             <div className="text-[11px] text-[var(--muted)]">
-              {allPrimaryStale ? '이전 잔여' : '현재 가용'}
+              모델군별 잔여
             </div>
             <div className={`text-[13px] font-semibold tabular ${allPrimaryStale ? 'text-[var(--text-secondary)]' : ''}`}>
               {agyFamilyGroups
                 .slice(0, 2)
-                .map((g) => `${g.shortName} ${g.tightest ? quotaValue(g.tightest) : '—'}`)
+                .map((g) => `${g.shortName} ${g.tightest ? quotaValue(g.tightest) + (g.tightest.status === 'stale' ? ' (이전 값)' : '') : '미확인'}`)
                 .join(' · ')}
             </div>
           </div>

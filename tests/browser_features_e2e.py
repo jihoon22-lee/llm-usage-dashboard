@@ -2,7 +2,7 @@
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_support import fixture_page, watch_csp
+from browser_support import fixture_json, fixture_page, watch_csp
 
 URL = 'https://dashboard.test/'
 
@@ -80,6 +80,26 @@ with sync_playwright() as p:
     # Verify merged alias shows up in Overview
     page.locator('#tab-overview').click()
     expect(page.get_by_text('Unified Project')).to_be_visible()
+
+    def limits_after_partial_collection(route):
+        payload = fixture_json(route.request)
+        for row in payload['limits']:
+            if row['route'] == 'antigravity' and row['bucket'].startswith('3p'):
+                row.update(omitted_latest=True, status='unavailable')
+            if row['route'] == 'codex':
+                row.update(status='error', remaining=82, scope={'role': 'common'}, previous_account=False)
+        route.fulfill(json=payload)
+
+    page.route('**/api/limits', limits_after_partial_collection)
+    page.reload()
+    summary = page.locator('#view-overview button.card-subtle')
+    expect(summary.filter(has_text='Antigravity')).to_contain_text('48.0%')
+    expect(summary.filter(has_text='Antigravity')).not_to_contain_text('3P')
+    expect(summary.filter(has_text='Codex')).to_contain_text('수집 실패')
+    page.locator('#tab-quota').click()
+    codex = page.locator('.limit-card[data-route="codex"]')
+    expect(codex).not_to_contain_text('현재 가용')
+    expect(codex).to_contain_text('수집 실패')
 
     assert not errors, errors
     browser.close()

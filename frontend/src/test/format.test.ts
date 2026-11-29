@@ -16,6 +16,7 @@ import {
   partitionResources,
   priorChange,
   quotaLabel,
+  quotaObservation,
   rankLevels,
   resetCountdownText,
   resourceSoonestExpiry,
@@ -221,7 +222,7 @@ describe('format helpers', () => {
     expect(resetCountdownText(unused3p5h, now)).toBe('미사용 (사용 시 초기화 시작)');
     expect(shortResetText(unused3p5h, now)).toBe('미사용');
     // Stale fallback picks tightest stale row (15.7%), never 3p-5h (100%)
-    expect(availability([unused3p5h, unused3pWk, staleGemini5h, staleGeminiWk])?.bucket).toBe('gemini-weekly');
+    expect(quotaObservation([unused3p5h, unused3pWk, staleGemini5h, staleGeminiWk])?.bucket).toBe('gemini-weekly');
     // Antigravity families group Gemini (5h -> weekly) then 3rd party (5h -> weekly)
     const fams = agyFamilies([unused3pWk, staleGeminiWk, unused3p5h, staleGemini5h]);
     expect(fams.map((f) => f.family)).toEqual(['Gemini', '3rd party']);
@@ -250,7 +251,16 @@ describe('format helpers', () => {
       seconds_to_reset: 23600,
       blocked_by: null,
     };
-    expect(secondsToResetOf(blocked5h, now)).toBe(23600);
+    expect(secondsToResetOf(blocked5h, now)).toBeNull();
+    expect(blockedByText(blocked5h, now)).toContain('후 해제');
+    expect(resetCountdownText(blocked5h, now)).toBe('초기화 정보 미제공');
+    expect(resetCountdownText({ ...unused3p5h, resets: null }, now)).toBe('초기화 정보 미제공');
+    expect(shortResetText({ ...unused3p5h, route: 'codex', scope: { reset_unparsed: true } }, now)).toBe('초기화 시각 해석 실패');
+    for (const status of ['stale', 'error', 'unavailable', 'ended']) {
+      expect(availability([{ ...staleGemini5h, status }])).toBeNull();
+    }
+    expect(quotaObservation([{ ...staleGemini5h, status: 'error' }])).toBeNull();
+    expect(agyFamilies([staleGemini5h, { ...unused3p5h, omitted_latest: true }]).map((g) => g.family)).toEqual(['Gemini']);
     expect(availability([blocked5h, exhaustedWk])?.bucket).toBe('seven_day');
   });
 });

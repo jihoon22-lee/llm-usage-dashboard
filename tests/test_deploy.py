@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packaging'))
 import deploy  # noqa: E402
@@ -28,6 +29,41 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(deploy.build_release(self.head, self.root), target)
         self.assertEqual((target / 'RELEASE').stat().st_mtime_ns, stamp)
         self.assertEqual([p.name for p in (self.root / 'releases').iterdir()], [self.head])
+
+    def test_checkout_replaces_index_only_after_successful_frontend_build(self):
+        frontend = self.root / 'frontend'
+        dist = self.root / 'llm_usage/web/dist'
+        frontend.mkdir(parents=True)
+        (frontend / 'package.json').write_text('{}')
+        dist.mkdir(parents=True)
+        index = dist / 'index.html'
+        index.write_text('old')
+
+        def npm(command, cwd, check):
+            self.assertEqual(cwd, frontend)
+            if command[1] == 'ci':
+                return
+            self.assertEqual(command[:5], ['npm', 'run', 'build', '--', '--outDir'])
+            stage = Path(command[-1])
+            (stage / 'index.html').write_text('new')
+            (stage / 'assets').mkdir()
+            if build_ok:
+                (stage / 'assets/test.js').write_text('bundle')
+
+        with (
+            patch.object(deploy, 'PROJECT', self.root),
+            patch.object(deploy, 'tree_checks'),
+            patch.object(deploy, 'code_checks'),
+            patch.object(deploy.subprocess, 'run', side_effect=npm),
+        ):
+            build_ok = False
+            with self.assertRaises(RuntimeError):
+                deploy.checks()
+            self.assertEqual(index.read_text(), 'old')
+            build_ok = True
+            deploy.checks()
+            self.assertEqual(index.read_text(), 'new')
+            self.assertEqual((dist / 'assets/test.js').read_text(), 'bundle')
 
     def fake(self, name, age):
         folder = self.root / 'releases' / name
