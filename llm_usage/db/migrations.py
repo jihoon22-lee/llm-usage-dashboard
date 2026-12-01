@@ -2,7 +2,7 @@
 
 import sqlite3
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def current_version(c):
@@ -137,11 +137,18 @@ def _v4_subsystem_tables(c):
     initialize_activity(c)
 
 
+def _v5_antigravity_accounts(c):
+    from ..antigravity_accounts import initialize as initialize_antigravity_accounts
+
+    initialize_antigravity_accounts(c)
+
+
 MIGRATIONS = (
     (1, _v1_base_tables),
     (2, _v2_event_columns),
     (3, _v3_event_indexes),
     (4, _v4_subsystem_tables),
+    (5, _v5_antigravity_accounts),
 )
 
 

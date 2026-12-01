@@ -39,6 +39,7 @@ def register_config_routes(app, config, store, persist, json_object):
 
     @app.get('/api/config')
     def get_config():
+        from .antigravity_accounts import describe as describe_antigravity
         from .claude_accounts import describe
         from .notify import masked
         from .pricing import BUILTIN, entry_key, pricing_origins, rate_for, upcoming_for
@@ -59,8 +60,10 @@ def register_config_routes(app, config, store, persist, json_object):
             routes = set(SUPPORTED_ROUTES) | set(config.get('subscription_prices') or {})
             routes.update(r[0] for r in c.execute(f'SELECT DISTINCT route FROM {store.table}'))
             claude = describe(c, config.get('claude_account_names'), ended_routes(config))
-            # Several Claude accounts: each is its own subscription row.
+            antigravity = describe_antigravity(c, config.get('antigravity_account_names'), ended_routes(config))
+            # Several Claude/Antigravity accounts: each is its own subscription row.
             routes.update(a['route'] for a in claude)
+            routes.update(a['route'] for a in antigravity)
             usage30 = {
                 r[0]: r[1]
                 for r in c.execute(
@@ -83,6 +86,8 @@ def register_config_routes(app, config, store, persist, json_object):
             ended_subscriptions=config.get('ended_subscriptions') or {},
             claude_accounts=claude,
             claude_account_names=config.get('claude_account_names') or {},
+            antigravity_accounts=antigravity,
+            antigravity_account_names=config.get('antigravity_account_names') or {},
             notify=masked(config.get('notify')),
             residual_label=config.get('residual_label'),
             project_budgets=config.get('project_budgets') or {},
@@ -164,6 +169,24 @@ def register_config_routes(app, config, store, persist, json_object):
             ):
                 abort(400, description='계정 이름은 40자 이하로 입력하세요.')
             extra['claude_account_names'] = {r: v.strip() for r, v in names.items() if v.strip()}
+        agy_names = body.get('antigravity_names')
+        if agy_names is not None:
+            # Display names of Antigravity accounts; emails are never stored or shown.
+            if (
+                not isinstance(agy_names, dict)
+                or len(agy_names) > 16
+                or not all(
+                    isinstance(r, str)
+                    and _webapp.ROUTE_RE.fullmatch(r)
+                    and r.startswith('antigravity')
+                    and isinstance(v, str)
+                    and len(v.strip()) <= 40
+                    and not any(ord(ch) < 32 or ord(ch) == 127 for ch in v)
+                    for r, v in agy_names.items()
+                )
+            ):
+                abort(400, description='계정 이름은 40자 이하로 입력하세요.')
+            extra['antigravity_account_names'] = {r: v.strip() for r, v in agy_names.items() if v.strip()}
         label = body.get('residual_label')
         if label is not None:
             # The name of the Codex account residual (e.g. '자동 리뷰'); empty restores the default.
@@ -199,6 +222,7 @@ def register_config_routes(app, config, store, persist, json_object):
             subscription_price_history=saved.get('subscription_price_history') or {},
             ended_subscriptions=saved.get('ended_subscriptions') or {},
             claude_account_names=saved.get('claude_account_names') or {},
+            antigravity_account_names=saved.get('antigravity_account_names') or {},
             residual_label=saved.get('residual_label'),
         )
 
@@ -483,6 +507,7 @@ def register_config_routes(app, config, store, persist, json_object):
                 subscription_price_history=clean_history(config.get('subscription_price_history')),
                 ended_subscriptions=config.get('ended_subscriptions') or {},
                 claude_account_names=config.get('claude_account_names') or {},
+                antigravity_account_names=config.get('antigravity_account_names') or {},
                 residual_label=config.get('residual_label'),
                 project_budgets=config.get('project_budgets') or {},
                 project_aliases=config.get('project_aliases') or {},
@@ -571,6 +596,24 @@ def register_config_routes(app, config, store, persist, json_object):
             ):
                 abort(400, description='계정 이름은 40자 이하로 입력하세요.')
             patch['claude_account_names'] = {r: v.strip() for r, v in names.items() if v.strip()}
+
+        if 'antigravity_account_names' in raw_settings:
+            agy_names = raw_settings['antigravity_account_names']
+            if (
+                not isinstance(agy_names, dict)
+                or len(agy_names) > 16
+                or not all(
+                    isinstance(r, str)
+                    and _webapp.ROUTE_RE.fullmatch(r)
+                    and r.startswith('antigravity')
+                    and isinstance(v, str)
+                    and len(v.strip()) <= 40
+                    and not any(ord(ch) < 32 or ord(ch) == 127 for ch in v)
+                    for r, v in agy_names.items()
+                )
+            ):
+                abort(400, description='계정 이름은 40자 이하로 입력하세요.')
+            patch['antigravity_account_names'] = {r: v.strip() for r, v in agy_names.items() if v.strip()}
 
         if 'residual_label' in raw_settings:
             label = raw_settings['residual_label']

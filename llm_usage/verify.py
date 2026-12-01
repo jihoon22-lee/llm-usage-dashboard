@@ -299,14 +299,14 @@ def _original_requests(observations):
 
 
 def _antigravity(path, settings):
+    from .antigravity import roots
+
     paths = set()
-    for home in settings.get('homes', []):
-        for relative in ('.gemini/antigravity-cli/conversations', '.gemini/antigravity/conversations'):
-            paths.update((Path(home) / relative).glob('*.db'))
-    for source in settings.get('sources', []):
-        if source.get('kind') == 'antigravity':
-            root = Path(source['path'])
-            paths.update(root.glob('*.db') if root.is_dir() else [root])
+    for _name, root, _optional in roots(settings):
+        if root.is_dir():
+            paths.update(root.glob('*.db'))
+        elif root.is_file():
+            paths.add(root)
     observations = []
     errors = 0
     split_errors = 0

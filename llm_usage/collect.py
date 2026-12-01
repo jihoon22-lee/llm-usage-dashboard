@@ -686,13 +686,13 @@ def run(settings, once=False):
                             month = store.project_month(
                                 c, current, load_pricing(local), project_aliases=local.get('project_aliases')
                             )
-                        from .config import ended_routes
+                        from .config import account_names, ended_routes
 
                         notify_evaluate(
                             store,
                             local.get('notify'),
                             current,
-                            store.limits(current, ended_routes(local), local.get('claude_account_names')),
+                            store.limits(current, ended_routes(local), account_names(local)),
                             spike,
                             sources,
                             month,
@@ -717,9 +717,7 @@ def run(settings, once=False):
                                         (
                                             'report',
                                             f"주간 리포트 {weekly['start']} ~ {weekly['end']}",
-                                            report_summary(
-                                                weekly, local.get('residual_label'), local.get('claude_account_names')
-                                            ),
+                                            report_summary(weekly, local.get('residual_label'), account_names(local)),
                                         )
                                     ],
                                     current,

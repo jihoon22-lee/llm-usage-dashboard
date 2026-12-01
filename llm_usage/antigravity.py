@@ -9,6 +9,7 @@ requests (including retries). Generator metadata supplies model names only.
 from collections import defaultdict
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -230,6 +231,12 @@ def save_request(store, c, aliases, record):
     best['ts'] = min(row['ts'] for row in candidates)
     # The conversation of any copy names the session; copies share the conversation file name.
     best['session'] = best.get('session') or next((row['session'] for row in candidates if row.get('session')), None)
+    record_acct = record.get('account')
+    best_acct = best.get('account')
+    if record_acct and (not best_acct or (best_acct == 'antigravity' and record_acct != 'antigravity')):
+        best['account'] = record_acct
+    else:
+        best['account'] = best_acct or next((row.get('account') for row in candidates if row.get('account')), None)
     if best['model'] == 'unknown':
         known = [row for row in candidates if row['model'] != 'unknown' and row['model_enum'] == best['model_enum']]
         if known:
@@ -237,6 +244,8 @@ def save_request(store, c, aliases, record):
             best['provider'] = known[0]['provider']
     if best['provider'] == 'Unknown':
         best['provider'] = API_MAKERS.get(best['api_provider'], 'Unknown')
+    existing_event = c.execute("SELECT account FROM events WHERE id=? AND route='antigravity'", (key,)).fetchone()
+    account_changed = existing_event is not None and existing_event['account'] != best.get('account')
     for old in keys - {key}:
         c.execute('UPDATE antigravity_request_aliases SET request_id=? WHERE request_id=?', (key, old))
         c.execute('DELETE FROM antigravity_requests WHERE id=?', (old,))
@@ -253,8 +262,8 @@ def save_request(store, c, aliases, record):
     # Explicit columns keep the project NULL (the conversation DB records no workspace).
     # REPLACE writes a whole new row, so the effort the model name states is written with it.
     c.execute(
-        'INSERT OR REPLACE INTO events (id,ts,provider,route,model,uncached_input,cached_input,output,cache_creation,reasoning,session,agent_kind,reasoning_observed,effort) '
-        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT OR REPLACE INTO events (id,ts,provider,route,model,uncached_input,cached_input,output,cache_creation,reasoning,session,agent_kind,account,reasoning_observed,effort) '
+        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (
             key,
             best['ts'],
@@ -264,10 +273,13 @@ def save_request(store, c, aliases, record):
             *(best[k] for k in TOKENS),
             best.get('session'),
             'main' if best.get('session') else None,
+            best.get('account'),
             best.get('reasoning_observed', 0),
             model_effort(best['model']),
         ),
     )
+    if account_changed:
+        store.bump_data_version(c)
 
 
 def repair_efforts(store):
@@ -301,12 +313,16 @@ def signature(path):
     return values
 
 
-def collect_database(store, path, provider_for):
+def collect_database(store, path, provider_for, account=None):
     key = 'antigravity-db:' + str(path)
     before = signature(path)
     with store.connect() as c:
         state = store.state(c, key, {})
-        if state.get('version') == PARSER_VERSION and state.get('signature') == before:
+        if (
+            state.get('version') == PARSER_VERSION
+            and state.get('signature') == before
+            and (state.get('account') or 'antigravity') == (account or 'antigravity')
+        ):
             return state['stats']
         models = {}
         model_aliases = {}
@@ -336,6 +352,8 @@ def collect_database(store, path, provider_for):
                     aliases, record = parsed
                     record['provider'] = provider_for(record['model'])
                     record['session'] = session
+                    if account:
+                        record['account'] = account
                     if record['provider'] == 'Unknown':
                         record['provider'] = API_MAKERS.get(record['api_provider'], 'Unknown')
                     save_request(store, c, aliases, record)
@@ -345,7 +363,7 @@ def collect_database(store, path, provider_for):
                     store.import_error(c, key, 'step:' + str(idx), type(exc).__name__)
                     stats['errors'] += 1
         # A WAL write during the snapshot invalidates this checkpoint next time.
-        store.save_state(c, key, dict(version=PARSER_VERSION, signature=before, stats=stats))
+        store.save_state(c, key, dict(version=PARSER_VERSION, signature=before, stats=stats, account=account))
         return stats
 
 
@@ -353,36 +371,90 @@ APP_CONVERSATIONS = '.gemini/antigravity/conversations'
 CLI_CONVERSATIONS = '.gemini/antigravity-cli/conversations'
 
 
-def roots(settings):
-    """Yield (name, path, optional). The CLI and the desktop app (2.x, including its
-    WSL remote server) write the same conversation schema to different folders."""
+def _account_for_path(path, home_routes):
+    if not home_routes:
+        return None
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError):
+        return None
+    best = None
+    for root, route in home_routes.items():
+        if real == root or real.startswith(root + os.sep):
+            if best is None or len(root) > len(best[0]):
+                best = (root, route)
+    return best[1] if best else None
+
+
+def account_roots(settings, home_routes=None):
+    """Yield (name, path, optional, account). Includes configured homes, explicit sources,
+    and discovered Paseo zerosub / extra Antigravity homes."""
+    from .antigravity_accounts import home_candidates, suffix
+
+    home_routes = home_routes or {}
     found = []
     seen = set()
     platforms = defaultdict(int)
+    configured_homes = set()
     for source in settings.get('sources', []):
         if source.get('kind') == 'antigravity':
-            found.append((source['name'], Path(source['path']), False))
+            path = Path(source['path'])
+            acct = source.get('account') or _account_for_path(path, home_routes)
+            found.append((source.get('name') or str(path), path, False, acct))
     for home in settings.get('homes', []):
+        try:
+            real_home = os.path.realpath(home)
+        except (OSError, ValueError):
+            real_home = str(home)
+        configured_homes.add(real_home)
+        acct = home_routes.get(real_home)
         platform = 'Windows' if str(home).startswith('/mnt/') else 'WSL'
         platforms[platform] += 1
-        suffix = ' ' + str(platforms[platform]) if platforms[platform] > 1 else ''
-        found.append((platform + ' Antigravity DB' + suffix, Path(home) / CLI_CONVERSATIONS, False))
+        idx = ' ' + str(platforms[platform]) if platforms[platform] > 1 else ''
+        found.append((platform + ' Antigravity DB' + idx, Path(home) / CLI_CONVERSATIONS, False, acct))
         # Homes that never ran the desktop app should not degrade the summary.
-        found.append((platform + ' Antigravity 앱 DB' + suffix, Path(home) / APP_CONVERSATIONS, True))
-    for name, path, optional in found:
+        found.append((platform + ' Antigravity 앱 DB' + idx, Path(home) / APP_CONVERSATIONS, True, acct))
+    for cand in home_candidates(settings):
+        if cand['kind'] not in ('zerosub', 'configured'):
+            continue
+        try:
+            real_home = os.path.realpath(cand['path'])
+        except (OSError, ValueError):
+            continue
+        if real_home in configured_homes:
+            continue
+        configured_homes.add(real_home)
+        acct = home_routes.get(real_home)
+        tag = suffix(acct) if acct and acct != 'antigravity' else ''
+        base_name = 'WSL Antigravity DB' + (tag if tag else f" ({cand['name']})")
+        app_name = 'WSL Antigravity 앱 DB' + (tag if tag else f" ({cand['name']})")
+        # Newly added zerosub/extra homes may have no conversations yet.
+        found.append((base_name, Path(cand['path']) / CLI_CONVERSATIONS, True, acct))
+        found.append((app_name, Path(cand['path']) / APP_CONVERSATIONS, True, acct))
+    for name, path, optional, acct in found:
         canonical = str(path.resolve())
         if canonical not in seen:
             seen.add(canonical)
-            yield name, path, optional
+            yield name, path, optional, acct
+
+
+def roots(settings):
+    """Yield (name, path, optional). The CLI and the desktop app (2.x, including its
+    WSL remote server) write the same conversation schema to different folders."""
+    for name, path, optional, _acct in account_roots(settings):
+        yield name, path, optional
 
 
 def collect_databases(store, settings, provider_for):
+    from .antigravity_accounts import home_routes as discover_home_routes
+
     repair_efforts(store)
+    routes_map, _contexts = discover_home_routes(store, settings)
     files = 0
     failed = 0
     missing = 0
     parse_errors = 0
-    for name, root, optional in roots(settings):
+    for name, root, optional, account in account_roots(settings, routes_map):
         try:
             paths = sorted(root.glob('*.db')) if root.is_dir() else ([root] if root.is_file() else [])
             if not paths:
@@ -398,7 +470,7 @@ def collect_databases(store, settings, provider_for):
             good = bad = errors = 0
             for path in paths:
                 try:
-                    stats = collect_database(store, path, provider_for)
+                    stats = collect_database(store, path, provider_for, account=account)
                     good += 1
                     errors += stats['errors']
                 except (OSError, sqlite3.Error, ValueError):

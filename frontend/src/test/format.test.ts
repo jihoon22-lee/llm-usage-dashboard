@@ -8,10 +8,13 @@ import {
   budgetState,
   compact,
   expiringResources,
+  familyOf,
   fmt,
   formatHours,
+  groupSlots,
   kstDateInput,
   modelQuota,
+  multiAntigravity,
   niceStep,
   partitionResources,
   priorChange,
@@ -21,7 +24,11 @@ import {
   resetCountdownText,
   resourceSoonestExpiry,
   secondsToResetOf,
+  serviceFull,
+  serviceShort,
+  setAntigravityAccounts,
   shortResetText,
+  sourceName,
   sourceProblems,
   total,
   unitLabel,
@@ -262,5 +269,38 @@ describe('format helpers', () => {
     expect(quotaObservation([{ ...staleGemini5h, status: 'error' }])).toBeNull();
     expect(agyFamilies([staleGemini5h, { ...unused3p5h, omitted_latest: true }]).map((g) => g.family)).toEqual(['Gemini']);
     expect(availability([blocked5h, exhaustedWk])?.bucket).toBe('seven_day');
+  });
+
+  it('formats multi-account Antigravity routes, sources, quotas, and palette slots', () => {
+    const second = 'antigravity:a1b2c3d4e5f6';
+    setAntigravityAccounts([
+      { route: 'antigravity', label: '메인' },
+      { route: second, label: '보조', homes: [{ kind: 'zerosub', name: 'antigravity-alt000000001' }] },
+    ]);
+    try {
+      expect(multiAntigravity()).toBe(true);
+      expect(familyOf(second)).toBe('antigravity');
+      expect(serviceFull('antigravity')).toBe('Google / Antigravity · 메인');
+      expect(serviceFull(second)).toBe('Google / Antigravity · 보조');
+      expect(serviceShort(second)).toBe('Antigravity(보조)');
+      expect(quotaLabel({ route: second, bucket: 'gemini-5h' })).toBe('Antigravity(보조) 5시간 Gemini');
+      expect(sourceName('antigravity-zerosub:a1b2c3d4e5f6')).toBe('antigravity-zerosub · 보조');
+      expect(sourceName('WSL Antigravity DB:a1b2c3d4e5f6')).toBe('WSL Antigravity DB · 보조');
+      const unusedSecond: LimitRow = {
+        route: second,
+        bucket: '3p-5h',
+        remaining: 100,
+        resets: 0,
+        checked: 1_760_000_000,
+        status: 'fresh',
+        seconds_to_reset: null,
+      };
+      expect(shortResetText(unusedSecond, 1_760_000_000)).toBe('미사용');
+      const slots = groupSlots('account', ['antigravity', second]);
+      expect(slots[second]).toBeDefined();
+      expect(slots[second]).not.toBe(slots['antigravity']);
+    } finally {
+      setAntigravityAccounts([]);
+    }
   });
 });

@@ -12,6 +12,7 @@ import {
   bucketName,
   compact,
   expiringResources,
+  familyOf,
   fmt,
   formatDateTimeKst,
   hhmmKst,
@@ -215,9 +216,9 @@ export function OverviewView({
               const isStale = tightest.status === 'stale';
               const val = usable(tightest);
               const lvl = levelOf(val, lowThreshold);
-              const families = route === 'antigravity' ? agyFamilies(rows) : [];
+              const families = familyOf(route) === 'antigravity' ? agyFamilies(rows) : [];
               const multiFamily = families.length > 1;
-              const agyInfo = route === 'antigravity' ? agyBucket(tightest.bucket) : null;
+              const agyInfo = familyOf(route) === 'antigravity' ? agyBucket(tightest.bucket) : null;
               const winName = agyInfo ? `${agyInfo.family} ${agyInfo.window}` : bucketName(tightest);
               const exhausted = val <= 0 && tightest.remaining != null;
 

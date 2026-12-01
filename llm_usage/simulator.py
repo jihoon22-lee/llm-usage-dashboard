@@ -5,6 +5,8 @@ import math
 import time
 
 from .aliases import raw_names_for, safe_aliases
+from .antigravity_accounts import is_antigravity
+from .claude_accounts import is_claude
 from .db.schema import KST, METRICS, calendar_buckets
 from .insights import token_total
 from .pricing import estimate, rate_for
@@ -110,20 +112,37 @@ def simulate(
     now_dt = datetime.fromtimestamp(now or time.time(), KST)
     sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
     scope_sql, scope_args = _scope_clause(store, scope, aliases)
+    sub_prices = {
+        r: float(v)
+        for r, v in (subscriptions or {}).items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+    }
     with store.connect() as c:
         c.execute('BEGIN')
         a, b = _period_bounds(store, c, period, start, end, now_dt)
         table = 'events' if period == '1h' else store.table
+        split_claude = any(is_claude(r) and r != 'claude-code' for r in sub_prices) or bool(
+            c.execute("SELECT 1 FROM claude_accounts WHERE route<>'claude-code' LIMIT 1").fetchone()
+        )
+        split_agy = any(is_antigravity(r) and r != 'antigravity' for r in sub_prices) or bool(
+            c.execute("SELECT 1 FROM antigravity_accounts WHERE route<>'antigravity' LIMIT 1").fetchone()
+        )
+        split_routes = [r for r, on in (('claude-code', split_claude), ('antigravity', split_agy)) if on]
+        route_expr = (
+            f"CASE WHEN route IN ({','.join(repr(r) for r in split_routes)}) THEN COALESCE(account,route) ELSE route END"
+            if split_routes
+            else 'route'
+        )
         rows = [
             dict(r)
             for r in c.execute(
-                "SELECT route,model,date(ts,'unixepoch','+9 hours') AS day,"
+                f"SELECT {route_expr} AS route,model,date(ts,'unixepoch','+9 hours') AS day,"
                 + sums
                 + ' FROM '
                 + table
                 + ' WHERE ts>=? AND ts<?'
                 + scope_sql
-                + ' GROUP BY route,model,day',
+                + ' GROUP BY 1,model,day',
                 (a.timestamp(), b.timestamp(), *scope_args),
             )
         ]
@@ -216,11 +235,6 @@ def simulate(
         (savings_period / baseline_total * 100.0) if savings_period is not None and baseline_total > 0 else None
     )
 
-    sub_prices = {
-        r: float(v)
-        for r, v in (subscriptions or {}).items()
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
-    }
     sub_monthly = sum(sub_prices.values()) if sub_prices else None
     sub_period = sub_monthly * (elapsed_days / MONTH_DAYS) if sub_monthly is not None else None
 

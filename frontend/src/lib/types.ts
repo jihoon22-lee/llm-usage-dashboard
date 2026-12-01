@@ -185,6 +185,7 @@ export interface LimitsResponse {
   resources: { accounts?: unknown[]; items?: ResourceRow[] } | ResourceRow[];
   sources: SourceRow[];
   claude_accounts: ClaudeAccount[];
+  antigravity_accounts?: ClaudeAccount[];
   low_percent?: number;
   quota_hide_days?: number;
   stale_seconds?: number;
@@ -400,6 +401,7 @@ export interface UsageResponse {
   project_month?: { month: string; projects: Record<string, { tokens: number; cost: number | null; priced_share: number | null }> } | null;
   residual_label: string;
   claude_accounts: ClaudeAccount[];
+  antigravity_accounts?: ClaudeAccount[];
   scope: string | null;
   scope_options?: Record<string, string[]>;
   insights?: {
@@ -595,6 +597,8 @@ export interface ConfigResponse {
   ended_subscriptions: Record<string, { since?: number }>;
   claude_accounts: ClaudeAccount[];
   claude_account_names: Record<string, string>;
+  antigravity_accounts?: ClaudeAccount[];
+  antigravity_account_names?: Record<string, string>;
   notify: {
     channels: Record<string, boolean | null>;
     events: Record<string, boolean>;

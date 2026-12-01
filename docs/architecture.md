@@ -101,6 +101,14 @@ Claude Code는 계정마다 설정 홈(`CLAUDE_CONFIG_DIR`, 기본 `~/.claude`)�
 
 `claude_accounts:folder-routes-v1` 보정은 시작 전에 기본 계정이 미확정이고 원본 폴더가 하나로 입증되는 과거 기본 경로 배정만 다시 판정합니다. 클라우드·확정된 별도 계정 귀속은 보존하며, 여러 독립 폴더의 복사본이나 이미 확정된 기본 계정의 과거 기록은 자동 이동하지 않습니다. 계정 경로 변경은 롤업과 조회 revision에도 반영합니다.
 
+## Antigravity 계정 구분
+
+Paseo zerosub 등으로 여러 Google/Antigravity 계정을 함께 쓰면 각 계정이 독립된 홈 디렉터리(`~/.paseo/zerosub/homes/antigravity-*` 또는 설정의 `antigravity_homes`)에 대화 DB와 로그인 메타데이터를 보관합니다. Claude와 마찬가지로 계정은 `antigravity` 서비스 안의 하위 차원입니다.
+
+- 계정 키: 각 홈의 `.gemini/antigravity-cli/antigravity-oauth-token`의 `id_token_email`을 소문자 정규화 후 SHA-256 해시한 불투명 키(없으면 `zerosub/state.json`의 해시 이메일 또는 관리 홈 ID 해시). 이메일·원본 토큰·zerosub 표시 이름은 저장하지 않습니다. 기본 홈에 이미 식별된 계정이 `antigravity` 경로를 유지하고, 추가 계정은 `antigravity:<키 앞 12자>` 경로를 사용합니다(`antigravity_accounts` 테이블, 스키마 v5).
+- 홈 탐색 및 귀속: 기본 홈·`homes`·`antigravity_homes`·선택된 홈 아래의 `.paseo/zerosub/homes/antigravity-*`(`antigravity_discover_homes: false`로 끔)를 탐색하며, 분리된 설정에서는 프로세스의 실제 `HOME`을 임의로 탐색하지 않습니다. 각 대화 DB의 요청은 해당 홈의 계정 경로를 `events.account`에 기록해 `usage_hourly`·구독 효율·월간 정산·주간 리포트·시뮬레이터에 반영하며, 일일 원본 대조도 같은 탐색 경로를 검증합니다.
+- 한도 수신: 상태줄(`antigravity.json`, 별도 홈은 `antigravity@<홈 태그>.json`)과 구형 데스크톱 앱 RPC(`antigravity-app`) 외에, Paseo zerosub가 갱신한 로컬 `~/.paseo/zerosub/usage.json`을 읽기 전용으로 읽어 계정별 `antigravity-zerosub` 소스로 반영합니다(원본 `fetchedAt` 시각과 오류 상태를 그대로 보존).
+
 ## API·신뢰 경계
 
 | API | 역할 |
@@ -126,7 +134,7 @@ Claude Code는 계정마다 설정 홈(`CLAUDE_CONFIG_DIR`, 기본 `~/.claude`)�
 Serve는 0700 폴더의 socket으로 연결하며 Funnel을 거부합니다. 공용 reverse proxy로 임의 대체하지 마세요.
 정적 자산은 내용 해시로 버전 관리합니다. 서버 no-store와 브라우저 명시적 통계 사본 저장은 별개입니다. [개인정보 범위](../SECURITY.md)를 확인하세요.
 
-설정 API `GET /api/config`의 `subscription_routes`는 지원 서비스·관측 route·등록된 Claude 계정·구독료 설정 route를 중복 없이 합친 문자열 배열입니다. 기본 홈 없이 식별된 별도 계정 하나도 포함합니다. 구독료 미설정과 편집 가능한 서비스 목록을 분리하며 기존 저장 API는 유지합니다.
+설정 API `GET /api/config`의 `subscription_routes`는 지원 서비스·관측 route·등록된 Claude 및 Antigravity 계정·구독료 설정 route를 중복 없이 합친 문자열 배열입니다. 기본 홈 없이 식별된 별도 계정 하나도 포함합니다. 구독료 미설정과 편집 가능한 서비스 목록을 분리하며 기존 저장 API는 유지합니다.
 
 `GET /api/limits`는 한도·resources·quota_policies와 관측 이력을 제공합니다. 0.4.0부터 planning 응답을 제공하지 않으며 이전 route/model/hours/pace/today_hours/week_hours 쿼리는 무시합니다. GET은 제공사 수집을 강제로 실행하지 않습니다.
 

@@ -73,7 +73,7 @@ export const SCOPE_LABELS: Record<string, string> = {
   provider: '제작사',
   model: '모델',
   project: '프로젝트',
-  account: 'Claude 계정',
+  account: '계정',
 };
 
 export const RESIDUAL = '/account-residual';
@@ -97,6 +97,8 @@ export const PROVIDER_SLOTS: Record<string, number> = {
 
 let claudeAccountList: ClaudeAccount[] = [];
 let claudeAccountLabels: Record<string, string> = {};
+let antigravityAccountList: ClaudeAccount[] = [];
+let antigravityAccountLabels: Record<string, string> = {};
 let residualName = RESIDUAL_DEFAULT;
 
 export function setClaudeAccounts(list: ClaudeAccount[] | undefined): boolean {
@@ -116,10 +118,37 @@ export function getClaudeAccounts(): ClaudeAccount[] {
   return claudeAccountList;
 }
 
+export function setAntigravityAccounts(list: ClaudeAccount[] | undefined): boolean {
+  const before = JSON.stringify(antigravityAccountLabels);
+  antigravityAccountList = Array.isArray(list) ? list : [];
+  antigravityAccountLabels = multiAntigravity()
+    ? Object.fromEntries(antigravityAccountList.map((a) => [a.route, a.label]))
+    : {};
+  return JSON.stringify(antigravityAccountLabels) !== before;
+}
+
+export function multiAntigravity(): boolean {
+  return antigravityAccountList.some((a) => a.route !== 'antigravity');
+}
+
+export function getAntigravityAccounts(): ClaudeAccount[] {
+  return antigravityAccountList;
+}
+
 export function claudeAccountHomeText(acct: ClaudeAccount | undefined): string {
   if (!acct?.homes?.length) return '';
   return acct.homes
-    .map((h) => (h.kind === 'wsl' ? `WSL${h.name ? `(${h.name})` : ''}` : h.kind === 'windows' ? 'Windows' : 'Linux'))
+    .map((h) =>
+      h.kind === 'wsl'
+        ? `WSL${h.name ? `(${h.name})` : ''}`
+        : h.kind === 'windows'
+          ? 'Windows'
+          : h.kind === 'zerosub'
+            ? `Paseo zerosub${h.name ? `(${h.name})` : ''}`
+            : h.kind === 'default'
+              ? `기본${h.name ? `(${h.name})` : ''}`
+              : h.name || 'Linux'
+    )
     .join(' · ');
 }
 
@@ -132,24 +161,29 @@ export function residualText(v: string): string {
 }
 
 export function familyOf(route: string): string {
-  return typeof route === 'string' && route.startsWith('claude-code') ? 'claude-code' : route;
+  if (typeof route !== 'string') return route;
+  if (route.startsWith('claude-code')) return 'claude-code';
+  if (route.startsWith('antigravity')) return 'antigravity';
+  return route;
 }
 
 export function accountLabel(route: string): string | null {
   if (route === 'claude-code:unknown') return '계정 미확인';
-  return claudeAccountLabels[route] || null;
+  return claudeAccountLabels[route] || antigravityAccountLabels[route] || null;
 }
 
 export function serviceFull(route: string): string {
-  const base = ROUTE_NAMES[familyOf(route)] || route;
-  const label = familyOf(route) === 'claude-code' ? accountLabel(route) : null;
+  const fam = familyOf(route);
+  const base = ROUTE_NAMES[fam] || route;
+  const label = fam === 'claude-code' || fam === 'antigravity' ? accountLabel(route) : null;
   return label ? `${base} · ${label}` : base;
 }
 
 export function serviceShort(route: string, label?: string | null): string {
-  const base = SHORT_SERVICE[familyOf(route)] || route;
+  const fam = familyOf(route);
+  const base = SHORT_SERVICE[fam] || route;
   const name = label ?? accountLabel(route);
-  return familyOf(route) === 'claude-code' && name ? `${base}(${name})` : base;
+  return (fam === 'claude-code' || fam === 'antigravity') && name ? `${base}(${name})` : base;
 }
 
 export function fmt(v: number | null | undefined): string {
@@ -265,7 +299,7 @@ export function agyBucket(bucket: string): { family: string; window: string; suf
 }
 
 export function bucketName(r: Pick<LimitRow, 'route' | 'bucket' | 'display_name'>): string {
-  const agy = r.route === 'antigravity' ? agyBucket(r.bucket) : null;
+  const agy = familyOf(r.route) === 'antigravity' ? agyBucket(r.bucket) : null;
   if (agy) return agy.family + (agy.suffix ? ` ${agy.suffix}` : '');
   if (BUCKET_NAMES[r.bucket]) return BUCKET_NAMES[r.bucket];
   if (r.display_name && r.display_name !== r.bucket) return r.display_name;
@@ -290,8 +324,11 @@ export function modelQuota(r: Pick<LimitRow, 'route' | 'bucket' | 'scope'>): boo
 }
 
 export function quotaLabel(r: Pick<LimitRow, 'route' | 'bucket' | 'display_name' | 'account_label'>): string {
-  const agy = r.route === 'antigravity' ? agyBucket(r.bucket) : null;
-  if (agy) return `Antigravity ${agy.window} ${agy.family}${agy.suffix ? ` ${agy.suffix}` : ''}`;
+  const agy = familyOf(r.route) === 'antigravity' ? agyBucket(r.bucket) : null;
+  if (agy) {
+    const sv = serviceShort(r.route, r.account_label);
+    return `${sv} ${agy.window} ${agy.family}${agy.suffix ? ` ${agy.suffix}` : ''}`;
+  }
   const sv = SHORT_SERVICE[familyOf(r.route)] || r.route;
   const bn = bucketName(r);
   return bn.startsWith(sv) ? bn : `${serviceShort(r.route, r.account_label)} ${bn}`;
@@ -484,7 +521,8 @@ export function sourceName(name: string): string {
   if (CODEX_SOURCE_NAMES[name]) return CODEX_SOURCE_NAMES[name];
   const m = /^(.*):([0-9a-f]{12})$/.exec(name || '');
   if (!m) return name;
-  const label = accountLabel('claude-code:' + m[2]);
+  const isAgy = /antigravity/i.test(m[1]);
+  const label = accountLabel((isAgy ? 'antigravity:' : 'claude-code:') + m[2]);
   return label ? `${m[1]} · ${label}` : name;
 }
 
@@ -543,8 +581,14 @@ export function groupSlots(group: string, labels: string[]): Record<string, numb
   const used = new Set(Object.values(out));
   let next = 0;
   const byName = (a: string, b: string) => (accountLabel(a) || a).localeCompare(accountLabel(b) || b) || a.localeCompare(b);
-  const extra = (list: string[]) => [...new Set(list)].filter((l) => familyOf(l) === 'claude-code' && out[l] == null).sort(byName);
-  const known = group === 'account' ? extra(claudeAccountList.map((a) => a.route)) : [];
+  const extra = (list: string[]) =>
+    [...new Set(list)]
+      .filter((l) => (familyOf(l) === 'claude-code' || familyOf(l) === 'antigravity') && out[l] == null)
+      .sort(byName);
+  const known =
+    group === 'account'
+      ? extra([...claudeAccountList.map((a) => a.route), ...antigravityAccountList.map((a) => a.route)])
+      : [];
   for (const label of [...known, ...extra(labels)]) {
     if (out[label] != null) continue;
     while (used.has(next)) next++;
@@ -673,7 +717,7 @@ export function secondsToResetOf(row: LimitRow, now = Date.now() / 1000): number
 }
 
 function unusedAntigravityWindow(row: LimitRow): boolean {
-  return row.route === 'antigravity' && row.remaining === 100 && row.resets === 0 && !row.scope?.reset_unparsed;
+  return familyOf(row.route) === 'antigravity' && row.remaining === 100 && row.resets === 0 && !row.scope?.reset_unparsed;
 }
 
 export function resetCountdownText(row: LimitRow, now = Date.now() / 1000): string {

@@ -226,6 +226,145 @@ def read_agy_quota(servers, timeout=10, probe=2):
 AGY_BASE_BUCKETS = frozenset({'gemini-5h', 'gemini-weekly', '3p-5h', '3p-weekly'})
 AGY_POOL_BUCKET = re.compile(r'(gemini|3p)-[a-z0-9-]+-(5h|weekly)(?:-\d+)?')
 AGY_QUOTA_BUCKET = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+ZEROSUB_BUCKETS = {
+    'agy-gemini-models-5-hour': 'gemini-5h',
+    'agy-gemini-models-weekly': 'gemini-weekly',
+    'agy-claude-and-gpt-models-5-hour': '3p-5h',
+    'agy-claude-and-gpt-models-weekly': '3p-weekly',
+}
+
+
+def zerosub_bucket(window_id):
+    """Map a Paseo zerosub Antigravity window ID to our canonical bucket ID."""
+    if not isinstance(window_id, str):
+        return None
+    if window_id in ZEROSUB_BUCKETS:
+        return ZEROSUB_BUCKETS[window_id]
+    if not window_id.startswith('agy-'):
+        return None
+    slug = window_id[4:]
+    slug = slug.replace('claude-and-gpt-models', '3p').replace('gemini-models', 'gemini')
+    if slug.endswith('-5-hour'):
+        slug = slug[:-7] + '-5h'
+    return slug if AGY_QUOTA_BUCKET.fullmatch(slug) else None
+
+
+def agy_zerosub_limits(store, c, route, entry, now, account_key=None):
+    """Import one account's quota entry from Paseo zerosub/usage.json.
+
+    Uses the original fetchedAt timestamp so stale cache entries are never
+    presented as fresh. Unused windows (100% remaining with epoch-0 reset) keep
+    reset=0 matching the status-line convention."""
+    from ..antigravity_accounts import account_source
+    from ..resources import SKEW, observe_account
+
+    source_name = account_source(route)
+    if not isinstance(entry, dict):
+        return 0
+    try:
+        checked = stamp(entry.get('fetchedAt')) if entry.get('fetchedAt') else None
+    except (TypeError, ValueError, AttributeError):
+        checked = None
+    if not number(checked) or checked <= 0 or checked > now + SKEW:
+        checked = None
+    if entry.get('error'):
+        store.source(c, source_name, 'error', 'Paseo zerosub 한도 조회 오류', checked or now)
+        return 0
+    if checked is None:
+        store.source(c, source_name, 'unavailable', 'Paseo zerosub 응답에 확인 시각이 없습니다.', now)
+        return 0
+    parsed_rows = []
+    skipped = 0
+    for row in entry.get('windows') or []:
+        if not isinstance(row, dict):
+            skipped += 1
+            continue
+        bucket = zerosub_bucket(row.get('id'))
+        used = row.get('usedPercent')
+        if not bucket or not number(used) or not 0 <= used <= 100:
+            skipped += 1
+            continue
+        remaining = max(0.0, min(100.0, 100.0 - float(used)))
+        try:
+            reset = stamp(row.get('resetsAt')) if row.get('resetsAt') else None
+        except (TypeError, ValueError, AttributeError):
+            reset = None
+        if reset is not None and not number(reset):
+            reset = None
+        if reset is not None and reset <= 0:
+            reset = 0.0 if remaining >= 100.0 else None
+        parsed_rows.append((bucket, remaining, reset))
+    if parsed_rows and account_key:
+        observe_account(c, route, account_key, checked, retain_matching_identity=True)
+    written = set()
+    for bucket, remaining, reset in parsed_rows:
+        store.limit(c, route, bucket, remaining, reset, checked, source_name)
+        written.add(bucket)
+    if AGY_BASE_BUCKETS <= written:
+        snap_key = 'quota_snapshot:' + route
+        prev = store.state(c, snap_key)
+        prev_checked = prev.get('checked', 0) if isinstance(prev, dict) else 0
+        if not number(prev_checked) or prev_checked <= checked:
+            store.save_state(c, snap_key, dict(checked=checked, source=source_name, buckets=sorted(written)))
+        if skipped == 0:
+            for bucket, row_checked in c.execute(
+                'SELECT bucket,checked FROM limits WHERE route=?', (route,)
+            ).fetchall():
+                if (
+                    bucket not in written
+                    and AGY_POOL_BUCKET.fullmatch(bucket)
+                    and (not number(row_checked) or row_checked < checked)
+                ):
+                    c.execute('DELETE FROM limits WHERE route=? AND bucket=?', (route, bucket))
+    if written:
+        detail = 'Paseo zerosub 한도 캐시 수신 · 로컬 읽기 전용'
+        if skipped:
+            detail += f' · 해석 불가 창 {skipped}개(미반영)'
+        store.source(c, source_name, 'partial' if skipped else 'ok', detail, checked)
+    else:
+        store.source(c, source_name, 'unavailable', 'Paseo zerosub 응답에 해석 가능한 한도 필드가 없습니다.', checked)
+    return len(written)
+
+
+def poll_antigravity_zerosub(store, settings, contexts=None, now=None):
+    """Read local Paseo zerosub/usage.json for active Antigravity accounts (no network calls)."""
+    if settings.get('antigravity_zerosub_quota') is False:
+        return 0
+    from ..antigravity_accounts import accounts as discover_accounts, paseo_dirs
+    from ..config import ended_routes
+
+    now = now or time.time()
+    usage_data = {}
+    for paseo_dir in paseo_dirs(settings):
+        path = paseo_dir / 'zerosub' / 'usage.json'
+        if not path.is_file():
+            continue
+        try:
+            parsed = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            usage_data.update(parsed)
+    if not usage_data:
+        return 0
+    if contexts is None:
+        contexts = discover_accounts(store, settings, now=now)
+    ended = ended_routes(settings)
+    updated = 0
+    for ctx in contexts:
+        route = ctx['route']
+        if route in ended:
+            continue
+        candidates = list(ctx.get('zerosub_ids') or [])
+        if route == 'antigravity' and 'antigravity-main' not in candidates:
+            candidates.append('antigravity-main')
+        entry = next((usage_data[cid] for cid in candidates if cid in usage_data), None)
+        if entry is None:
+            continue
+        with store.connect() as c:
+            if agy_zerosub_limits(store, c, route, entry, now, account_key=ctx.get('key')):
+                updated += 1
+    return updated
 
 
 def agy_quota_limits(store, c, data, checked):

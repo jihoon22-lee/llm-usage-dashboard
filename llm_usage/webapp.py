@@ -15,6 +15,7 @@ from werkzeug.exceptions import HTTPException
 from .compress import apply_etag_and_compression
 from .config import (
     LOCAL_KEYS,
+    account_names,
     atomic_json as atomic_json,
     config_path,
     ended_routes,
@@ -311,7 +312,7 @@ def create_app(config=None):
                 value_alert_usd=config.get('value_alert_usd'),
                 sections=request.args.get('sections', 'all'),
                 as_of=as_of,
-                names=config.get('claude_account_names'),
+                names=account_names(config),
                 ended=ended_routes(config),
                 price_history=config.get('subscription_price_history'),
                 project_aliases=config.get('project_aliases'),
@@ -341,7 +342,7 @@ def create_app(config=None):
                 pricing=load_pricing(config),
                 subscriptions=active_prices(),
                 ended=ended_routes(config),
-                names=config.get('claude_account_names'),
+                names=account_names(config),
                 project_aliases=config.get('project_aliases'),
                 price_history=config.get('subscription_price_history'),
             )
@@ -450,14 +451,14 @@ def create_app(config=None):
                 pricing=pricing,
                 subscriptions=active_prices(),
                 ended=ended_routes(config),
-                names=config.get('claude_account_names'),
+                names=account_names(config),
                 price_history=config.get('subscription_price_history'),
             ),
         )
 
     @app.get('/api/limits')
     def limits():
-        return jsonify(store.limits(ended=ended_routes(config), names=config.get('claude_account_names')))
+        return jsonify(store.limits(ended=ended_routes(config), names=account_names(config)))
 
     @app.get('/api/codex/activity')
     def codex_activity():

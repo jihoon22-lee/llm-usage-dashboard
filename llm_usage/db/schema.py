@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 from zoneinfo import ZoneInfo
 
+from ..antigravity_accounts import is_antigravity
 from ..claude_accounts import is_claude
 
 KST = ZoneInfo('Asia/Seoul')
@@ -70,13 +71,31 @@ BUCKET_SQL = {
 }
 
 
+def route_family(route):
+    """Canonical service family for a route ('claude-code:<id>' -> 'claude-code', 'antigravity:<id>' -> 'antigravity')."""
+    if is_claude(route):
+        return 'claude-code'
+    if is_antigravity(route):
+        return 'antigravity'
+    return route
+
+
+def is_account_route(route):
+    """True when `route` belongs to a multi-account service family."""
+    return is_claude(route) or is_antigravity(route)
+
+
 def route_events(route):
-    """SQL filter for the usage events of a quota route. Claude accounts share route
-    'claude-code'; pending (unresolved) events count for the original account."""
+    """SQL filter for the usage events of a quota route. Claude and Antigravity accounts
+    share their base route; pending/legacy NULL account events count for the original account."""
     if route == 'claude-code':
         return "route='claude-code' AND (account IS NULL OR account='claude-code')", ()
     if is_claude(route):
         return "route='claude-code' AND account=?", (route,)
+    if route == 'antigravity':
+        return "route='antigravity' AND (account IS NULL OR account='antigravity')", ()
+    if is_antigravity(route):
+        return "route='antigravity' AND account=?", (route,)
     return 'route=?', (route,)
 
 

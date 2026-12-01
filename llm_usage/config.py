@@ -22,9 +22,21 @@ LOCAL_KEYS = {
     'project_aliases',
     'ended_subscriptions',
     'claude_account_names',
+    'antigravity_account_names',
     'residual_label',
     'subscription_price_history',
 }
+
+
+def account_names(config):
+    """Combined user display names for multi-account services (Claude + Antigravity)."""
+    cfg = config or {}
+    merged = {}
+    for key in ('claude_account_names', 'antigravity_account_names'):
+        raw = cfg.get(key)
+        if isinstance(raw, dict):
+            merged.update(raw)
+    return merged
 
 
 def local_path(config):

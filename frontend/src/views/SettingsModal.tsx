@@ -49,11 +49,12 @@ export function SettingsModal({
   const [thresholds, setThresholds] = useState<Record<string, string>>({});
   const [valueAlertUsd, setValueAlertUsd] = useState('');
 
-  // Subscriptions, Claude account names, price effective mode
+  // Subscriptions, account names, price effective mode
   const [prices, setPrices] = useState<Record<string, string>>({});
   const [effectiveMode, setEffectiveMode] = useState<'now' | 'at' | 'correct' | 'all'>('now');
   const [effectiveAt, setEffectiveAt] = useState('');
   const [claudeNames, setClaudeNames] = useState<Record<string, string>>({});
+  const [antigravityNames, setAntigravityNames] = useState<Record<string, string>>({});
   const [ended, setEnded] = useState<Set<string>>(new Set());
   const [residualLabel, setResidualLabel] = useState('');
   const [aliases, setAliases] = useState<{ src: string; dst: string }[]>([]);
@@ -90,6 +91,11 @@ export function SettingsModal({
     setClaudeNames(
       Object.fromEntries(
         (c.claude_accounts || []).map((a) => [a.route, c.claude_account_names?.[a.route] || ''])
+      )
+    );
+    setAntigravityNames(
+      Object.fromEntries(
+        (c.antigravity_accounts || []).map((a) => [a.route, c.antigravity_account_names?.[a.route] || ''])
       )
     );
     setEnded(new Set(Object.keys(c.ended_subscriptions || {})));
@@ -182,6 +188,7 @@ export function SettingsModal({
         residual_label: residualLabel,
         effective: effectiveMode,
         names: claudeNames,
+        antigravity_names: antigravityNames,
       };
       if (effectiveMode === 'at' && effectiveAt) {
         body.effective_at = new Date(effectiveAt).getTime() / 1000;
@@ -546,6 +553,27 @@ export function SettingsModal({
                         <input
                           value={claudeNames[a.route] ?? ''}
                           onChange={(e) => setClaudeNames({ ...claudeNames, [a.route]: e.target.value })}
+                          placeholder={a.label || '표시 이름 (최대 40자)'}
+                          maxLength={40}
+                          className="input h-8 w-52"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Antigravity Account Display Names */}
+              {(cfg?.antigravity_accounts || []).length > 0 && (
+                <div className="space-y-2 border-t border-[var(--border)] pt-3">
+                  <h4 className="text-[12px] font-semibold">Antigravity 계정 표시 이름</h4>
+                  <div className="space-y-1.5">
+                    {(cfg?.antigravity_accounts || []).map((a) => (
+                      <div key={a.route} className="flex flex-wrap items-center gap-2 text-[12px]">
+                        <span className="w-44 truncate mono text-[11px] text-[var(--muted)]">{a.route}</span>
+                        <input
+                          value={antigravityNames[a.route] ?? ''}
+                          onChange={(e) => setAntigravityNames({ ...antigravityNames, [a.route]: e.target.value })}
                           placeholder={a.label || '표시 이름 (최대 40자)'}
                           maxLength={40}
                           className="input h-8 w-52"

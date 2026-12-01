@@ -37,6 +37,7 @@ def retry_delay(value, now):
 
 
 def status_limits(store, c, route, data, checked):
+    from ..antigravity_accounts import is_antigravity
     from ..claude_accounts import is_claude
 
     count = 0
@@ -48,7 +49,7 @@ def status_limits(store, c, route, data, checked):
             if number(used):
                 store.limit(c, route, key, max(0, 100 - used), row.get('resets_at'), checked, route)
                 count += 1
-    elif route == 'antigravity':
+    elif is_antigravity(route):
         # Bucket IDs are the provider's shared quota identity, never copied per model.
         written = set()
         for key, row in (data.get('quota') or {}).items():
@@ -63,23 +64,24 @@ def status_limits(store, c, route, data, checked):
                     written.add(key)
                 count += 1
         if AGY_BASE_BUCKETS <= written:
-            prev = store.state(c, 'quota_snapshot:antigravity')
+            snap_key = 'quota_snapshot:' + route
+            prev = store.state(c, snap_key)
             prev_checked = prev.get('checked', 0) if isinstance(prev, dict) else 0
             if not number(prev_checked) or prev_checked <= checked:
                 store.save_state(
                     c,
-                    'quota_snapshot:antigravity',
+                    snap_key,
                     dict(checked=checked, source=route, buckets=sorted(written)),
                 )
             for bucket, row_checked in c.execute(
-                "SELECT bucket,checked FROM limits WHERE route='antigravity'"
+                'SELECT bucket,checked FROM limits WHERE route=?', (route,)
             ).fetchall():
                 if (
                     bucket not in written
                     and AGY_POOL_BUCKET.fullmatch(bucket)
                     and (not number(row_checked) or row_checked < checked)
                 ):
-                    c.execute("DELETE FROM limits WHERE route='antigravity' AND bucket=?", (bucket,))
+                    c.execute('DELETE FROM limits WHERE route=? AND bucket=?', (route, bucket))
     return count
 
 

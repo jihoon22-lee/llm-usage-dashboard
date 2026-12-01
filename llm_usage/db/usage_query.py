@@ -6,6 +6,7 @@ import math
 import re
 import time
 
+from ..antigravity_accounts import is_antigravity
 from ..claude_accounts import is_claude
 from .schema import (
     BUCKET_SQL,
@@ -22,8 +23,8 @@ from .schema import (
 
 
 class UsageMixin:
-    # Subscription accounts: one per route, Claude Code split by account (pending = original).
-    ACCOUNT_SQL = "CASE WHEN route='claude-code' THEN COALESCE(account,'claude-code') ELSE route END"
+    # Subscription accounts: one per route, Claude Code and Antigravity split by account (pending = original).
+    ACCOUNT_SQL = "CASE WHEN route IN ('claude-code','antigravity') THEN COALESCE(account,route) ELSE route END"
     GROUPS = {
         'provider': 'provider',
         'route': 'route',
@@ -389,9 +390,11 @@ class UsageMixin:
                 project_aliases=aliases,
             )
             sources, unavailable_routes = self._usage_live(c, body['rows'], now)
+            from ..antigravity_accounts import describe as describe_antigravity
             from ..claude_accounts import describe
 
             claude = describe(c, names)
+            antigravity = describe_antigravity(c, names)
             from ..signals import usage_spike
 
             spike = usage_spike(c, now.timestamp()) if sections != 'insights' else None
@@ -406,6 +409,7 @@ class UsageMixin:
             'project_month': month,
             'account_gap': gap,
             'claude_accounts': claude,
+            'antigravity_accounts': antigravity,
         }
         if sections == 'all':
             return data
@@ -897,8 +901,12 @@ class UsageMixin:
                 scope_options['project'] = list(
                     dict.fromkeys(resolve_project(v, project_aliases) for v in scope_options['project'])
                 )
-            scope_options['account'] = [v for v in scope_options['account'] if is_claude(v)]
-            if len(scope_options['account']) < 2:
+            claude_opts = [v for v in scope_options['account'] if is_claude(v)]
+            agy_opts = [v for v in scope_options['account'] if is_antigravity(v)]
+            acct_opts = [*(claude_opts if len(claude_opts) >= 2 else []), *(agy_opts if len(agy_opts) >= 2 else [])]
+            if acct_opts:
+                scope_options['account'] = acct_opts
+            else:
                 scope_options.pop('account')
         from ..insights import usage_insights, token_total
 
@@ -1003,12 +1011,12 @@ class UsageMixin:
         efforts = sorted(efforts.values(), key=lambda e: (-e['tokens'], e['route'], e['model'], e['effort'] or ''))
         subs = []
         claude_routes = [r[0] for r in c.execute('SELECT route FROM claude_accounts')]
+        agy_routes = [r[0] for r in c.execute('SELECT route FROM antigravity_accounts')]
         # A sole identified non-default home still has its own subscription route.
         separate_claude = any(route != 'claude-code' for route in claude_routes)
-        # Several Claude accounts: the Claude Code total split by account, 계정 미확인
-        # included, so the parts add up to the service (reconciliation adds supplements).
-        claude_split = None
-        if separate_claude and period != '1h':
+        separate_agy = any(route != 'antigravity' for route in agy_routes)
+
+        def _account_split(base_route):
             split = {}
             for r in c.execute(
                 'SELECT '
@@ -1019,10 +1027,10 @@ class UsageMixin:
                 + rcount
                 + ' FROM '
                 + R
-                + " WHERE route='claude-code' AND ts>=? AND ts<?"
+                + ' WHERE route=? AND ts>=? AND ts<?'
                 + scope_sql
                 + ' GROUP BY 1,2,3',
-                (a.timestamp(), b.timestamp(), *scope_args),
+                (base_route, a.timestamp(), b.timestamp(), *scope_args),
             ):
                 e = split.setdefault(r['account'], dict(account=r['account'], tokens=0, requests=0, cost=None))
                 e['tokens'] += token_total(dict(r))
@@ -1030,28 +1038,38 @@ class UsageMixin:
                 rate = rate_for(r['model'], pricing, r['day']) if pricing else None
                 if rate:
                     e['cost'] = (e['cost'] or 0) + estimate(dict(r), rate)
-            claude_split = sorted(split.values(), key=lambda e: (-e['tokens'], e['account']))
-        if (subscriptions or separate_claude) and period != '1h':
+            return sorted(split.values(), key=lambda e: (-e['tokens'], e['account']))
+
+        # Several Claude/Antigravity accounts: each service total split by account
+        # so the parts add up to the service (reconciliation adds supplements for Claude).
+        claude_split = _account_split('claude-code') if separate_claude and period != '1h' else None
+        antigravity_split = _account_split('antigravity') if separate_agy and period != '1h' else None
+        if (subscriptions or separate_claude or separate_agy) and period != '1h':
             by_route = {}
             tokens_by_route = {}
             for row in rows:
                 tokens_by_route[row['route']] = tokens_by_route.get(row['route'], 0) + token_total(row)
                 if row.get('est_cost') is not None:
                     by_route[row['route']] = by_route.get(row['route'], 0) + row['est_cost']
-            if claude_split is not None:
-                # Each Claude subscription is valued with its own account's requests.
-                by_route = {k: v for k, v in by_route.items() if k != 'claude-code'}
-                tokens_by_route.pop('claude-code', None)
-                for e in claude_split:
-                    tokens_by_route[e['account']] = e['tokens']
-                    if e['cost'] is not None:
-                        by_route[e['account']] = e['cost']
+            for base_route, acct_split in (('claude-code', claude_split), ('antigravity', antigravity_split)):
+                if acct_split is not None:
+                    # Each subscription account is valued with its own requests.
+                    by_route = {k: v for k, v in by_route.items() if k != base_route}
+                    tokens_by_route.pop(base_route, None)
+                    for e in acct_split:
+                        tokens_by_route[e['account']] = e['tokens']
+                        if e['cost'] is not None:
+                            by_route[e['account']] = e['cost']
             # Scale by the elapsed part of the period: a running week is not seven days yet.
             days = max(1, (min(b, now) - a).total_seconds() / 86400)
             prices = dict(subscriptions or {})
-            # Several Claude accounts: list each one, priced or not, so a missing price is visible.
+            # Several Claude/Antigravity accounts: list each one, priced or not, so a missing price is visible.
             if separate_claude:
                 for route in claude_routes:
+                    if route not in ended:
+                        prices.setdefault(route, None)
+            if separate_agy:
+                for route in agy_routes:
                     if route not in ended:
                         prices.setdefault(route, None)
             from ..subscriptions import MONTH_DAYS, clean_history, segments, weighted
@@ -1119,6 +1137,7 @@ class UsageMixin:
             calendar=calendar,
             subscriptions=subs,
             claude_split=claude_split,
+            antigravity_split=antigravity_split,
             sessions=session_list,
             sessions_total=sessions_total,
             sessionless_requests=sessionless,

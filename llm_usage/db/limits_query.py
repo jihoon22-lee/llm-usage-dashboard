@@ -5,7 +5,12 @@ import json
 import re
 import time
 
-from ..claude_accounts import account_source, family, is_claude
+from ..antigravity_accounts import (
+    account_source as agy_account_source,
+    describe as describe_antigravity,
+    is_antigravity,
+)
+from ..claude_accounts import account_source, describe as describe_claude, is_claude
 from .schema import (
     HISTORY_FIELDS,
     KST,
@@ -14,6 +19,7 @@ from .schema import (
     SUPPORTED_ROUTES,
     USER_ENDED_DETAIL,
     route_events,
+    route_family,
     stamp,
 )
 
@@ -45,9 +51,12 @@ class LimitsMixin:
             'claude-oauth',
             'antigravity',
             'antigravity-app',
+            'antigravity-zerosub',
             'opencode-go',
             'devin',
-        ) or name.startswith(('claude-oauth:', 'claude-code:'))
+        ) or name.startswith(
+            ('claude-oauth:', 'claude-code:', 'antigravity:', 'antigravity-app:', 'antigravity-zerosub:')
+        )
         if quota_source and status in ('error', 'unavailable'):
             c.execute(
                 'INSERT OR REPLACE INTO quota_interruptions VALUES (?,?,?)', (name, checked or time.time(), status)
@@ -150,16 +159,17 @@ class LimitsMixin:
 
             accounts = {r['route']: dict(r) for r in c.execute('SELECT * FROM resource_accounts')}
             contexts = {(r['route'], r['bucket']): dict(r) for r in c.execute('SELECT * FROM quota_context')}
-            from ..claude_accounts import describe
-
-            claude = describe(c, names, ended)
-            # Other Claude accounts are quota routes of their own beside the original one.
+            claude = describe_claude(c, names, ended)
+            antigravity = describe_antigravity(c, names, ended)
+            # Other Claude and Antigravity accounts are quota routes of their own beside the original one.
             routes = list(
                 dict.fromkeys(
                     [
                         *SUPPORTED_ROUTES,
                         *(a['route'] for a in claude),
                         *(r['route'] for r in rows if is_claude(r['route'])),
+                        *(a['route'] for a in antigravity),
+                        *(r['route'] for r in rows if is_antigravity(r['route'])),
                     ]
                 )
             )
@@ -173,9 +183,11 @@ class LimitsMixin:
                 since_by_route={route: a['since'] for route, a in accounts.items()},
             )
             # A sole non-default home still needs its account label beside the original route.
-            labels = (
-                {a['route']: a['label'] for a in claude} if any(a['route'] != 'claude-code' for a in claude) else {}
-            )
+            labels = {}
+            if any(a['route'] != 'claude-code' for a in claude):
+                labels.update({a['route']: a['label'] for a in claude})
+            if any(a['route'] != 'antigravity' for a in antigravity):
+                labels.update({a['route']: a['label'] for a in antigravity})
             for route in routes:
                 if not any(r['route'] == route for r in rows):
                     rows.append(
@@ -211,9 +223,15 @@ class LimitsMixin:
                 # window (a plan's 30-day window during a switch, an old model window): it is
                 # an observation of the earlier conditions, not a current quota.
                 row['retired'] = bool(omitted and previous_account and snapshot.get('checked', 0) >= owner['since'])
-                row['family'] = family(row['route'])
+                row['family'] = route_family(row['route'])
                 row['account_label'] = labels.get(row['route'])
-                account = sources.get(account_source(row['route']), {}) if is_claude(row['route']) else {}
+                account = (
+                    sources.get(account_source(row['route']), {})
+                    if is_claude(row['route'])
+                    else sources.get(agy_account_source(row['route']), {})
+                    if is_antigravity(row['route'])
+                    else {}
+                )
                 if account.get('checked', 0) >= (row['checked'] or 0) and account.get('status') in (
                     'error',
                     'unavailable',
@@ -277,7 +295,7 @@ class LimitsMixin:
             # is not carried onto another bucket, and the lower bucket's value is kept.
             by_key = {(r['route'], r['bucket']): r for r in rows}
             for row in rows:
-                parent_bucket = QUOTA_PARENTS.get((family(row['route']), row['bucket']))
+                parent_bucket = QUOTA_PARENTS.get((route_family(row['route']), row['bucket']))
                 if row['route'] == 'codex' and row['bucket'].endswith(' · 300분'):
                     parent_bucket = row['bucket'].removesuffix('300분') + '10080분'
                 parent = by_key.get((row['route'], parent_bucket))
@@ -292,8 +310,8 @@ class LimitsMixin:
                 )
                 # The desktop app reports only the window that currently binds a model family,
                 # so the other window keeps its last observation; say why it is not current.
-                agy = re.fullmatch(r'(gemini|3p)-(5h|weekly)', row['bucket']) if row['route'] == 'antigravity' else None
-                other = agy and by_key.get(('antigravity', f"{agy[1]}-{'weekly' if agy[2] == '5h' else '5h'}"))
+                agy = re.fullmatch(r'(gemini|3p)-(5h|weekly)', row['bucket']) if is_antigravity(row['route']) else None
+                other = agy and by_key.get((row['route'], f"{agy[1]}-{'weekly' if agy[2] == '5h' else '5h'}"))
                 row['note'] = (
                     '설정에서 구독 종료로 표시했습니다. 한도·초기화 조회를 멈췄고 사용 기록은 계속 집계합니다.'
                     if row.get('user_ended')
@@ -356,6 +374,7 @@ class LimitsMixin:
             now=now,
             history_days=1,
             claude_accounts=claude,
+            antigravity_accounts=antigravity,
             resources=resources,
             quota_policies=policies,
             stale_seconds=self.thresholds['stale_seconds'],

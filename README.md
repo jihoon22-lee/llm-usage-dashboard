@@ -20,7 +20,7 @@ A self-hosted dashboard for LLM quotas and usage. Linux/WSL, private Tailscale a
 - **진단 운영 제어:** DB/WAL 크기·스키마 버전·백업 목록, 원클릭 수동 온라인 백업, 대상별 선택적 갱신, 복사 가능한 훅 복구 명령 제공
 - **이식형 설정 · 단가 JSON 내보내기/불러오기 & 리포트 Markdown 복사:** 비밀키·알림 채널 토큰을 제외한 설정/단가 JSON 백업·복원과 주간·월간 리포트 Markdown 복사
 - **한도 탭 & 2단계 수동 자원 기록:** 잔여 한도 링·초기화 카운트다운·24시간 변화 이력, 5개 필수 필드 + 접이식 고급 조건의 간편 수동 크레딧/초기화권 기록
-- **성능 · 보안 · 중복 제거:** `zstd` 우선 / `gzip` 폴백 응답 압축, 제공사 병렬 한도 조회, 캐시·추론 구분, 스트리밍·재수집·Windows/WSL 사본 중복 제거, 허용된 통계 경로만의 제한된 오프라인 사본, 선택적 외부 알림, 다중 Claude 계정 구분, 구독 종료 표시
+- **성능 · 보안 · 중복 제거:** `zstd` 우선 / `gzip` 폴백 응답 압축, 제공사 병렬 한도 조회, 캐시·추론 구분, 스트리밍·재수집·Windows/WSL 사본 중복 제거, 허용된 통계 경로만의 제한된 오프라인 사본, 선택적 외부 알림, 다중 Claude·Antigravity 계정 구분, 구독 종료 표시
 
 ## 지원 범위
 
@@ -28,7 +28,7 @@ A self-hosted dashboard for LLM quotas and usage. Linux/WSL, private Tailscale a
 |---|---|---|---|
 | Codex | 로컬 JSONL, 계정 합계·스레드 상세 기능 조회(App Server) | 기존 CLI App Server, 크레딧·초기화권 | 계정 집계 범위는 KST 09:00–다음 날 09:00. 날짜 미배분량을 별도 표시하며 차이를 dot 사용량으로 단정하지 않음. 모델·프로젝트 보기에서 차이는 이름을 정할 수 있는 별도 항목. 스레드 상세는 미제공일 수 있음 |
 | Claude Code | 로컬 JSONL, 클라우드 transcript·전체 이벤트·modelUsage | 기존 OAuth·상태줄, 선불 잔액·지출 조건·초기화권 | 하위 에이전트 누락과 최종 누계를 대조. 내부 OAuth·세션 API의 외부 연동 허용은 확인되지 않았으며 공식 지원으로 보장하지 않음. 누계 감소·복원 범위가 모호한 이력은 충돌 표시 |
-| Antigravity | CLI/앱 SQLite | 상태줄·구형 WSL 앱 RPC | 2.34.0+ standalone/hub 서버는 `--csrf_token`을 CLI 인수로 넘기지 않아 앱 RPC 미지원(상태줄 한도·대화 DB 수집은 유지). 내부 스키마/RPC 변경에 영향받음 |
+| Antigravity | CLI/앱 SQLite (기본 + Paseo zerosub 홈) | 상태줄·Paseo zerosub 로컬 캐시·구형 WSL 앱 RPC | 2.34.0+ standalone/hub 서버는 `--csrf_token`을 CLI 인수로 넘기지 않아 앱 RPC 미지원(상태줄·zerosub 캐시·대화 DB 수집은 유지). 내부 스키마/RPC 변경에 영향받음 |
 | OpenCode Go | 로컬 SQLite | 계정 usage 경로 | 구독 계정의 실제 한도 수신 미검증 |
 | Devin CLI | 로컬 SQLite | 기존 CLI 계정 경로 | 내부 API, Cloud 세션 미지원 |
 | Aside | 세션 JSONL(`.aside`) | 없음(Codex·Claude 한도에 포함) | ChatGPT(Codex)·Claude 구독으로 보낸 요청만, 비공개 형식 |

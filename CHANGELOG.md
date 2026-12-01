@@ -2,6 +2,11 @@
 
 ## 미출시
 
+- **다중 Antigravity 계정(Paseo zerosub 포함) 사용량 · 한도 · 구독 효율 지원:**
+  - 기본 홈과 `~/.paseo/zerosub/homes/antigravity-*`(또는 `antigravity_homes`)를 자동 탐색해 각 홈의 대화 DB 요청을 계정 경로(`antigravity`, `antigravity:<키 앞 12자>`)로 귀속하고 일일 원본 대조까지 함께 검증합니다. 이메일·토큰·zerosub 표시 이름은 저장하지 않고 해시된 불투명 키만 보관합니다.
+  - Paseo zerosub의 로컬 한도 캐시(`~/.paseo/zerosub/usage.json`)를 읽기 전용으로 수신(`antigravity-zerosub:<…>`)하고 상태줄 래퍼도 별도 홈을 `antigravity@<태그>.json`으로 분리해, headless/Paseo 환경에서도 계정별 5시간·주간 한도(Gemini / 3rd party)를 표시합니다.
+  - 사용량(계정별 분류·필터)·구독 효율(개요 이번 달 / 사용량 효율 탭 / 월간 정산 / 주간 리포트 / 비용 시뮬레이터)·설정(계정별 월 구독료·종료 상태·표시 이름·JSON 백업/복원)·한도 비교 카드 및 소진 시 다른 여유 계정 안내를 Claude 다중 계정과 동일하게 지원합니다.
+
 ## 0.16.3 — 2026-11-30
 
 - 설정을 읽은 뒤 편집할 수 있으며 조회 실패 시 다시 불러올 수 있습니다. 손상된 단가 파일은 백업 오류로 표시합니다. 설정과 단가를 함께 복원할 때 쓰기에 실패하면 기존 조합을 보존하며, 큰 JSON 백업도 가져올 수 있습니다.
