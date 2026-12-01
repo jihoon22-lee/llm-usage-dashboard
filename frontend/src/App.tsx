@@ -2,7 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { CodexTaskDrawer, ProjectDrawer, SessionDrawer, ShortcutModal } from './components/Drawers';
 import { Header, type ViewId } from './components/Header';
 import { api, getOfflineSince, readMetaRefreshSeconds } from './lib/api';
-import { expiringResources, kstToday, setClaudeAccounts, setResidualName, sourceProblems } from './lib/format';
+import {
+  expiringResources,
+  kstToday,
+  setAntigravityAccounts,
+  setClaudeAccounts,
+  setResidualName,
+  sourceProblems,
+} from './lib/format';
 import {
   applyTheme,
   getSavedAccent,
@@ -203,6 +210,7 @@ export function App() {
   const fetchLimits = useCallback(async (signal?: AbortSignal) => {
     const data = await api<LimitsResponse>('/api/limits', undefined, { signal });
     setClaudeAccounts(data.claude_accounts);
+    setAntigravityAccounts(data.antigravity_accounts);
     setLimits(data);
     return data;
   }, []);
@@ -236,6 +244,7 @@ export function App() {
       if (q.cumulative) params.set('cumulative', '1');
       const data = await api<UsageResponse>(`/api/usage?${params.toString()}`, undefined, { signal });
       setClaudeAccounts(data.claude_accounts);
+      setAntigravityAccounts(data.antigravity_accounts);
       setResidualName(data.residual_label);
       setUsage(data);
     } finally {

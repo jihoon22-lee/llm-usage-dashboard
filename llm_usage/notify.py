@@ -195,15 +195,16 @@ def _window(row):
 
 
 def _label(row):
-    """The same names the dashboard shows (bucketName/quotaLabel in web/format.js)."""
-    from .claude_accounts import family
+    """The same names the dashboard shows (bucketName/quotaLabel in format.ts)."""
+    from .antigravity_accounts import is_antigravity
+    from .db.schema import route_family
 
     bucket = row['bucket']
-    service = SERVICE.get(family(row['route']), row['route'])
-    # Several Claude accounts: 'Claude(Max 5x) 5시간'.
+    service = SERVICE.get(route_family(row['route']), row['route'])
+    # Several Claude/Antigravity accounts: 'Claude(Max 5x) 5시간', 'Antigravity(보조) 5시간 Gemini'.
     if row.get('account_label'):
         service += f"({row['account_label']})"
-    agy = AGY_BUCKET.fullmatch(bucket) if row['route'] == 'antigravity' else None
+    agy = AGY_BUCKET.fullmatch(bucket) if is_antigravity(row['route']) else None
     if agy:
         return (
             f"{service} {'5시간' if agy[3] == '5h' else '주간'} {'3rd party' if agy[1] == '3p' else 'Gemini'}"
@@ -214,7 +215,7 @@ def _label(row):
 
 
 def model_quota(row):
-    """A model's own window inside its service's shared one (modelQuota in web/format.js)."""
+    """A model's own window inside its service's shared one (modelQuota in format.ts)."""
     from .claude_accounts import FAMILY, family
 
     return (
@@ -233,17 +234,19 @@ def same_window(a, b, bucket):
 
 
 def other_accounts(rows, row):
-    """When one Claude account's window is exhausted, the other accounts' current value in
-    the same window ('Claude(Max 5x) 5시간 92.0%'), as on the dashboard. No recommendation."""
-    from .claude_accounts import FAMILY, UNKNOWN, family
+    """When one Claude or Antigravity account's window is exhausted, the other accounts'
+    current value in the same window, as on the dashboard. No recommendation."""
+    from .claude_accounts import UNKNOWN
+    from .db.schema import is_account_route, route_family
 
-    if family(row['route']) != FAMILY:
+    if not is_account_route(row['route']):
         return []
+    fam = route_family(row['route'])
     return [
         f"{_label(r)} {'사용 불가' if r.get('blocked_by') else format(r['remaining'], '.1f') + '%'}"
         for r in rows
         if r['route'] not in (row['route'], UNKNOWN)
-        and family(r['route']) == FAMILY
+        and route_family(r['route']) == fam
         and r['bucket'] == row['bucket']
         and r.get('status') == 'fresh'
         and r.get('remaining') is not None
@@ -427,6 +430,7 @@ def evaluate(store, notify, now=None, limits=None, spike=None, sources=None, mon
             )
         )
     if sources is not None:
+        from .antigravity_accounts import source_label as agy_source_label
         from .claude_accounts import source_label
 
         failing = previous.get('failing', {})
@@ -442,10 +446,13 @@ def evaluate(store, notify, now=None, limits=None, spike=None, sources=None, mon
             since = failing.setdefault(name, dict(since=now, sent=False))
             if not since['sent'] and now - since['since'] >= SOURCE_ERROR_MINUTES * 60:
                 since['sent'] = True
+                display = (
+                    agy_source_label(name, labels) if name.startswith('antigravity') else source_label(name, labels)
+                )
                 messages.append(
                     (
                         'source',
-                        f'{source_label(name, labels)} 수집 실패 지속',
+                        f'{display} 수집 실패 지속',
                         f"{SOURCE_ERROR_MINUTES}분 넘게 실패 · {source.get('detail') or ''}".strip(' ·'),
                     )
                 )

@@ -237,16 +237,17 @@ def main():
 
             serve(store, args.port, args.token_file)
             return
-        from .config import ended_routes
+        from .config import account_names, ended_routes
 
         ended = ended_routes(config)
+        names = account_names(config)
         if args.command == 'brief':
             from .notify import brief_line
 
-            print(brief_line(store.limits(ended=ended, names=config.get('claude_account_names'))))
+            print(brief_line(store.limits(ended=ended, names=names)))
             return
         if args.command == 'limits':
-            data = store.limits(ended=ended, names=config.get('claude_account_names'))
+            data = store.limits(ended=ended, names=names)
         else:
             from .pricing import load_pricing
 

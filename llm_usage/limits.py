@@ -18,9 +18,12 @@ from .providers.antigravity import (
     agy_app_limits,
     agy_app_servers,
     agy_quota_limits,
+    agy_zerosub_limits,
     poll_antigravity_app,
+    poll_antigravity_zerosub,
     read_agy_app,
     read_agy_quota,
+    zerosub_bucket,
 )
 from .providers.claude import (
     CLAUDE_SOURCES,
@@ -69,6 +72,7 @@ __all__ = [
     'agy_app_limits',
     'agy_app_servers',
     'agy_quota_limits',
+    'agy_zerosub_limits',
     'claude_account',
     'claude_cli_version',
     'claude_contexts',
@@ -83,6 +87,7 @@ __all__ = [
     'go_limits',
     'mark_ended',
     'poll_antigravity_app',
+    'poll_antigravity_zerosub',
     'poll_claude',
     'poll_claude_resources',
     'poll_codex_thread',
@@ -95,6 +100,7 @@ __all__ = [
     'record_codex_account',
     'retry_delay',
     'status_limits',
+    'zerosub_bucket',
 ]
 
 
@@ -296,10 +302,29 @@ def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
         else:
             tasks.append(('devin', lambda: poll_devin(store, settings)))
     if _want('antigravity'):
-        if 'antigravity' in ended:
-            mark_ended(store, 'antigravity-app')
-        else:
-            tasks.append(('antigravity', lambda: poll_antigravity_app(store, settings)))
+        from .antigravity_accounts import (
+            accounts as antigravity_contexts,
+            is_antigravity,
+            suffix as agy_suffix,
+        )
+
+        for route in sorted(r for r in ended if is_antigravity(r)):
+            mark_ended(
+                store,
+                route,
+                'antigravity-app' + agy_suffix(route),
+                'antigravity-zerosub' + agy_suffix(route),
+            )
+        active_agy = [acct for acct in antigravity_contexts(store, settings) if acct['route'] not in ended]
+        if 'antigravity' not in ended or active_agy:
+
+            def _poll_antigravity():
+                if active_agy:
+                    poll_antigravity_zerosub(store, settings, contexts=active_agy)
+                if 'antigravity' not in ended:
+                    poll_antigravity_app(store, settings)
+
+            tasks.append(('antigravity', _poll_antigravity))
     for route in ('codex', 'opencode-go'):
         if not _want(route):
             continue

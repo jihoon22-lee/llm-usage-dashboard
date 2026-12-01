@@ -262,7 +262,7 @@ def session_rows(cls, c, start, end, pricing=None, scope=None, ids=None, project
                 **dict.fromkeys(METRICS, 0),
             ),
         )
-        if r['route'] == 'claude-code' and r['account'] not in e['accounts']:
+        if r['route'] in ('claude-code', 'antigravity') and r['account'] not in e['accounts']:
             e['accounts'].append(r['account'])
         e['first_ts'] = min(e['first_ts'], r['first_ts'])
         e['last_ts'] = max(e['last_ts'], r['last_ts'])
@@ -666,7 +666,7 @@ def live_sources(store, c, now_ts):
     # not as a failing source; the quota stays visible through account/app polling.
     for source in sources:
         if (
-            (source['name'] in STATUS_LINE_SOURCES or source['name'].startswith('claude-code:'))
+            (source['name'] in STATUS_LINE_SOURCES or source['name'].startswith(('claude-code:', 'antigravity:')))
             and source['status'] == 'stale'
             and source.get('checked')
             and now_ts - source['checked'] > 86400

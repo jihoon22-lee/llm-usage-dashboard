@@ -62,6 +62,7 @@ def build(store, start, now, pricing=None, prices=None, ended=None, stored=None,
     `monthly_usd` is the month's time-weighted price, `list_usd` the price at its end."""
     from .insights import token_total
     from .reconciliation import RESIDUAL, held
+    from .antigravity_accounts import FAMILY as AGY_FAMILY, registry as agy_registry
     from .claude_accounts import FAMILY, registry
     from .reports import _accounts, _names, _totals, quota_covered_from, quota_rows, residual_share
 
@@ -96,9 +97,13 @@ def build(store, start, now, pricing=None, prices=None, ended=None, stored=None,
             quota_from = quota_covered_from(store, c, start.timestamp())
             use = quota_rows(c, quota_from, end.timestamp()) if quota_from < end.timestamp() else None
             _, names = _names(c)
-            # A further Claude account first seen after the month did not exist in it.
+            # Further Claude or Antigravity accounts first seen after the month did not exist in it.
             later = {
                 r['route'] for r in registry(c) if r['route'] != FAMILY and (r['first_seen'] or 0) >= end.timestamp()
+            } | {
+                r['route']
+                for r in agy_registry(c)
+                if r['route'] != AGY_FAMILY and (r['first_seen'] or 0) >= end.timestamp()
             }
     if (
         stored is not None

@@ -20,9 +20,11 @@ import {
   familyOf,
   fmt,
   formatDateTimeKst,
+  getAntigravityAccounts,
   getClaudeAccounts,
   levelOf,
   modelQuota,
+  multiAntigravity,
   multiClaude,
   partitionResources,
   percent,
@@ -181,7 +183,8 @@ function RouteCard({
   const common = activeRows.filter((r) => !modelQuota(r));
   const perModel = activeRows.filter((r) => modelQuota(r));
 
-  const agyFamilyGroups = route === 'antigravity' ? agyFamilies(common) : null;
+  const isAgy = familyOf(route) === 'antigravity';
+  const agyFamilyGroups = isAgy ? agyFamilies(common) : null;
   const primaryRows = agyFamilyGroups ? agyFamilyGroups.flatMap((g) => g.rows) : common;
 
   // Consolidate identical checked timestamp & uniform stale state to the card header
@@ -193,12 +196,12 @@ function RouteCard({
   const allPrimaryStale = primaryRows.length > 0 && primaryRows.every((r) => r.status === 'stale');
 
   const agyHint =
-    route === 'antigravity' && common.some((r) => r.status === 'stale')
+    isAgy && common.some((r) => r.status === 'stale')
       ? antigravityStaleHint(sources, Math.max(0, ...common.map((r) => r.checked || 0)) || null)
       : null;
 
   const tightestWindowLabel = tightest
-    ? route === 'antigravity' && agyBucket(tightest.bucket)
+    ? isAgy && agyBucket(tightest.bucket)
       ? `${agyBucket(tightest.bucket)!.family} ${agyBucket(tightest.bucket)!.window}`
       : bucketName(tightest)
     : '';
@@ -643,17 +646,25 @@ export function QuotaView({
     .sort((a, b) => (a.sec ?? Infinity) - (b.sec ?? Infinity))
     .slice(0, 6);
 
-  // Multi-Claude account grouping & cross-account availability hint
+  // Multi-account grouping & cross-account availability hint (Claude + Antigravity)
   const claudeRoutes = activeRoutes.filter((r) => familyOf(r) === 'claude-code');
-  const nonClaudeRoutes = activeRoutes.filter((r) => familyOf(r) !== 'claude-code');
+  const agyRoutes = activeRoutes.filter((r) => familyOf(r) === 'antigravity');
   const claudeAccounts = new Map(getClaudeAccounts().map((a) => [a.route, a]));
+  const agyAccounts = new Map(getAntigravityAccounts().map((a) => [a.route, a]));
   const isMultiClaudeGroup = multiClaude() && claudeRoutes.length > 1;
-  const healthyClaudeLabels = isMultiClaudeGroup
-    ? claudeRoutes
-        .map((r) => ({ route: r, avail: availability((byRoute.get(r) || []).filter((x) => !isArchivedRow(x))) }))
-        .filter((x) => x.avail && usable(x.avail) > low)
-        .map((x) => ({ route: x.route, label: claudeAccounts.get(x.route)?.label || serviceFull(x.route), rem: usable(x.avail!) }))
-    : [];
+  const isMultiAgyGroup = multiAntigravity() && agyRoutes.length > 1;
+  const groupedSet = new Set([
+    ...(isMultiClaudeGroup ? claudeRoutes : []),
+    ...(isMultiAgyGroup ? agyRoutes : []),
+  ]);
+  const ungroupedRoutes = activeRoutes.filter((r) => !groupedSet.has(r));
+  const healthyLabelsFor = (routes: string[], map: Map<string, { label: string }>) =>
+    routes
+      .map((r) => ({ route: r, avail: availability((byRoute.get(r) || []).filter((x) => !isArchivedRow(x))) }))
+      .filter((x) => x.avail && usable(x.avail) > low)
+      .map((x) => ({ route: x.route, label: map.get(x.route)?.label || serviceFull(x.route), rem: usable(x.avail!) }));
+  const healthyClaudeLabels = isMultiClaudeGroup ? healthyLabelsFor(claudeRoutes, claudeAccounts) : [];
+  const healthyAgyLabels = isMultiAgyGroup ? healthyLabelsFor(agyRoutes, agyAccounts) : [];
 
   const handleDeleteResource = async (res: ResourceRow) => {
     setDeletingId(res.id);
@@ -779,8 +790,51 @@ export function QuotaView({
           </section>
         )}
 
+        {isMultiAgyGroup && (
+          <section className="card p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[14px] font-semibold">Google / Antigravity ({agyRoutes.length}개 계정)</h2>
+                <p className="text-[11px] text-[var(--muted)]">
+                  다중 계정의 한도와 사용 가능한 계정을 함께 비교합니다.
+                </p>
+              </div>
+              {healthyAgyLabels.length > 0 && (
+                <span className="badge badge-ok">
+                  여유 계정: {healthyAgyLabels.map((h) => `${h.label} (${percent(h.rem)})`).join(', ')}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {agyRoutes.map((route) => {
+                const rows = byRoute.get(route) || [];
+                const acct = agyAccounts.get(route);
+                const homeText = claudeAccountHomeText(acct);
+                const avail = availability(rows.filter((x) => !isArchivedRow(x)));
+                const others = healthyAgyLabels.filter((h) => h.route !== route);
+                const note =
+                  avail && usable(avail) <= low && others.length > 0
+                    ? `다른 계정(${others.map((o) => `${o.label} ${percent(o.rem)}`).join(', ')})에 여유 한도가 있습니다.`
+                    : undefined;
+                return (
+                  <RouteCard
+                    key={route}
+                    route={route}
+                    rows={rows}
+                    low={low}
+                    now={now}
+                    sources={limits.sources}
+                    subtitle={homeText ? `인증 위치: ${homeText}` : undefined}
+                    extraNote={note}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {(!isMultiClaudeGroup ? activeRoutes : nonClaudeRoutes).map((route) => (
+          {ungroupedRoutes.map((route) => (
             <RouteCard
               key={route}
               route={route}

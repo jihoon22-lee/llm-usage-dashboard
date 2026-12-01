@@ -156,6 +156,44 @@ def claude_target(environ=None):
     return f'claude-code@{tag}.json', native_account(account_file)
 
 
+def antigravity_target(directory, environ=None):
+    """(inbox file name, hashed account) for the Antigravity home this process uses.
+
+    The default home keeps antigravity.json; an alternate ANTIGRAVITY_HOME or a
+    Paseo zerosub HOME writing to the user's shared status inbox writes
+    antigravity@<home tag>.json so two accounts never overwrite each other's quota."""
+    environ = os.environ if environ is None else environ
+    explicit = environ.get('ANTIGRAVITY_HOME')
+    home_raw = explicit or environ.get('HOME')
+    home = Path(home_raw) if home_raw else Path.home()
+    account = None
+    try:
+        data = json.loads((home / '.gemini/antigravity-cli/antigravity-oauth-token').read_text())
+        email = data.get('id_token_email') if isinstance(data, dict) else None
+        if isinstance(email, str) and '@' in email and len(email.strip()) <= 254:
+            account = hashlib.sha256(
+                json.dumps(['antigravity', email.strip().lower()], sort_keys=True, separators=(',', ':')).encode()
+            ).hexdigest()
+    except (OSError, ValueError, TypeError):
+        account = None
+    alternate = bool(explicit)
+    if not alternate:
+        try:
+            import pwd
+
+            login_home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+            resolved_home = home.resolve()
+            resolved_dir = Path(directory).resolve()
+            if resolved_home != login_home and resolved_dir.is_relative_to(login_home):
+                alternate = True
+        except (ImportError, KeyError, OSError, ValueError):
+            pass
+    if not alternate:
+        return 'antigravity.json', account
+    tag = hashlib.sha256(str(home).encode()).hexdigest()[:12]
+    return f'antigravity@{tag}.json', account
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--route', choices=['claude-code', 'antigravity'], required=True)
@@ -166,9 +204,9 @@ def main():
     try:
         data = json.loads(raw)
         safe = sanitize(args.route, data)
-        name, account = claude_target() if args.route == 'claude-code' else (args.route + '.json', None)
+        name, account = claude_target() if args.route == 'claude-code' else antigravity_target(directory)
         if name is None:
-            raise ValueError('unidentified Claude home')
+            raise ValueError('unidentified account home')
         payload = dict(route=args.route, checked=time.time(), data=safe)
         if account:
             payload['account'] = account

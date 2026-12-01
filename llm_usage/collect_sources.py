@@ -179,8 +179,8 @@ def collect_antigravity_tokens(store, settings):
 
 
 def status_files(folder):
-    """(path, base route) of every status-line file; Claude homes other than the
-    default write claude-code@<home tag>.json."""
+    """(path, base route) of every status-line file; alternate Claude and Antigravity
+    homes write <route>@<home tag>.json."""
     folder = Path(folder)
     found = [(folder / 'claude-code.json', 'claude-code'), (folder / 'antigravity.json', 'antigravity')]
     try:
@@ -189,6 +189,11 @@ def status_files(folder):
             for p in sorted(folder.glob('claude-code@*.json'))
             if re.fullmatch(r'claude-code@[0-9a-f]{12}\.json', p.name)
         ]
+        found += [
+            (p, 'antigravity')
+            for p in sorted(folder.glob('antigravity@*.json'))
+            if re.fullmatch(r'antigravity@[0-9a-f]{12}\.json', p.name)
+        ]
     except OSError:
         pass
     return [(p, route) for p, route in found if p.exists()]
@@ -196,21 +201,36 @@ def status_files(folder):
 
 def status_route(store, c, path, route, data):
     """The quota route a status line reports for; None when its account is unknown."""
-    if route != 'claude-code':
+    if route not in ('claude-code', 'antigravity'):
         return route
     key = data.get('account')
+    default_name = route + '.json'
     if isinstance(key, str) and re.fullmatch('[0-9a-f]{64}', key):
-        from .claude_accounts import route_for
+        if route == 'claude-code':
+            from .claude_accounts import route_for
 
-        primary = store.state(c, 'claude_primary_account')
-        if primary or key in (store.state(c, 'claude_accounts:unbound-keys', []) or []):
+            primary_key, unbound_key, table = (
+                'claude_primary_account',
+                'claude_accounts:unbound-keys',
+                'claude_accounts',
+            )
+        else:
+            from .antigravity_accounts import route_for
+
+            primary_key, unbound_key, table = (
+                'antigravity_primary_account',
+                'antigravity_accounts:unbound-keys',
+                'antigravity_accounts',
+            )
+        primary = store.state(c, primary_key)
+        if primary or key in (store.state(c, unbound_key, []) or []):
             return route_for(key, primary)
-        known = c.execute('SELECT route FROM claude_accounts WHERE account_key=?', (key,)).fetchone()
+        known = c.execute(f'SELECT route FROM {table} WHERE account_key=?', (key,)).fetchone()
         if known:
             return known[0]
-        return 'claude-code' if path.name == 'claude-code.json' else None
+        return route if path.name == default_name else None
     # Older wrappers did not identify the account; only the default home's file is used.
-    return 'claude-code' if path.name == 'claude-code.json' else None
+    return route if path.name == default_name else None
 
 
 def collect_status(store, settings):
@@ -221,8 +241,8 @@ def collect_status(store, settings):
     ended = ended_routes(settings)
     for folder in settings.get('status_inboxes', []):
         for path, base in status_files(folder):
-            # A Claude file names its account only inside (see status_route).
-            route = None if base == 'claude-code' else base
+            # Multi-account files name their account only inside (see status_route).
+            route = None if base in ('claude-code', 'antigravity') else base
             try:
                 data = json.loads(path.read_text())
                 with store.connect() as c:
@@ -261,7 +281,7 @@ def collect_status(store, settings):
                     # never read is no account's (the default home's is the original account's).
                     if route is None:
                         route = store.state(c, 'status_route:' + str(path)) or (
-                            'claude-code' if path.name == 'claude-code.json' else None
+                            base if path.name == base + '.json' else None
                         )
                     if route is None:
                         continue
@@ -358,10 +378,10 @@ def write_summaries(store, settings):
     """Opt-in (statusline_summary: true): the one-line quota summary the status-line
     wrapper appends below the tool's own line. Inboxes the service cannot write
     (Windows homes under the read-only sandbox) are skipped."""
-    from .config import ended_routes
+    from .config import account_names, ended_routes
     from .notify import brief_line
 
-    line = brief_line(store.limits(ended=ended_routes(settings), names=settings.get('claude_account_names')))
+    line = brief_line(store.limits(ended=ended_routes(settings), names=account_names(settings)))
     for folder in settings.get('status_inboxes', []):
         try:
             path = Path(folder)

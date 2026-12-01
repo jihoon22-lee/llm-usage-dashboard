@@ -115,7 +115,8 @@ def _streams(c, start, end):
     'codex' and 'codex-local'); each sees the same exhaustion. Use the stream that observed
     the bucket longest in the week, the account poll on a tie as quota_history prefers it,
     so an account poll that stopped early in the week does not hide the readings after it."""
-    from .claude_accounts import account_source
+    from .antigravity_accounts import account_source as agy_account_source, is_antigravity
+    from .claude_accounts import account_source, is_claude
 
     since = {r[0]: r[1] for r in c.execute('SELECT route,since FROM resource_accounts')}
     streams = {}
@@ -125,8 +126,11 @@ def _streams(c, start, end):
         (start, end),
     ).fetchall():
         points = _points(c, route, bucket, source, start, end, since.get(route))
+        canonical = (
+            account_source(route) if is_claude(route) else agy_account_source(route) if is_antigravity(route) else route
+        )
         streams.setdefault((route, bucket), []).append(
-            ((_use(points, start, end)[0], source == account_source(route), n, source), points)
+            ((_use(points, start, end)[0], source == canonical, n, source), points)
         )
     chosen = []
     for (route, bucket), items in sorted(streams.items()):
@@ -136,36 +140,43 @@ def _streams(c, start, end):
 
 
 def _names(c):
-    """The provider's own bucket label and, with several Claude accounts, account names."""
+    """The provider's own bucket label and, with several Claude or Antigravity accounts, account names."""
 
     def label(route, bucket):
         row = c.execute('SELECT data FROM state WHERE key=?', ('label:' + route + ':' + bucket,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    from .antigravity_accounts import describe as describe_antigravity
     from .claude_accounts import describe
 
     accounts = describe(c)
-    names = {a['route']: a['label'] for a in accounts} if any(a['route'] != 'claude-code' for a in accounts) else {}
+    agy_accounts = describe_antigravity(c)
+    names = {}
+    if any(a['route'] != 'claude-code' for a in accounts):
+        names.update({a['route']: a['label'] for a in accounts})
+    if any(a['route'] != 'antigravity' for a in agy_accounts):
+        names.update({a['route']: a['label'] for a in agy_accounts})
     return label, names
 
 
 def _accounts(c, usage):
-    """Several Claude accounts: Claude Code by account (계정 미확인 included, so the parts
-    add up to the service), with the plan names of the moment; the page and the notification
-    show the names set in the dashboard. None with one account."""
+    """Several Claude or Antigravity accounts: each split by account (계정 미확인 included for
+    Claude, so the parts add up to the service), with the names of the moment; None with one account."""
     from .claude_accounts import UNKNOWN
 
     _, names = _names(c)
-    return [
+    rows = [
         dict(
             account=e['account'],
             label='계정 미확인' if e['account'] == UNKNOWN else names.get(e['account']),
             tokens=e['tokens'],
             cost=e['cost'],
         )
-        for e in usage.get('claude_split') or []
+        for split in (usage.get('claude_split') or [], usage.get('antigravity_split') or [])
+        for e in split
         if e['tokens']
-    ] or None
+    ]
+    return rows or None
 
 
 def exhaustions(c, start, end):
@@ -595,8 +606,15 @@ def summary(report, residual_label=None, names=None):
         for r in report['routes'][:5]
     ]
     if report.get('accounts'):
+        from .antigravity_accounts import is_antigravity
+
         named = lambda a: (names or {}).get(a['account']) or a.get('label') or '계정'
-        lines.append('Claude 계정별 ' + ' · '.join(f"{named(a)} {tokens(a['tokens'])}" for a in report['accounts']))
+        claude_accts = [a for a in report['accounts'] if not is_antigravity(a['account'])]
+        agy_accts = [a for a in report['accounts'] if is_antigravity(a['account'])]
+        if claude_accts:
+            lines.append('Claude 계정별 ' + ' · '.join(f"{named(a)} {tokens(a['tokens'])}" for a in claude_accts))
+        if agy_accts:
+            lines.append('Antigravity 계정별 ' + ' · '.join(f"{named(a)} {tokens(a['tokens'])}" for a in agy_accts))
     if report.get('projects'):
         lines.append(
             '상위 프로젝트 ' + ' · '.join(f"{p['project']} {tokens(p['tokens'])}" for p in report['projects'][:3])

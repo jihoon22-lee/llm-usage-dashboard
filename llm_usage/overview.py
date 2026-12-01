@@ -359,6 +359,11 @@ def _subscription_facts(prices, usage, month):
         tokens.pop('claude-code', None)
         for part in usage['claude_split']:
             tokens[part['account']] = part['tokens']
+    if usage.get('antigravity_split') is not None:
+        # Several Antigravity accounts: each is its own subscription, as the usage tab values them.
+        tokens.pop('antigravity', None)
+        for part in usage['antigravity_split']:
+            tokens[part['account']] = part['tokens']
     missing = {gap['route'] for gap in usage.get('unavailable_routes') or []}
     for route, price in sorted((prices or {}).items()):
         if price and not tokens.get(route):

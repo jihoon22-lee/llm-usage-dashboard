@@ -63,6 +63,7 @@ class LimitsResponse(TypedDict, total=False):
     now: float
     history_days: int
     claude_accounts: list[dict[str, Any]]
+    antigravity_accounts: list[dict[str, Any]]
     resources: dict[str, Any]
     quota_policies: dict[str, Any]
     stale_seconds: int
@@ -124,6 +125,7 @@ class UsageResponse(TypedDict, total=False):
     project_month: dict[str, Any] | None
     residual_label: str
     claude_accounts: list[dict[str, Any]]
+    antigravity_accounts: list[dict[str, Any]]
     insights: dict[str, Any]
     sessions: list[dict[str, Any]]
     sessions_total: int
