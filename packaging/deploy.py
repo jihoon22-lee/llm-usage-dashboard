@@ -248,25 +248,53 @@ def current_release(root=RELEASE_ROOT):
 
 
 def switch(target, root=RELEASE_ROOT):
-    """Point root/current at target atomically and record it in the history."""
+    """Point root/current at target atomically."""
     link = root / 'current'
     staging = root / 'current.new'
     if staging.is_symlink() or staging.exists():
         staging.unlink()
     os.symlink(target, staging)
     os.replace(staging, link)
+
+
+def record_health(target, status, root=RELEASE_ROOT):
     with (root / 'history').open('a') as handle:
-        handle.write(f'{int(time.time())} {target.name}\n')
+        handle.write(f'{int(time.time())} {target.name} {status}\n')
+
+
+def running_release(target, database):
+    # Seed an upgraded installation from the actual running units. Legacy link
+    # history also includes failed starts and --prepare, so cannot establish health.
+    for name in ('llm-usage.service', 'llm-usage-collector.service'):
+        pid = unit(name, 'MainPID')
+        if not pid.isdigit() or int(pid) <= 0:
+            return False
+        try:
+            if not (Path('/proc') / pid / 'cwd').samefile(target):
+                return False
+        except OSError:
+            return False
+    return healthy() and 0 <= time.time() - heartbeat(database) <= 180
 
 
 def previous_release(root=RELEASE_ROOT):
     """The release that was current before the present one, if it still exists."""
     current = current_release(root)
     try:
-        names = [line.split()[1] for line in (root / 'history').read_text().splitlines() if line.strip()]
+        lines = (root / 'history').read_text().splitlines()
     except OSError:
         return None
-    for name in reversed(names):
+    seen = set()
+    for line in reversed(lines):
+        fields = line.split()
+        if len(fields) != 3:
+            continue
+        _, name, status = fields
+        if name in seen:
+            continue
+        seen.add(name)
+        if status != 'healthy':
+            continue
         candidate = root / 'releases' / name
         if candidate != current and candidate.is_dir():
             return candidate
@@ -363,9 +391,13 @@ def checks():
 
 def deploy_release(target, rollback_to, label, database):
     before = (started('llm-usage.service'), started('llm-usage-collector.service'))
+    if rollback_to is not None and running_release(rollback_to, database):
+        record_health(rollback_to, 'healthy')
+    record_health(target, 'pending')
     switch(target)
     problem = restart(*before, database)
     if problem is None:
+        record_health(target, 'healthy')
         prune()
         print(f'배포 완료: {label} (릴리스 {target.name[:12]})')
         return True
@@ -374,6 +406,7 @@ def deploy_release(target, rollback_to, label, database):
         switch(rollback_to)
         if problem != 'denied':
             restored = restart(started('llm-usage.service'), started('llm-usage-collector.service'), database)
+            record_health(rollback_to, 'failed' if restored else 'healthy')
     if problem == 'denied':
         sys.exit(
             '재시작 권한이 없어 릴리스를 되돌렸습니다. sudo .venv/bin/python packaging/system_update.py --owner $USER 를 먼저 실행하세요.'

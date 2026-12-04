@@ -45,6 +45,14 @@ with sync_playwright() as p:
     for path in cached_urls:
         assert path in allowed, f'Non-statistics endpoint leaked to offline cache: {path}'
 
+    # An overview copy remains labelled after the live limits response. Switching
+    # to the live quota view drops the indicator even though the old copy is kept.
+    page.route('**/api/overview', lambda route: route.abort())
+    page.locator('#tab-overview').click()
+    expect(page.locator('#updated')).to_contain_text('오프라인 사본')
+    page.locator('#tab-quota').click()
+    expect(page.locator('#updated')).not_to_contain_text('오프라인 사본')
+
     assert not errors, errors
     browser.close()
 print('React privacy & strict CSP check passed')

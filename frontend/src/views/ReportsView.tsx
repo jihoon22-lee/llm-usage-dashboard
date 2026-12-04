@@ -12,6 +12,7 @@ import {
   ROUTE_NAMES,
   serviceFull,
   total,
+  settlementPrice,
   usd,
   when,
 } from '../lib/format';
@@ -404,8 +405,8 @@ export function ReportsView({
                 ]
               : []),
             ...reports.months.map((m) => {
-              const subs = (m.subscriptions || []).filter((s) => s.monthly_usd > 0);
-              const price = subs.reduce((acc, s) => acc + s.monthly_usd, 0) || null;
+              const subs = m.subscriptions || [];
+              const price = settlementPrice(subs);
               const priced = subs.filter((s) => s.value != null);
               const value = priced.length ? priced.reduce((acc, s) => acc + (s.value || 0), 0) : null;
               return {

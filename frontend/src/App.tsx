@@ -125,12 +125,11 @@ export function App() {
   const [limits, setLimits] = useState<LimitsResponse | null>(null);
   const [usage, setUsage] = useState<UsageResponse | null>(null);
   const [reports, setReports] = useState<ReportsResponse | null>(null);
-  const [reportCalendar, setReportCalendar] = useState<NonNullable<UsageResponse['calendar']>>([]);
+  const [reportCalendar, setReportCalendar] = useState<Pick<UsageResponse, 'calendar'> | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const [offlineSince, setOfflineSince] = useState(0);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
@@ -184,13 +183,6 @@ export function App() {
     mq?.addEventListener?.('change', onChange);
     return () => mq?.removeEventListener?.('change', onChange);
   }, [themeMode, accent]);
-
-  // Offline event listener
-  useEffect(() => {
-    const sync = () => setOfflineSince(getOfflineSince());
-    window.addEventListener('llm-data-source-change', sync);
-    return () => window.removeEventListener('llm-data-source-change', sync);
-  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -264,7 +256,7 @@ export function App() {
         fetchReportsOnly(signal),
         api<Pick<UsageResponse, 'calendar'>>('/api/usage?period=7d&sections=insights', undefined, { signal }),
       ]);
-      setReportCalendar(data.calendar || []);
+      setReportCalendar(data);
     },
     [fetchReportsOnly]
   );
@@ -284,7 +276,6 @@ export function App() {
           reports ? Promise.resolve() : fetchReportsOnly(ac.signal),
         ]);
       else if (view === 'reports') await Promise.all([fetchReports(ac.signal), fetchLimits(ac.signal)]);
-      setOfflineSince(getOfflineSince());
     } catch (e) {
       if (!ac.signal.aborted) {
         setError(String((e as Error)?.message || e));
@@ -390,6 +381,13 @@ export function App() {
   }, [selectView, openSettings, handleManualRefresh, handleToggleTheme]);
 
   const currentStats = view === 'usage' && usage ? usage : limits;
+  const offlineSince = getOfflineSince(
+    limits,
+    view === 'overview' ? overview : null,
+    view === 'usage' ? usage : null,
+    view === 'reports' || (view === 'usage' && usageSubTab === 'efficiency') ? reports : null,
+    view === 'reports' ? reportCalendar : null,
+  );
   const collectedAt = currentStats?.collected_at ?? overview?.collected_at ?? null;
   const allSources = currentStats?.sources || [];
   const problems = sourceProblems(allSources);
@@ -486,7 +484,7 @@ export function App() {
 
         {view === 'reports' && (
           <Suspense fallback={<ViewFallback />}>
-            <ReportsView reports={reports} calendar={reportCalendar} />
+            <ReportsView reports={reports} calendar={reportCalendar?.calendar || []} />
           </Suspense>
         )}
 

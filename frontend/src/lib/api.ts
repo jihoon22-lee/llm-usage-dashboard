@@ -17,16 +17,18 @@ export const OFFLINE_PATHS = new Set([
 ]);
 
 let csrfToken = '';
-let offlineSince = 0;
+const savedAt = new WeakMap<object, number>();
 let offlineCacheReady: Promise<Cache> | null = null;
 let offlineCacheEpoch = 0;
 
-export function getOfflineSince(): number {
-  return offlineSince;
-}
-
-export function resetOfflineState(): void {
-  offlineSince = 0;
+/** The oldest cached response still rendered by this view, in milliseconds. */
+export function getOfflineSince(...responses: (object | null | undefined)[]): number {
+  let oldest = 0;
+  for (const response of responses) {
+    const saved = response && savedAt.get(response);
+    if (saved && (!oldest || saved < oldest)) oldest = saved;
+  }
+  return oldest;
 }
 
 export function cacheablePath(path: string, origin = typeof location !== 'undefined' ? location.origin : 'https://localhost'): boolean {
@@ -94,7 +96,6 @@ export async function clearStatisticsCache(): Promise<void> {
     await caches.delete(OFFLINE_CACHE);
   }
   offlineCacheReady = null;
-  offlineSince = 0;
 }
 
 // Purge any legacy non-statistics entries on startup.
@@ -180,10 +181,7 @@ export async function api<T>(
         msg + (isWrite ? ' 서버 처리 결과는 확인하지 못했습니다. 저장·수집 상태를 확인한 뒤 다시 시도하세요.' : '')
       );
     }
-    offlineSince = offlineSince ? Math.min(offlineSince, copy.saved) : copy.saved;
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('llm-data-source-change'));
-    }
+    if (copy.data && typeof copy.data === 'object') savedAt.set(copy.data, copy.saved);
     return copy.data;
   } finally {
     if (timer) clearTimeout(timer);
@@ -192,7 +190,6 @@ export async function api<T>(
   }
 
   if (response.ok && !isWrite && cacheablePath(path)) {
-    offlineSince = 0;
     await keepCopy(path, data);
   }
   if (response.status === 403 && isWrite && !retried) {

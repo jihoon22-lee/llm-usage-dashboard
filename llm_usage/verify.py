@@ -17,7 +17,7 @@ from .devin import checkpoint_of as _checkpoint_of, model_name as _model_name
 from .sqlite_ro import open_readonly
 from .store import identity as _identity
 
-VERIFY_FORMAT = 3
+VERIFY_FORMAT = 4
 
 
 def reconcile(path, cfg):
@@ -58,7 +58,8 @@ def failed(result):
 def partial(result):
     """A successful comparison may still have unreadable or uncollected evidence."""
     return bool(
-        any(
+        (result.get('antigravity') or {}).get('account_conflicts', 0)
+        or any(
             (result.get(s) or {}).get(k, 0)
             for s in ('codex_original', 'claude', 'opencode', 'aside')
             for k in (
@@ -341,10 +342,11 @@ def _antigravity(path, settings):
         except (OSError, sqlite3.Error):
             errors += 1
     original, duplicates, conflicts = _original_requests(observations)
-    missing = wrong = alias_errors = matched = 0
+    missing = wrong = alias_errors = matched = account_mismatches = account_conflicts = 0
     used = set()
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as c:
         c.execute('BEGIN')
+        c.row_factory = sqlite3.Row
         for ids, values, timestamp in original.values():
             mapped = dict(
                 c.execute(
@@ -367,11 +369,19 @@ def _antigravity(path, settings):
                 continue
             used.add(key)
             actual = c.execute(
-                "SELECT uncached_input,cached_input,output,cache_creation,reasoning,ts FROM events WHERE id=? AND route='antigravity'",
+                "SELECT e.uncached_input,e.cached_input,e.output,e.cache_creation,e.reasoning,e.ts,e.account,"
+                "r.id AS request_id,json_extract(r.data,'$.account') AS owner,"
+                "json_extract(r.data,'$.account_conflict') AS account_conflict FROM events e "
+                "LEFT JOIN antigravity_requests r ON r.id=e.id WHERE e.id=? AND e.route='antigravity'",
                 (key,),
             ).fetchone()
+            if actual and actual['account_conflict']:
+                account_conflicts += 1
             if actual is None:
                 missing += 1
+            elif actual['request_id'] is None or actual['account'] != actual['owner']:
+                account_mismatches += 1
+                wrong += 1
             elif tuple(actual[:5]) != values or abs(actual[5] - timestamp) > 1e-6:
                 wrong += 1
             else:
@@ -386,6 +396,8 @@ def _antigravity(path, settings):
         output_split_errors=split_errors,
         missing_events=missing,
         mismatched_events=wrong,
+        account_mismatches=account_mismatches,
+        account_conflicts=account_conflicts,
         alias_errors=alias_errors,
         retained_without_current_source=len(retained - used),
         matched_requests=matched,

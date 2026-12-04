@@ -183,14 +183,16 @@ def _month(store):
     if not months:
         return None
     month = months[0]
-    subs = [s for s in month.get('subscriptions') or [] if s.get('monthly_usd')]
+    subs = month.get('subscriptions') or []
     priced = [s for s in subs if s.get('value') is not None]
-    price = sum(s['monthly_usd'] for s in subs)
+    price = (
+        sum(s['monthly_usd'] for s in subs) if subs and all(s.get('monthly_usd') is not None for s in subs) else None
+    )
     value = sum(s['value'] for s in priced) if priced else None
     return dict(
         month=month['month'],
         partial=month.get('partial', False),
-        price=price or None,
+        price=price,
         value=value,
         ratio=value / price if value is not None and price else None,
         subscriptions=[
