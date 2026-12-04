@@ -15,7 +15,7 @@ from .store import KST
 KEEP = 12
 # Bumped when what a settlement holds changes, so the stored months are rebuilt once.
 # 2: account boundaries also constrain the month's quota exhaustion counts.
-MONTH_FORMAT = 3
+MONTH_FORMAT = 4
 
 
 def month_start(now):
@@ -66,23 +66,47 @@ def build(store, start, now, pricing=None, prices=None, ended=None, stored=None,
     from .claude_accounts import FAMILY, registry
     from .reports import _accounts, _names, _totals, quota_covered_from, quota_rows, residual_share
 
+    from .subscriptions import clean_history, segments
+
     end = shift(start, 1)
     day = lambda d: d.strftime('%Y-%m-%d')
-    if stored is not None:
-        prices, gone = (
-            {s['route']: s.get('list_usd', s['monthly_usd']) for s in stored.get('subscriptions') or []},
-            set(),
-        )
-        history = stored.get('price_history')
-    else:
-        prices, gone = active_prices(start, prices, ended)
-    from .subscriptions import clean_history
-
-    history = {route: entries for route, entries in clean_history(history).items() if route in prices}
+    prices, gone = active_prices(start, prices, ended)
+    history = clean_history(history)
+    settled_prices = {
+        s['route']: s.get('list_usd', s['monthly_usd']) for s in (stored or {}).get('subscriptions') or []
+    }
     span = dict(
         period='custom', start=day(start), end=day(end - timedelta(days=1)), pricing=pricing, now=now, origins=False
     )
     with held():
+        with store.connect() as c:
+            secondary = {
+                row['route']: row['first_seen']
+                for family, rows in ((FAMILY, registry(c)), (AGY_FAMILY, agy_registry(c)))
+                for row in rows
+                if row['route'] != family
+            }
+        # A later discovery or a new backfilled line proves use, but not the historic price.
+        evidence_only = {r for r, first in secondary.items() if first >= end.timestamp()}
+        if stored is not None:
+            evidence_only.update(secondary.keys() - settled_prices.keys())
+            evidence_only.difference_update(settled_prices)
+        historic_prices = {}
+        for route in evidence_only:
+            entries = history.get(route)
+            historic_prices[route] = (
+                segments(prices.get(route), entries, start.timestamp(), end.timestamp())[-1][2] if entries else None
+            )
+        if stored is not None:
+            prices = settled_prices.copy()
+            history = {
+                **{r: h for r, h in history.items() if r in evidence_only},
+                **(stored.get('price_history') or {}),
+            }
+            gone = set()
+        prices.update(historic_prices)
+        gone.difference_update(historic_prices)
+        history = {r: h for r, h in history.items() if r in prices}
         usage = store.usage(
             group='route', sections='core', subscriptions=prices, ended=gone, price_history=history, **span
         )
@@ -97,14 +121,6 @@ def build(store, start, now, pricing=None, prices=None, ended=None, stored=None,
             quota_from = quota_covered_from(store, c, start.timestamp())
             use = quota_rows(c, quota_from, end.timestamp()) if quota_from < end.timestamp() else None
             _, names = _names(c)
-            # Further Claude or Antigravity accounts first seen after the month did not exist in it.
-            later = {
-                r['route'] for r in registry(c) if r['route'] != FAMILY and (r['first_seen'] or 0) >= end.timestamp()
-            } | {
-                r['route']
-                for r in agy_registry(c)
-                if r['route'] != AGY_FAMILY and (r['first_seen'] or 0) >= end.timestamp()
-            }
     if (
         stored is not None
         and stored.get('quota_use') is not None
@@ -136,8 +152,8 @@ def build(store, start, now, pricing=None, prices=None, ended=None, stored=None,
         )
         for s in usage.get('subscriptions') or []
         if (s['monthly_usd'] is not None or s['period_tokens'])
-        and s['route'] not in later
-        # A rebuild settles the same subscriptions as the first time.
+        and (s['route'] not in evidence_only or s['period_tokens'])
+        # Existing settlement lines retain their prices; secondary accounts can add evidenced use.
         and (stored is None or s['route'] in prices)
     ]
     top = sorted((r for r in models['rows'] if r['model'] != RESIDUAL), key=lambda r: -token_total(r))[:5]

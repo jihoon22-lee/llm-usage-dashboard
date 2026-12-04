@@ -19,12 +19,12 @@ from llm_usage import (
     simulator,
     statusline,
 )
-from llm_usage.antigravity import collect_databases
-from llm_usage.collect import collect_status, model_provider
+from llm_usage.antigravity import collect_database, collect_databases
+from llm_usage.collect import collect_local, collect_status, model_provider
 from llm_usage.db.migrations import SCHEMA_VERSION, current_version
 from llm_usage.providers.antigravity import agy_zerosub_limits, poll_antigravity_zerosub, zerosub_bucket
 from llm_usage.store import KST, Store
-from llm_usage.verify import _antigravity as verify_antigravity
+from llm_usage.verify import _alias, _antigravity as verify_antigravity
 from llm_usage.webapp import create_app
 
 
@@ -57,9 +57,10 @@ def _write_convo_db(path, entries):
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as c, c:
-        c.execute('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)')
-        c.execute('CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)')
-        for idx, (req_id, ts, model_name, inp, cached, out, reason) in enumerate(entries, start=1):
+        c.execute('CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)')
+        c.execute('CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, metadata BLOB)')
+        next_idx = c.execute('SELECT COALESCE(MAX(idx), 0) + 1 FROM steps').fetchone()[0]
+        for idx, (req_id, ts, model_name, inp, cached, out, reason) in enumerate(entries, start=next_idx):
             usage_pb = (
                 _uint(1, 100 + idx)
                 + _uint(2, inp)
@@ -172,6 +173,135 @@ class AntigravityMultiAccountTests(unittest.TestCase):
         agy_accounts._identities.clear()
         ctxs = agy_accounts.accounts(self.store, self.settings, now=1_796_120_100)
         self.assertEqual([c['route'] for c in ctxs], [self.r_second])
+
+    def test_login_switch_preserves_known_requests_and_verifies_projection(self):
+        convos = self.main_home / '.gemini/antigravity-cli/conversations'
+        original_id = _alias(24, 'message', b'original')
+        later_id = _alias(24, 'message', b'later')
+        entry = ('original', 1_796_120_000, 'gemini-test', 1000, 200, 400, 100)
+        _write_convo_db(convos / 'original.db', [entry])
+        collect_database(self.store, convos / 'original.db', model_provider)
+        with self.store.connect() as c:
+            self.assertIsNone(c.execute('SELECT account FROM events').fetchone()[0])
+        collect_databases(self.store, self.settings, model_provider)
+        _write_oauth(self.main_home, 'secondary@example.com')
+        _write_convo_db(convos / 'original.db', [('later', *entry[1:])])
+        collect_databases(self.store, self.settings, model_provider)
+        with self.store.connect() as c:
+            owners = dict(c.execute('SELECT id,account FROM events'))
+        self.assertEqual(owners, {original_id: 'antigravity', later_id: self.r_second})
+        self.assertEqual(verify_antigravity(self.store.path, self.settings)['account_conflicts'], 0)
+        # A differently owned copy supplies conflicting ownership evidence.
+        _write_convo_db(self.zs_home / '.gemini/antigravity-cli/conversations/copy.db', [entry])
+        collect_databases(self.store, self.settings, model_provider)
+        verified = verify_antigravity(self.store.path, self.settings)
+        self.assertEqual((verified['matched_requests'], verified['account_conflicts']), (2, 1))
+        with self.store.connect() as c:
+            c.execute('UPDATE events SET account=? WHERE id=?', (self.r_second, original_id))
+        self.assertEqual(verify_antigravity(self.store.path, self.settings)['account_mismatches'], 1)
+
+    def test_two_paseo_main_ids_use_their_own_caches_in_either_order(self):
+        other = self.root / 'other'
+        _write_oauth(other, 'third@example.com')
+        for home, used in ((self.main_home, 10), (other, 80)):
+            folder = home / '.paseo/zerosub'
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'state.json').write_text(
+                json.dumps({'accounts': [dict(id='antigravity-main', family='antigravity', kind='main')]})
+            )
+            (folder / 'usage.json').write_text(
+                json.dumps(
+                    {
+                        'antigravity-main': dict(
+                            fetchedAt='2026-12-01T10:34:00Z',
+                            windows=[dict(id='agy-gemini-models-5-hour', usedPercent=used)],
+                        )
+                    }
+                )
+            )
+        for i, homes in enumerate(((self.main_home, other), (other, self.main_home))):
+            store = Store(self.root / f'order-{i}.db')
+            poll_antigravity_zerosub(store, dict(homes=list(map(str, homes))), now=1_796_122_000)
+            with store.connect() as c:
+                remaining = dict(
+                    c.execute(
+                        'SELECT a.account_key,l.remaining FROM antigravity_accounts a JOIN limits l ON l.route=a.route'
+                    )
+                )
+            self.assertEqual(remaining, {self.k_primary: 90, agy_accounts.account_key('third@example.com'): 20})
+
+    def test_malformed_paseo_state_is_reported_and_codex_poll_continues(self):
+        state = self.paseo_dir / 'zerosub/state.json'
+        for malformed in ([], {'accounts': {}}, None):
+            state.write_text(json.dumps(malformed))
+            with patch.object(limits, '_poll_codex_or_opencode') as codex, patch.object(limits, 'poll_antigravity_app'):
+                limits.poll_limits(self.store, self.settings, targets=['antigravity', 'codex'], include_slow=False)
+                codex.assert_called_once()
+            with self.store.connect() as c:
+                self.assertEqual(
+                    c.execute("SELECT status FROM sources WHERE name='antigravity-zerosub-state'").fetchone()[0],
+                    'error',
+                )
+        with patch('llm_usage.devin.collect_databases') as devin:
+            collect_local(self.store, {**self.settings, 'sources': []})
+            devin.assert_called_once()
+        with self.store.connect() as c:
+            self.assertIsNotNone(self.store.state(c, 'last_local'))
+        state.write_text('{"accounts":[]}')
+        agy_accounts.accounts(self.store, self.settings)
+        with self.store.connect() as c:
+            self.assertEqual(
+                c.execute("SELECT status FROM sources WHERE name='antigravity-zerosub-state'").fetchone()[0], 'ok'
+            )
+
+    def test_late_account_usage_is_settled_without_assuming_its_current_price(self):
+        start = datetime(2026, 11, 1, tzinfo=KST)
+        now = datetime(2026, 12, 3, tzinfo=KST).timestamp()
+        agy_accounts.accounts(self.store, self.settings, now)
+        with self.store.connect() as c:
+            self.store.event(
+                c,
+                'late',
+                start.timestamp() + 3600,
+                'Google',
+                'antigravity',
+                'gemini-test',
+                dict(uncached_input=1600),
+                account=self.r_second,
+            )
+        prices = {self.r_second: 20}
+        for prior in (None, {'subscriptions': []}):
+            month = monthly.build(self.store, start, now, prices=prices, stored=prior)
+            row = next(r for r in month['subscriptions'] if r['route'] == self.r_second)
+            self.assertEqual(
+                (row['tokens'], row['monthly_usd'], row['list_usd'], row['ratio']), (1600, None, None, None)
+            )
+
+            with self.store.connect() as c:
+                self.store.save_state(c, 'month:2026-11', month)
+            summary = overview._month(self.store)
+            self.assertIsNone(summary['price'])
+            self.assertEqual(summary['subscriptions'][0]['tokens'], 1600)
+            history = {self.r_second: [dict(until=now, usd=12)]}
+            priced = monthly.build(self.store, start, now, prices=prices, stored=prior, history=history)
+            self.assertEqual(priced['subscriptions'][0]['monthly_usd'], 12)
+
+    def test_legacy_id_only_home_keeps_its_route_when_another_paseo_uses_the_same_id(self):
+        aid = self.zs_home.name
+        (self.zs_home / agy_accounts.AUTH_RELATIVE).unlink()
+        (self.paseo_dir / 'zerosub/state.json').write_text('{"accounts":[]}')
+        legacy = agy_accounts.account_key(('zerosub-home', aid))
+        old_route = agy_accounts.route_for(legacy, None)
+        with self.store.connect() as c:
+            c.execute("INSERT INTO antigravity_accounts VALUES (?,?,1,1,'{}')", (old_route, legacy))
+        first = agy_accounts.accounts(self.store, self.settings)
+        self.assertIn(old_route, [ctx['route'] for ctx in first])
+        other = self.root / 'other'
+        (other / '.paseo/zerosub/homes' / aid).mkdir(parents=True)
+        contexts = agy_accounts.accounts(self.store, dict(homes=[str(other), str(self.main_home)]))
+        routes = {ctx['home']['path']: ctx['route'] for ctx in contexts}
+        self.assertEqual(routes[str(self.zs_home)], old_route)
+        self.assertNotEqual(routes[str(other / '.paseo/zerosub/homes' / aid)], old_route)
 
     def test_conversation_collection_and_verification_split_accounts(self):
         now = datetime(2026, 12, 1, 12, 0, tzinfo=KST).timestamp()

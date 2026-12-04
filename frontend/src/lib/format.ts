@@ -253,6 +253,16 @@ export function kstToday(now = Date.now()): string {
   }).format(new Date(now));
 }
 
+export function settlementPrice(subscriptions: { monthly_usd: number | null }[]): number | null {
+  if (!subscriptions.length) return null;
+  let total = 0;
+  for (const row of subscriptions) {
+    if (row.monthly_usd == null) return null;
+    total += row.monthly_usd;
+  }
+  return total;
+}
+
 export function usd(v: number | null | undefined): string {
   if (v == null) return '—';
   return '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 });

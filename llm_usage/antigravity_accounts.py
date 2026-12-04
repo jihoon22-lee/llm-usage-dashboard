@@ -100,10 +100,12 @@ def _zerosub_accounts(paseo_dir):
     state_file = Path(paseo_dir) / 'zerosub' / 'state.json'
     try:
         data = json.loads(state_file.read_text())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return []
+    if not isinstance(data, dict) or not isinstance(data.get('accounts'), list):
+        raise ValueError('invalid zerosub accounts')
     entries = []
-    for acct in data.get('accounts') or []:
+    for acct in data['accounts']:
         if not isinstance(acct, dict) or acct.get('family') != FAMILY:
             continue
         aid = acct.get('id')
@@ -127,7 +129,7 @@ def _zerosub_accounts(paseo_dir):
     return entries
 
 
-def home_candidates(settings):
+def home_candidates(settings, errors=None):
     """Default home first, then configured, zerosub-managed and Windows homes."""
     found = []
     configured_linux_roots = []
@@ -200,10 +202,15 @@ def home_candidates(settings):
         allowed_roots = [os.path.realpath(r) for r in configured_linux_roots]
         for paseo_dir in paseo_dirs(settings):
             paseo_real = os.path.realpath(paseo_dir)
-            zs_accounts = _zerosub_accounts(paseo_dir)
+            try:
+                zs_accounts = _zerosub_accounts(paseo_dir)
+            except (OSError, ValueError):
+                if errors is not None:
+                    errors.append(paseo_dir)
+                zs_accounts = None
             by_real = {}
             main_entry = None
-            for entry in zs_accounts:
+            for entry in zs_accounts or []:
                 if entry['kind'] == 'main' and not entry['home']:
                     main_entry = entry
                 elif entry['home']:
@@ -211,11 +218,13 @@ def home_candidates(settings):
                         by_real[os.path.realpath(entry['home'])] = entry
                     except (OSError, ValueError):
                         pass
-            if main_entry:
-                default_home = next((h for h in found if h['kind'] == 'default'), None)
-                if default_home is not None:
-                    default_home['zerosub_id'] = default_home['zerosub_id'] or main_entry['id']
-                    default_home['zerosub_email_key'] = default_home['zerosub_email_key'] or main_entry['email_key']
+            main_home = next((h for h in found if os.path.realpath(Path(h['path']) / '.paseo') == paseo_real), None)
+            if main_home is None and settings.get('paseo_home'):
+                main_home = next((h for h in found if h['kind'] == 'default'), None)
+            if main_home is not None and zs_accounts is not None:
+                main_home['paseo_dir'] = paseo_dir
+                main_home['zerosub_id'] = main_entry['id'] if main_entry else 'antigravity-main'
+                main_home['zerosub_email_key'] = (main_entry or {}).get('email_key')
             homes_dir = paseo_dir / 'zerosub' / 'homes'
             try:
                 subdirs = sorted(homes_dir.glob('antigravity-*'))
@@ -234,6 +243,7 @@ def home_candidates(settings):
                         path=str(folder),
                         auth_file=folder / AUTH_RELATIVE,
                         kind='zerosub',
+                        paseo_dir=paseo_dir,
                         name=folder.name,
                         zerosub_id=(entry or {}).get('id') or folder.name,
                         zerosub_email_key=(entry or {}).get('email_key'),
@@ -253,6 +263,7 @@ def home_candidates(settings):
                         path=str(folder),
                         auth_file=folder / AUTH_RELATIVE,
                         kind='zerosub',
+                        paseo_dir=paseo_dir,
                         name=folder.name,
                         zerosub_id=entry['id'],
                         zerosub_email_key=entry['email_key'],
@@ -264,12 +275,18 @@ def home_candidates(settings):
             real = os.path.realpath(home['path'])
         except (OSError, ValueError):
             continue
+        refs = []
+        if home.get('paseo_dir') and home.get('zerosub_id'):
+            refs.append((home['paseo_dir'], home['zerosub_id'], home['zerosub_email_key']))
         existing = unique.get(real)
         if existing is None:
+            home['cache_refs'] = refs
             unique[real] = home
         else:
+            existing['cache_refs'].extend(refs)
             if not existing.get('zerosub_id') and home.get('zerosub_id'):
                 existing['zerosub_id'] = home['zerosub_id']
+                existing['paseo_dir'] = home['paseo_dir']
             if not existing.get('zerosub_email_key') and home.get('zerosub_email_key'):
                 existing['zerosub_email_key'] = home['zerosub_email_key']
     return list(unique.values())
@@ -326,9 +343,12 @@ def inspect(home):
     key, auth_method, expires, has_token = identity_of(home.get('auth_file'))
     if key is None and home.get('zerosub_email_key'):
         key = home['zerosub_email_key']
+    legacy_key = None
     if key is None and home.get('kind') == 'zerosub' and home.get('zerosub_id'):
-        key = account_key(('zerosub-home', home['zerosub_id']))
+        legacy_key = account_key(('zerosub-home', home['zerosub_id']))
+        key = account_key(('zerosub-home', os.path.realpath(home['paseo_dir']), home['zerosub_id']))
     info = {k: v for k, v in home.items() if k != 'zerosub_email_key'}
+    info['legacy_key'] = legacy_key
     info.update(key=key, auth_method=auth_method, expires=expires, has_token=has_token)
     return info
 
@@ -366,12 +386,41 @@ def bind_primary(store, c, homes):
     return primary
 
 
+def _retain_legacy_home_keys(store, c, homes):
+    # Pre-directory-scoping fallback keys contained only the zerosub ID. Reuse one
+    # for its sole identifiable home, and remember that binding if another home appears.
+    groups = {}
+    for home in homes:
+        if home['legacy_key']:
+            groups.setdefault(home['legacy_key'], []).append(home)
+    for legacy, matches in groups.items():
+        state_key = 'antigravity-legacy-home:' + legacy
+        bound = store.state(c, state_key)
+        if (
+            bound is None
+            and len(matches) == 1
+            and c.execute('SELECT 1 FROM antigravity_accounts WHERE account_key=?', (legacy,)).fetchone()
+        ):
+            bound = matches[0]['key']
+            store.save_state(c, state_key, bound)
+        for home in matches:
+            if home['key'] == bound:
+                home['key'] = legacy
+
+
 def accounts(store, settings, now=None):
     """Discovered Antigravity account contexts; updates the antigravity_accounts registry."""
     now = now or time.time()
-    homes = [inspect(h) for h in home_candidates(settings)]
+    errors = []
+    homes = [inspect(h) for h in home_candidates(settings, errors)]
     contexts = []
     with store.connect() as c:
+        source = 'antigravity-zerosub-state'
+        if errors:
+            store.source_changed(c, source, 'error', f'Paseo 계정 상태 파일 읽기 또는 형식 오류 {len(errors)}개')
+        elif c.execute('SELECT 1 FROM sources WHERE name=?', (source,)).fetchone():
+            store.source_changed(c, source, 'ok', 'Paseo 계정 탐색 완료')
+        _retain_legacy_home_keys(store, c, homes)
         primary = bind_primary(store, c, homes)
         groups = {}
         for home in homes:
@@ -396,6 +445,14 @@ def accounts(store, settings, now=None):
                     key=key,
                     home=best,
                     homes=members,
+                    cache_refs=sorted(
+                        {
+                            (directory, aid)
+                            for h in members
+                            for directory, aid, email_key in h['cache_refs']
+                            if email_key is None or email_key == key
+                        }
+                    ),
                     zerosub_ids=zerosub_ids,
                     auth_method=auth_method,
                 )

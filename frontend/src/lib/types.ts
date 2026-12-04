@@ -261,8 +261,8 @@ export interface OverviewMonthSummary {
   subscriptions: {
     route: string;
     label?: string | null;
-    monthly_usd: number;
-    list_usd?: number;
+    monthly_usd: number | null;
+    list_usd?: number | null;
     value: number | null;
     ratio: number | null;
     tokens: number | null;
@@ -567,8 +567,8 @@ export interface MonthlyReport {
   subscriptions?: {
     route: string;
     label?: string | null;
-    monthly_usd: number;
-    list_usd?: number;
+    monthly_usd: number | null;
+    list_usd?: number | null;
     value: number | null;
     ratio: number | null;
     tokens: number | null;

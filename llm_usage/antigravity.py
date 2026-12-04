@@ -18,7 +18,7 @@ from .sqlite_ro import open_readonly
 from .store import TOKENS, identity, model_effort
 
 # 2: requests carry their conversation as an opaque session identity.
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 # APIProvider descriptors identify the maker even when a model uses an unnamed placeholder.
 API_MAKERS = {24: 'Google', 26: 'Anthropic', 31: 'OpenAI'}
 
@@ -204,7 +204,7 @@ def save_request(store, c, aliases, record):
     key = min(keys | set(aliases))
     previous = []
     conflict = False
-    for old in keys:
+    for old in sorted(keys):
         row = c.execute('SELECT data,conflict FROM antigravity_requests WHERE id=?', (old,)).fetchone()
         if row:
             previous.append(json.loads(row['data']))
@@ -231,12 +231,20 @@ def save_request(store, c, aliases, record):
     best['ts'] = min(row['ts'] for row in candidates)
     # The conversation of any copy names the session; copies share the conversation file name.
     best['session'] = best.get('session') or next((row['session'] for row in candidates if row.get('session')), None)
-    record_acct = record.get('account')
-    best_acct = best.get('account')
-    if record_acct and (not best_acct or (best_acct == 'antigravity' and record_acct != 'antigravity')):
-        best['account'] = record_acct
-    else:
-        best['account'] = best_acct or next((row.get('account') for row in candidates if row.get('account')), None)
+    # Ownership is first observed per request, independently of the best token snapshot.
+    # A login change can replay the entire conversation under the new home identity.
+    owners = [row for row in candidates if row.get('account')]
+    if owners:
+        owner = owners[0]
+        best['account'] = owner['account']
+        best['account_source'] = owner.get('account_source') or next(
+            (r['account_source'] for r in owners if r['account'] == owner['account'] and r.get('account_source')), None
+        )
+        best['account_conflict'] = any(row.get('account_conflict') for row in previous) or any(
+            row['account'] != owner['account'] and row.get('account_source') != best['account_source']
+            for row in owners[1:]
+        )
+        conflict |= best['account_conflict']
     if best['model'] == 'unknown':
         known = [row for row in candidates if row['model'] != 'unknown' and row['model_enum'] == best['model_enum']]
         if known:
@@ -321,7 +329,7 @@ def collect_database(store, path, provider_for, account=None):
         if (
             state.get('version') == PARSER_VERSION
             and state.get('signature') == before
-            and (state.get('account') or 'antigravity') == (account or 'antigravity')
+            and state.get('account') == account
         ):
             return state['stats']
         models = {}
@@ -331,6 +339,7 @@ def collect_database(store, path, provider_for, account=None):
         # Each conversation is its own database file named by the conversation ID; keep only a hash.
         session = 'agy-' + identity('antigravity-conversation', Path(path).stem)[:24]
         c.execute('DELETE FROM import_errors WHERE source=?', (key,))
+        source_id = identity('antigravity-db', os.path.realpath(path))
         with closing(open_readonly(path)) as src:
             src.execute('BEGIN')
             for idx, raw in src.execute('SELECT idx,data FROM gen_metadata'):
@@ -354,6 +363,7 @@ def collect_database(store, path, provider_for, account=None):
                     record['session'] = session
                     if account:
                         record['account'] = account
+                        record['account_source'] = source_id
                     if record['provider'] == 'Unknown':
                         record['provider'] = API_MAKERS.get(record['api_provider'], 'Unknown')
                     save_request(store, c, aliases, record)

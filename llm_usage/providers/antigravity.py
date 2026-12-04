@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+from pathlib import Path
 import re
 import socket
 import time
@@ -344,7 +345,7 @@ def poll_antigravity_zerosub(store, settings, contexts=None, now=None):
         except (OSError, ValueError):
             continue
         if isinstance(parsed, dict):
-            usage_data.update(parsed)
+            usage_data[paseo_dir] = parsed
     if not usage_data:
         return 0
     if contexts is None:
@@ -355,15 +356,21 @@ def poll_antigravity_zerosub(store, settings, contexts=None, now=None):
         route = ctx['route']
         if route in ended:
             continue
-        candidates = list(ctx.get('zerosub_ids') or [])
-        if route == 'antigravity' and 'antigravity-main' not in candidates:
-            candidates.append('antigravity-main')
-        entry = next((usage_data[cid] for cid in candidates if cid in usage_data), None)
-        if entry is None:
-            continue
-        with store.connect() as c:
-            if agy_zerosub_limits(store, c, route, entry, now, account_key=ctx.get('key')):
-                updated += 1
+        references = set(ctx['cache_refs'])
+        # For discovery-disabled installations the explicit default home still has its own cache.
+        if not references and settings.get('antigravity_discover_homes') is False:
+            for home in ctx['homes']:
+                directory = Path(home['path']) / '.paseo'
+                if home['kind'] == 'default' and settings.get('paseo_home'):
+                    directory = Path(settings['paseo_home'])
+                references.add((directory, 'antigravity-main'))
+        entries = [usage_data[d][aid] for d, aid in sorted(references) if aid in usage_data.get(d, {})]
+        if entries:
+            with store.connect() as c:
+                received = 0
+                for entry in entries:
+                    received += agy_zerosub_limits(store, c, route, entry, now, account_key=ctx.get('key'))
+                updated += bool(received)
     return updated
 
 

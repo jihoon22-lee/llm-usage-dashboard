@@ -39,6 +39,7 @@ import {
   serviceFull,
   shortId,
   total,
+  settlementPrice,
   usd,
   when,
 } from '../lib/format';
@@ -1466,12 +1467,12 @@ export function UsageView({
                     if (!selectedMonth || subs.length === 0) {
                       return <p className="text-[12px] text-[var(--muted)]">해당 월의 구독 정산 기록이 없습니다.</p>;
                     }
-                    const totalPrice = subs.reduce((acc, s) => acc + (s.monthly_usd || 0), 0);
+                    const totalPrice = settlementPrice(subs);
                     const pricedSubs = subs.filter((s) => s.value != null);
                     const totalValue = pricedSubs.length
                       ? pricedSubs.reduce((acc, s) => acc + (s.value || 0), 0)
                       : null;
-                    const totalRatio = totalValue != null && totalPrice > 0 ? totalValue / totalPrice : null;
+                    const totalRatio = totalValue != null && totalPrice != null && totalPrice > 0 ? totalValue / totalPrice : null;
 
                     return (
                       <div className="space-y-2.5">
