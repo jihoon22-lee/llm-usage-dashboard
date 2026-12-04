@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink, X } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, getOfflineSince } from '../lib/api';
 import {
   compact,
   fmt,
@@ -83,6 +83,9 @@ export function SessionDrawer({ sessionId, onClose }: { sessionId: string | null
       <div className="max-h-[75vh] overflow-y-auto p-5 space-y-5">
         {loading && <p className="text-[13px] text-[var(--muted)]">세션 상세를 불러오는 중…</p>}
         {error && <p className="text-[13px] text-[var(--low)]">{error}</p>}
+        {data && !loading && getOfflineSince(data) > 0 && (
+          <p className="text-[13px] text-[var(--muted)]">오프라인 사본 · {when(getOfflineSince(data) / 1000)}</p>
+        )}
         {data && !loading && (
           <>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -256,6 +259,9 @@ export function ProjectDrawer({
       <div className="max-h-[75vh] overflow-y-auto p-5 space-y-5">
         {loading && <p className="text-[13px] text-[var(--muted)]">불러오는 중…</p>}
         {error && <p className="text-[13px] text-[var(--low)]">{error}</p>}
+        {data && !loading && getOfflineSince(data) > 0 && (
+          <p className="text-[13px] text-[var(--muted)]">오프라인 사본 · {when(getOfflineSince(data) / 1000)}</p>
+        )}
         {data && !loading && (
           <>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">

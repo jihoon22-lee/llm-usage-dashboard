@@ -2,6 +2,10 @@
 
 ## 미출시
 
+- Antigravity 로그인 전환 뒤에도 이미 수집한 요청의 소유 계정을 보존합니다. 여러 Paseo 홈에 같은 로컬 ID가 있어도 한도를 홈별로 읽고, 손상된 계정 목록은 진단에 표시하면서 다른 제공사의 수집을 계속합니다.
+- 나중에 발견한 계정의 과거 사용량을 해당 월 정산에 포함합니다. 당시 구독료 근거가 부족하면 구독료와 합산 배수를 미확인으로 표시합니다.
+- 롤백은 기동 상태를 확인한 릴리스에서 대상을 선택합니다. 화면에서 실시간 통계와 오프라인 사본을 함께 표시할 때도 사본 시각을 유지합니다.
+
 - **다중 Antigravity 계정(Paseo zerosub 포함) 사용량 · 한도 · 구독 효율 지원:**
   - 기본 홈과 `~/.paseo/zerosub/homes/antigravity-*`(또는 `antigravity_homes`)를 자동 탐색해 각 홈의 대화 DB 요청을 계정 경로(`antigravity`, `antigravity:<키 앞 12자>`)로 귀속하고 일일 원본 대조까지 함께 검증합니다. 이메일·토큰·zerosub 표시 이름은 저장하지 않고 해시된 불투명 키만 보관합니다.
   - Paseo zerosub의 로컬 한도 캐시(`~/.paseo/zerosub/usage.json`)를 읽기 전용으로 수신(`antigravity-zerosub:<…>`)하고 상태줄 래퍼도 별도 홈을 `antigravity@<태그>.json`으로 분리해, headless/Paseo 환경에서도 계정별 5시간·주간 한도(Gemini / 3rd party)를 표시합니다.
