@@ -118,6 +118,7 @@ class BuiltinTableTests(unittest.TestCase):
             'gpt-6.2-astra': (8, 0.4, 40),
             'gpt-6-sol': (2, 0.2, 10),
             'gemini-4-neon': (3, 0.15, 15),
+            'gemini-4-hydrogen-tiered-high': (1.5, 0.075, 7.5),
             'gemini-4-argon-trial': (2, 0.1, 10),
             'gemini-3.1-pro-low': (2, 0.2, 12),
             'gemini-3.8-flash-n': (0.75, 0.075, 3.75),

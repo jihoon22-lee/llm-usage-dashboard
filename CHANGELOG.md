@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- Gemini 4 Hydrogen과 Antigravity의 `gemini-4-hydrogen-tiered-high` 기록에 100만 토큰당 입력 $1.50, 캐시 읽기 $0.075, 출력 $7.50을 적용합니다. [Google 표준 단가](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen)
+
 ## 0.16.4 — 2026-12-04
 
 - Antigravity 로그인 전환 뒤에도 이미 수집한 요청의 소유 계정을 보존합니다. 여러 Paseo 홈에 같은 로컬 ID가 있어도 한도를 홈별로 읽고, 손상된 계정 목록은 진단에 표시하면서 다른 제공사의 수집을 계속합니다.
