@@ -236,6 +236,8 @@ class DeployRollbackTests(unittest.TestCase):
     def outcome(self, restarts, rollback_to=Path('/r/releases/0123456789abcdef')):
         with (
             patch.object(deploy, 'switch') as switch,
+            patch.object(deploy, 'running_release', return_value=False),
+            patch.object(deploy, 'record_health'),
             patch.object(deploy, 'started', return_value=1),
             patch.object(deploy, 'restart', side_effect=restarts),
             self.assertRaises(SystemExit) as stopped,
