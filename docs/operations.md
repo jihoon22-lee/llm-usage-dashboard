@@ -11,8 +11,8 @@ journalctl -u llm-usage.service -u llm-usage-collector.service --since '10 minut
 웹 health만으로 수집 성공을 판단하지 않습니다. collector heartbeat와 소스별 상태를 확인합니다.
 
 ```bash
-llm-usage doctor          # 사람이 읽는 줄 단위 출력
-llm-usage doctor --json   # 점검 결과를 JSON 객체 하나로 출력
+.venv/bin/llm-usage doctor          # 사람이 읽는 줄 단위 출력
+.venv/bin/llm-usage doctor --json   # 점검 결과를 JSON 객체 하나로 출력
 ```
 
 `doctor`는 설치 상태를 한 번에 읽기 전용으로 점검합니다. 설정 파일, DB 크기·WAL·빈 페이지, 스키마 버전(코드와 다르면 경고), collector heartbeat(상태 화면과 같은 `stale_seconds` 기준), 일일 백업·원본 대조의 시각과 성공 여부·실패 시 오류 종류, `error` 상태인 수집 소스 이름, 데이터 디렉터리의 디스크 여유 공간, 두 유닛의 `systemctl show` 상태(ActiveState·SubState·NRestarts·Result)를 각각 정상·경고·문제·미확인으로 표시합니다. 기록이 없거나 읽지 못한 값은 0이나 정상으로 채우지 않고 미확인 또는 경고로 표시하며, 소스 상세 문구·오류 메시지·인증정보는 출력하지 않습니다. DB를 만들거나 마이그레이션하지 않고(`mode=ro`) sudo도 쓰지 않습니다. `systemctl`을 쓸 수 없거나 유닛이 없으면 미확인으로 두고 실패로 보지 않습니다. 종료 코드는 모두 정상(미확인만 있어도)일 때 0, 경고가 있으면 1, 문제가 있으면 2입니다.
@@ -92,7 +92,7 @@ rollback은 DB를 복구하지 않습니다. 0.16.4는 변환된 DB에서 기동
 
 첫 수집에서 보관 중인 주간 리포트와 월간 정산의 한도 활용을 새 기준으로 다시 계산합니다. 리포트와 정산은 기간이 끝나고 25분 뒤에 확정됩니다.
 
-배포 후 `llm-usage doctor`로 스키마 버전, 수집기 heartbeat, 백업과 원본 대조 상태를 한 번에 확인할 수 있습니다. 일일 요약 알림은 기본으로 꺼져 있으며 설정의 알림 항목에서 선택합니다.
+배포 후 `.venv/bin/llm-usage doctor`로 스키마 버전, 수집기 heartbeat, 백업과 원본 대조 상태를 한 번에 확인할 수 있습니다. 일일 요약 알림은 기본으로 꺼져 있으며 설정의 알림 항목에서 선택합니다.
 
 ## 0.16.4 업데이트
 
