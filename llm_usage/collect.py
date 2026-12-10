@@ -708,8 +708,8 @@ def run(settings, once=False):
 
                     current = time.time()
                     local = with_local(settings)
-                    # Three steps that fail apart: a broken one is named and never keeps the
-                    # other two, or collection, from running.
+                    # Four steps that fail apart: a broken one is named and never keeps the
+                    # others, or collection, from running.
                     try:
                         from .signals import usage_spike
 
@@ -734,7 +734,7 @@ def run(settings, once=False):
                     except Exception as exc:
                         log_exception('notify_evaluate', exc)
                         notify_failure(store, exc)
-                    # The weekly and monthly checks read the same supplements.
+                    # The weekly, daily and monthly checks read the same supplements.
                     with held():
                         try:
                             from .reports import ensure_report, summary as report_summary
@@ -758,6 +758,21 @@ def run(settings, once=False):
                         except Exception as exc:
                             log_exception('weekly report', exc)
                             notify_failure(store, exc, '주간 리포트 생성')
+                        try:
+                            from .config import account_names
+                            from .daily import ensure_daily
+
+                            ensure_daily(
+                                store,
+                                local.get('notify'),
+                                current,
+                                load_pricing(local),
+                                local.get('project_aliases'),
+                                account_names(local),
+                            )
+                        except Exception as exc:
+                            log_exception('daily summary', exc)
+                            notify_failure(store, exc, '일일 요약 생성')
                         try:
                             from .monthly import ensure_months
 

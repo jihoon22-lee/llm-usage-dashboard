@@ -31,9 +31,10 @@ EVENTS = {
     'budget': '프로젝트 예산',
     'report': '주간 리포트',
     'unused': '초기화 전 남은 한도',
+    'daily': '일일 요약',
 }
 # Events that stay off until turned on in the settings.
-OFF_BY_DEFAULT = {'unused'}
+OFF_BY_DEFAULT = {'unused', 'daily'}
 SOURCE_ERROR_MINUTES = 30
 COLLECTOR_GAP_MINUTES = 10
 STATE_KEY = 'notify:state'
@@ -465,8 +466,9 @@ def evaluate(store, notify, now=None, limits=None, spike=None, sources=None, mon
 OUTBOX_KEY = 'notify:outbox'
 LOG_KEY = 'notify:log'
 LOG_KEEP = 50
-# Held or failed messages are retried until they expire; a weekly report stays useful longer.
-OUTBOX_TTL = {'report': 7 * 86400}
+# Held or failed messages are retried until they expire; a weekly report stays useful longer,
+# a daily summary not past the next day's one.
+OUTBOX_TTL = {'report': 7 * 86400, 'daily': 20 * 3600}
 DEFAULT_TTL = 24 * 3600
 MAX_ATTEMPTS = 6
 # More held messages than this are sent as one digest when quiet hours end.
@@ -523,8 +525,9 @@ def deliver(store, notify, messages, now):
     queue = fresh + sending
     if not queue:
         return []
-    # A weekly report's body is its content, so it is sent whole instead of as a digest line.
-    held = [m for m in fresh if m['attempts'] == 0 and m['kind'] != 'report']
+    # A weekly report's or daily summary's body is its content, so it is sent whole instead
+    # of as a digest line.
+    held = [m for m in fresh if m['attempts'] == 0 and m['kind'] not in ('report', 'daily')]
     if len(held) > DIGEST_OVER:
         digest = dict(
             kind='digest',

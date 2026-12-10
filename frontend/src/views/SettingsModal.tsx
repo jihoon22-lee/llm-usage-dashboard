@@ -17,6 +17,7 @@ const NOTIFY_EVENT_LABELS: Record<string, string> = {
   budget: '프로젝트 예산',
   report: '주간 리포트',
   unused: '초기화 전 남은 한도',
+  daily: '일일 요약',
 };
 
 export function SettingsModal({
