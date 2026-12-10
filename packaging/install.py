@@ -157,7 +157,9 @@ WatchdogSec=1800
 NotifyAccess=main
 ExecStart={PROJECT}/.venv/bin/llm-usage collect
 ReadWritePaths={data_dir} -{home}/.codex
-MemoryHigh=512M
+# The page cache of a DB that grows past 1 GB counts here too; below this the collector
+# is reclaimed and slowed instead of stopped (MemoryMax).
+MemoryHigh=768M
 MemoryMax=1024M
 Nice=10
 '''

@@ -341,7 +341,7 @@ class ReliabilityTests(unittest.TestCase):
             patch('llm_usage.collect.poll_limits'),
             patch('llm_usage.collect.collect_local'),
             patch('llm_usage.backup.backup_now', side_effect=backup),
-            patch('llm_usage.verify.reconcile', side_effect=reconcile),
+            patch('llm_usage.reconcile_job.run_reconcile', side_effect=lambda db, cfg, **_: reconcile(db, cfg)),
             patch('llm_usage.collect.time.time', side_effect=lambda: clock[0]),
             patch('llm_usage.collect.time.sleep', side_effect=sleep),
         ):

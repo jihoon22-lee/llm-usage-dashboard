@@ -4,7 +4,7 @@
 Run once with sudo after updating the code:
   sudo .venv/bin/python packaging/system_update.py --owner YOUR_USER
 
-- collector unit: Restart=always, WatchdogSec=1800, NotifyAccess=main
+- collector unit: Restart=always, WatchdogSec=1800, NotifyAccess=main, MemoryHigh=768M
 - /etc/sudoers.d/llm-usage: the owner may restart only these two units without a
   password, so packaging/deploy.py can reload new code without an interactive sudo
 - --release: both units run from ~<owner>/.local/lib/llm-usage/current with the
@@ -36,7 +36,7 @@ COLLECTOR = UNITS / 'llm-usage-collector.service'
 PROJECT = Path(__file__).resolve().parents[1]
 SUDOERS = Path('/etc/sudoers.d/llm-usage')
 BACKUPS = Path('/var/backups/llm-usage')
-COLLECTOR_SETTINGS = {'Restart': 'always', 'WatchdogSec': '1800', 'NotifyAccess': 'main'}
+COLLECTOR_SETTINGS = {'Restart': 'always', 'WatchdogSec': '1800', 'NotifyAccess': 'main', 'MemoryHigh': '768M'}
 # Written by packaging/deploy.py once a release's environment is complete.
 ENVIRONMENT_MARKER = 'ENVIRONMENT'
 

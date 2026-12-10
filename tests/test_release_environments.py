@@ -54,6 +54,7 @@ Restart=always
 WatchdogSec=1800
 NotifyAccess=main
 ExecStart={project}/.venv/bin/llm-usage collect
+MemoryHigh=768M
 '''
 GUNICORN_ARGUMENTS = (
     '--no-control-socket --workers 1 --threads 4 --timeout 120 --umask 0077 --bind 127.0.0.1:8766 '
@@ -320,6 +321,16 @@ class UnitUpdateTests(unittest.TestCase):
         self.assertEqual(update.service_value(self.collector.read_text(), 'WorkingDirectory'), str(self.current))
         self.run_update(['--checkout'])
         self.assertEqual((self.web.read_text(), self.collector.read_text()), self.originals)
+
+    def test_an_older_collector_unit_gets_the_higher_memory_threshold_in_place(self):
+        self.collector.write_text(
+            self.collector.read_text().replace('MemoryHigh=768M', 'MemoryHigh=512M\nMemoryMax=1024M')
+        )
+        self.run_update([])
+        text = self.collector.read_text()
+        self.assertEqual(update.service_value(text, 'MemoryHigh'), '768M')
+        self.assertEqual(text.count('MemoryHigh='), 1)
+        self.assertEqual(update.service_value(text, 'MemoryMax'), '1024M')
 
     def test_failed_check_after_the_restart_puts_the_previous_units_back(self):
         self.ready()

@@ -83,6 +83,11 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
         'unused_hours': 48,
     }
 
+    # The web and the collector start together. When one of them migrates the schema or
+    # creates the rollup, the other waits for it instead of failing its start; gunicorn
+    # stops a worker that has not booted within its 120 s timeout.
+    INIT_TIMEOUT = 90
+
     def __init__(self, path, thresholds=None, rollup=True):
         self.path = str(path)
         # Whole-hour aggregations read usage_hourly; False reads events (equivalence checks).
@@ -94,15 +99,15 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
         # gunicorn serves requests on several threads that share this Store.
         self._usage_lock = threading.Lock()
         Path(path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with self.connect() as c:
+        with self.connect(timeout=self.INIT_TIMEOUT) as c:
             c.execute('PRAGMA journal_mode=WAL')
             migrate(c)
         self._ensure_rollup()
         os.chmod(path, 0o600)
 
     @contextmanager
-    def connect(self):
-        c = sqlite3.connect(self.path, timeout=15)
+    def connect(self, timeout=15):
+        c = sqlite3.connect(self.path, timeout=timeout)
         c.row_factory = sqlite3.Row
         c.execute('PRAGMA synchronous=NORMAL')
         # REPLACE deletes the conflicting events row; only with recursive triggers does

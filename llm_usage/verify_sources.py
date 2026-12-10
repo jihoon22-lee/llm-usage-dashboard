@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -19,6 +20,48 @@ from .sqlite_ro import open_readonly
 from .store import identity, stamp
 
 VALUES = ('uncached_input', 'cached_input', 'output', 'cache_creation', 'reasoning')
+
+
+# The check keeps one entry per original request until it compares them with the DB: a
+# few hundred thousand of them. Slots and tuples for the small sets (a request names one
+# model and one session almost always) keep that to a fraction of dicts holding sets.
+class _CodexWant:
+    __slots__ = ('session', 'numbers', 'observed', 'models', 'accounts')
+
+    def __init__(self, session, numbers, observed, models, accounts):
+        self.session = session
+        self.numbers = numbers
+        self.observed = observed
+        self.models = models
+        self.accounts = accounts
+
+
+class _ClaudeWant:
+    __slots__ = ('numbers', 'observed', 'pairs', 'models', 'sessions', 'parent')
+
+    def __init__(self, numbers, observed, pairs, models, sessions, parent):
+        self.numbers = numbers
+        self.observed = observed
+        self.pairs = pairs
+        self.models = models
+        self.sessions = sessions
+        self.parent = parent
+
+
+def _one(value):
+    """A one-member set as a tuple; like a set, refuses an unhashable value (a malformed record)."""
+    hash(value)
+    return (value,)
+
+
+def _with(values, value):
+    hash(value)
+    return values if value in values else values + (value,)
+
+
+def _shared(value):
+    """One string object for the model and session names repeated across many records."""
+    return sys.intern(value) if type(value) is str else value
 
 
 def _counts():
@@ -85,7 +128,7 @@ def _codex(data, state, expected, conflicts):
         if not state.get('fork') or (ts or state['fork']) >= state['fork']:
             state['own_turn'] = True
             if payload.get('model'):
-                state['model'] = payload['model']
+                state['model'] = _shared(payload['model'])
     elif kind == 'token_usage_record':
         if not state.get('session') or not ts:
             return
@@ -112,25 +155,28 @@ def _codex(data, state, expected, conflicts):
             raise ValueError('inconsistent components')
         route = 'codex' if state['provider'] == 'openai' else 'codex:' + state['provider']
         key = identity('codex-response', route, rid)
-        session = identity(state['session'])
+        # The session of a file never changes once set: hash it once, share the string.
+        if 'session_key' not in state:
+            state['session_key'] = identity(state['session'])
+        session = state['session_key']
         observed = int(usage.get('reasoning_output_tokens') is not None)
-        if key in expected:
-            old = expected[key]
-            if old['session'] != session or old['numbers'] != numbers:
+        old = expected.get(key)
+        if old is not None:
+            if old.session != session or old.numbers != numbers:
                 conflicts.add(key)
             else:
-                old['observed'] = max(old['observed'], observed)
+                old.observed = max(old.observed, observed)
                 if state.get('model'):
-                    old['models'].add(state['model'])
+                    old.models = _with(old.models, state['model'])
                 if state.get('account'):
-                    old['accounts'].add(state['account'])
+                    old.accounts = _with(old.accounts, state['account'])
         else:
-            expected[key] = dict(
-                session=session,
-                numbers=numbers,
-                observed=observed,
-                models={state.get('model') or 'unknown'},
-                accounts={state['account']} if state.get('account') else set(),
+            expected[key] = _CodexWant(
+                session,
+                numbers,
+                observed,
+                _one(state.get('model') or 'unknown'),
+                _one(state['account']) if state.get('account') else (),
             )
 
 
@@ -202,31 +248,32 @@ def _claude(data, route, expected, bad_details):
             bad_details.add(key)
         if not any(numbers) and not owner and not children:
             continue
-        session = data.get('sessionId') or data.get('session_id')
-        if key not in expected:
-            expected[key] = dict(
-                numbers=numbers,
-                observed=observed,
-                pairs={pair} if pair else set(),
-                models={model},
-                sessions={session} if session else set(),
-                parent=owner,
+        model = _shared(model)
+        session = _shared(data.get('sessionId') or data.get('session_id'))
+        old = expected.get(key)
+        if old is None:
+            expected[key] = _ClaudeWant(
+                numbers,
+                observed,
+                _one(pair) if pair else (),
+                _one(model),
+                _one(session) if session else (),
+                owner,
             )
             continue
-        old = expected[key]
-        previous = old['numbers']
+        previous = old.numbers
         if numbers[3] > previous[3]:
-            old['pairs'] = {pair} if pair else set()
+            old.pairs = _one(pair) if pair else ()
         elif numbers[3] == previous[3] and pair:
-            old['pairs'].add(pair)
+            old.pairs = _with(old.pairs, pair)
         if numbers[2] > previous[2]:
-            old['observed'] = observed
+            old.observed = observed
         elif numbers[2] == previous[2]:
-            old['observed'] = max(old['observed'], observed)
-        old['numbers'] = tuple(max(a, b) for a, b in zip(previous, numbers))
-        old['models'].add(model)
+            old.observed = max(old.observed, observed)
+        old.numbers = tuple(max(a, b) for a, b in zip(previous, numbers))
+        old.models = _with(old.models, model)
         if session:
-            old['sessions'].add(session)
+            old.sessions = _with(old.sessions, session)
 
 
 def _compare_codex(c, expected, counts):
@@ -238,23 +285,23 @@ def _compare_codex(c, expected, counts):
             counts['missing_events'] += 1
             continue
         wrong = (
-            tuple(json.loads(source['usage'])) != want['numbers']
-            or source['session'] != want['session']
-            or source['model'] not in want['models']
-            or source['reasoning_observed'] < want['observed']
+            tuple(json.loads(source['usage'])) != want.numbers
+            or source['session'] != want.session
+            or source['model'] not in want.models
+            or source['reasoning_observed'] < want.observed
         )
-        if want['accounts']:
-            wrong = wrong or source['account'] not in want['accounts']
+        if want.accounts:
+            wrong = wrong or source['account'] not in want.accounts
         if not source['projected']:
             counts['pending_records'] += 1
             counts['mismatched_events'] += int(wrong)
             continue
         event = c.execute('SELECT * FROM events WHERE id=?', (key,)).fetchone()
-        if event is None and any(want['numbers']):
+        if event is None and any(want.numbers):
             counts['missing_events'] += 1
             continue
         if event:
-            inp, cached, out, creation, reasoning = want['numbers']
+            inp, cached, out, creation, reasoning = want.numbers
             wrong = wrong or tuple(event[k] for k in VALUES) != (
                 inp - cached - creation,
                 cached,
@@ -262,40 +309,40 @@ def _compare_codex(c, expected, counts):
                 creation,
                 reasoning,
             )
-            wrong = wrong or event['model'] not in want['models'] or event['reasoning_observed'] < want['observed']
-            wrong = wrong or identity(event['session']) != want['session']
-            if want['accounts']:
-                wrong = wrong or event['account'] not in want['accounts']
+            wrong = wrong or event['model'] not in want.models or event['reasoning_observed'] < want.observed
+            wrong = wrong or identity(event['session']) != want.session
+            if want.accounts:
+                wrong = wrong or event['account'] not in want.accounts
         counts['mismatched_events' if wrong else 'matched_requests'] += 1
 
 
 def _compare_claude(c, expected, counts):
     counts['requests'] = len(expected)
-    counts['advisor_calls'] = sum(bool(v['parent']) for v in expected.values())
+    counts['advisor_calls'] = sum(bool(v.parent) for v in expected.values())
     for key, want in expected.items():
         row = c.execute('SELECT * FROM events WHERE id=?', (key,)).fetchone()
         if row is None:
             counts['missing_events'] += 1
             continue
         actual = tuple(row[k] for k in VALUES)
-        numbers = want['numbers']
-        wrong = any(a < b for a, b in zip(actual, numbers)) or row['model'] not in want['models']
-        wrong = wrong or row['parent_id'] != want['parent'] or row['requests'] != int(not want['parent'])
-        wrong = wrong or row['advisor_calls'] != int(bool(want['parent']))
-        if want['sessions']:
-            wrong = wrong or row['session'] not in want['sessions']
-        if want['parent']:
-            parent = c.execute('SELECT account,session FROM events WHERE id=?', (want['parent'],)).fetchone()
+        numbers = want.numbers
+        wrong = any(a < b for a, b in zip(actual, numbers)) or row['model'] not in want.models
+        wrong = wrong or row['parent_id'] != want.parent or row['requests'] != int(not want.parent)
+        wrong = wrong or row['advisor_calls'] != int(bool(want.parent))
+        if want.sessions:
+            wrong = wrong or row['session'] not in want.sessions
+        if want.parent:
+            parent = c.execute('SELECT account,session FROM events WHERE id=?', (want.parent,)).fetchone()
             wrong = (
                 wrong or parent is None or (parent['account'], parent['session']) != (row['account'], row['session'])
             )
         if actual[2] == numbers[2]:
-            wrong = wrong or row['reasoning_observed'] < want['observed']
+            wrong = wrong or row['reasoning_observed'] < want.observed
         wrong = (
             wrong
             or sum(row[k] for k in ('cache_creation_5m', 'cache_creation_1h', 'cache_creation_unknown')) != actual[3]
         )
-        counts['detail_conflicts'] += int(bool(row['cache_ttl_conflict']) or len(want['pairs']) > 1)
+        counts['detail_conflicts'] += int(bool(row['cache_ttl_conflict']) or len(want.pairs) > 1)
         if row['cache_ttl_conflict']:
             wrong = (
                 wrong
@@ -303,11 +350,11 @@ def _compare_claude(c, expected, counts):
                 or row['cache_creation_1h'] != 0
                 or row['cache_ttl_observed'] != 0
             )
-        if actual[3] == numbers[3] and want['pairs']:
-            if len(want['pairs']) > 1:
+        if actual[3] == numbers[3] and want.pairs:
+            if len(want.pairs) > 1:
                 wrong = wrong or not row['cache_ttl_conflict'] or row['cache_creation_unknown'] != actual[3]
             elif not row['cache_ttl_conflict']:
-                pair = next(iter(want['pairs']))
+                pair = want.pairs[0]
                 wrong = (
                     wrong
                     or (row['cache_creation_5m'], row['cache_creation_1h']) != pair
@@ -517,10 +564,6 @@ def _aside(c, cfg, checkpoints):
 
 def reconcile_sources(path, cfg):
     result = {k: _counts() for k in ('codex_original', 'claude')}
-    native = {}
-    claude = {}
-    conflicts = set()
-    bad_details = set()
     visited = set()
     with closing(open_readonly(Path(path))) as c:
         c.row_factory = sqlite3.Row
@@ -532,53 +575,60 @@ def reconcile_sources(path, cfg):
             )
         }
         sources = transcript_sources(cfg, checkpoints.get('claude_homes_observed', []))
-        for source in sources:
-            route = source.get('route')
-            root = Path(source['path'])
-            if source.get('kind') != 'jsonl' or route not in ('codex', 'claude-code'):
-                continue
+        # One service at a time: its requests are compared and released before the next
+        # service's files are read, so the two never sit in memory together.
+        for route in ('codex', 'claude-code'):
             counts = result['codex_original' if route == 'codex' else 'claude']
-            if not root.exists():
-                counts['unavailable_sources'] += 1
-                continue
-            counts['unsupported_files'] += unsupported_files(root)
-            for path in record_files(root):
-                resolved = path.resolve()
-                if resolved in visited:
+            expected = {}
+            flagged = set()  # Codex: conflicting copies; Claude: inconsistent details
+            for source in sources:
+                if source.get('kind') != 'jsonl' or source.get('route') != route:
                     continue
-                visited.add(resolved)
-                counts['source_files'] += 1
-                checkpoint = checkpoints.get('file:' + str(path))
-                if not checkpoint:
-                    counts['pending_files'] += 1
+                root = Path(source['path'])
+                if not root.exists():
+                    counts['unavailable_sources'] += 1
                     continue
-                try:
-                    if not _prefix(path, checkpoint):
+                counts['unsupported_files'] += unsupported_files(root)
+                for path in record_files(root):
+                    resolved = path.resolve()
+                    if resolved in visited:
+                        continue
+                    visited.add(resolved)
+                    counts['source_files'] += 1
+                    checkpoint = checkpoints.get('file:' + str(path))
+                    if not checkpoint:
                         counts['pending_files'] += 1
                         continue
-                    offset = checkpoint.get('offset', 0)
-                    state = {}
-                    with open_record(path) as f:
-                        while f.tell() < offset:
-                            raw = f.readline()
-                            if not raw or not raw.endswith(b'\n') or f.tell() > offset:
-                                raise ValueError('incomplete committed prefix')
-                            try:
-                                data = json.loads(raw)
-                                if route == 'codex':
-                                    _codex(data, state, native, conflicts)
-                                else:
-                                    _claude(data, route, claude, bad_details)
-                            except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                                counts['unreadable_records'] += 1
-                        if f.read(1):
+                    try:
+                        if not _prefix(path, checkpoint):
                             counts['pending_files'] += 1
-                except (OSError, EOFError, ValueError, RecordReadError):
-                    counts['source_errors'] += 1
-        result['codex_original']['source_conflicts'] = len(conflicts)
-        result['claude']['detail_inconsistent_records'] = len(bad_details)
-        _compare_codex(c, native, result['codex_original'])
-        _compare_claude(c, claude, result['claude'])
+                            continue
+                        offset = checkpoint.get('offset', 0)
+                        state = {}
+                        with open_record(path) as f:
+                            while f.tell() < offset:
+                                raw = f.readline()
+                                if not raw or not raw.endswith(b'\n') or f.tell() > offset:
+                                    raise ValueError('incomplete committed prefix')
+                                try:
+                                    data = json.loads(raw)
+                                    if route == 'codex':
+                                        _codex(data, state, expected, flagged)
+                                    else:
+                                        _claude(data, route, expected, flagged)
+                                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                                    counts['unreadable_records'] += 1
+                            if f.read(1):
+                                counts['pending_files'] += 1
+                    except (OSError, EOFError, ValueError, RecordReadError):
+                        counts['source_errors'] += 1
+            if route == 'codex':
+                counts['source_conflicts'] = len(flagged)
+                _compare_codex(c, expected, counts)
+            else:
+                counts['detail_inconsistent_records'] = len(flagged)
+                _compare_claude(c, expected, counts)
+            del expected, flagged
         result['opencode'] = _opencode(c, sources, checkpoints)
         result['aside'] = _aside(c, cfg, checkpoints)
     return result

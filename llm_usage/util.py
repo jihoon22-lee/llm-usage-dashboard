@@ -106,11 +106,28 @@ def check_public_host(host, port=443):
             raise ValueError('사설 또는 로컬 네트워크 주소에는 알림을 보낼 수 없습니다.')
 
 
+def error_kind(exc):
+    """The exception type with what tells failures of that type apart, without its message:
+    an HTTP status ('HTTPError 429'), a URL error's cause ('URLError(TimeoutError)') or an
+    OS error name ('PermissionError(EACCES)'). Messages can carry URLs, paths or secrets."""
+    import errno
+    import urllib.error
+
+    name = type(exc).__name__
+    if isinstance(exc, urllib.error.HTTPError) and isinstance(exc.code, int):
+        return f'{name} {exc.code}'
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException):
+        return f'{name}({error_kind(exc.reason)})'
+    if isinstance(exc, OSError) and isinstance(exc.errno, int) and exc.errno in errno.errorcode:
+        return f'{name}({errno.errorcode[exc.errno]})'
+    return name
+
+
 def log_exception(context, exc, *, logger=LOGGER):
-    """Log exception type and source location only — never the message, URLs or secrets."""
+    """Log what failed and where (error_kind and source location) — never the message, URLs or secrets."""
     tb = traceback.extract_tb(exc.__traceback__)
     if tb:
         frame = tb[-1]
-        logger.warning('%s failed: %s at %s:%d', context, type(exc).__name__, Path(frame.filename).name, frame.lineno)
+        logger.warning('%s failed: %s at %s:%d', context, error_kind(exc), Path(frame.filename).name, frame.lineno)
     else:
-        logger.warning('%s failed: %s', context, type(exc).__name__)
+        logger.warning('%s failed: %s', context, error_kind(exc))
