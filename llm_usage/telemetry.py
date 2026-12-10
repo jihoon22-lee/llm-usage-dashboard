@@ -13,7 +13,7 @@ import re
 import time
 
 from .store import identity
-from .reconciliation import aliases, link, number
+from .reconciliation import aliases, find_alias, link, number
 
 MAX_BODY = 2 * 1024 * 1024
 SAFE = re.compile(r'^[A-Za-z0-9._:/() -]{1,200}$')
@@ -103,12 +103,10 @@ def resolve(store, c):
             "SELECT 1 FROM import_errors WHERE source='telemetry' AND record=? AND kind='AccountConflict'", (row['id'],)
         ).fetchone():
             continue
-        found = c.execute(
-            'SELECT event_id FROM usage_aliases WHERE route=? AND alias=?', (row['route'], row['alias'])
-        ).fetchone()
+        found = find_alias(c, row['route'], row['alias'])
         if not found:
             continue
-        old = c.execute('SELECT * FROM events WHERE id=?', (found[0],)).fetchone()
+        old = c.execute('SELECT * FROM events WHERE id=?', (found,)).fetchone()
         if not old:
             continue
         parts = json.loads(row['parts'])

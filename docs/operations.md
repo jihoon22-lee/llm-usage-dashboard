@@ -304,7 +304,7 @@ uv sync --locked --no-dev
 
 ## 백업·복구
 
-수집기는 SQLite 온라인 백업과 pricing/local 파일을 데이터 폴더 backups에 만들고 최근 7일·월요일 4주를 보관합니다.
+수집기는 실행 중인 DB의 한 시점 사본(`VACUUM INTO`, 삭제된 행과 테이블이 남긴 빈 페이지 제외)을 검사·압축한 파일과 pricing/local 파일을 데이터 폴더 backups에 만들고 최근 7일·월요일 4주를 보관합니다. 사본은 쓰기를 막지 않으며, 풀면 바로 쓸 수 있는 SQLite 파일입니다.
 local.json 백업에도 알림 비밀이 들어갑니다. 기본 config의 서명키·원본 설정은 별도로 안전하게 백업합니다.
 복구 시 두 서비스를 정지하고 현재 DB·WAL/SHM·설정을 보존합니다. 압축 백업을 새 파일로 풀고 PRAGMA quick_check를 확인한 뒤 소유권·권한을 맞춰 교체합니다.
 과거 WAL/SHM을 새 DB에 섞지 마세요. 같은 시각의 단가·설정을 선택적으로 복원하고 서비스 시작 후 health·heartbeat·합계를 확인합니다.

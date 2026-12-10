@@ -9,6 +9,8 @@ from contextlib import contextmanager
 import copy
 import json
 import math
+import re
+import sqlite3
 import threading
 from datetime import datetime, timezone
 
@@ -25,9 +27,16 @@ RESIDUAL = '/account-residual'
 # Its name until the user sets one in the subscription settings (e.g. '자동 리뷰').
 RESIDUAL_LABEL = '로컬 미기록'
 
+# Both the alias and the event are identity() digests, kept as their 32 bytes in a table
+# whose primary key holds the row itself (schema 6, see compact_aliases).
+ALIAS_TABLE = """(
+          route TEXT NOT NULL, alias BLOB NOT NULL, event_id BLOB NOT NULL,
+          PRIMARY KEY(route,alias)) WITHOUT ROWID"""
+DIGEST = re.compile(r'[0-9a-f]{64}')
+
 
 def initialize(c):
-    c.executescript('''
+    c.executescript(f'''
         CREATE TABLE IF NOT EXISTS usage_evidence (
           id TEXT PRIMARY KEY, source TEXT NOT NULL, scope_id TEXT NOT NULL,
           route TEXT NOT NULL, provider TEXT NOT NULL, model TEXT, session TEXT,
@@ -42,8 +51,7 @@ def initialize(c):
           PRIMARY KEY(event_id,source));
         CREATE TABLE IF NOT EXISTS claude_cache_replay (
           id TEXT PRIMARY KEY, five INTEGER NOT NULL, hour INTEGER NOT NULL, verified TEXT NOT NULL DEFAULT '[]');
-        CREATE TABLE IF NOT EXISTS usage_aliases (
-          route TEXT, alias TEXT, event_id TEXT, PRIMARY KEY(route,alias));
+        CREATE TABLE IF NOT EXISTS usage_aliases {ALIAS_TABLE};
         CREATE TABLE IF NOT EXISTS telemetry_pending (
           id TEXT PRIMARY KEY, route TEXT, ts REAL, session TEXT, model TEXT,
           alias TEXT, parts TEXT);
@@ -113,10 +121,72 @@ def link(c, scope, event_id, source, quality='final'):
     c.execute('INSERT OR REPLACE INTO usage_origins VALUES (?,?,?)', (event_id, source, quality))
 
 
+def digest(value):
+    """An identity() digest as its 32 bytes; any other value unchanged."""
+    return bytes.fromhex(value) if isinstance(value, str) and DIGEST.fullmatch(value) else value
+
+
 def aliases(c, route, event_id, *values):
+    event = digest(event_id)
     for v in values:
         if isinstance(v, str) and 0 < len(v) <= 200:
-            c.execute('INSERT OR IGNORE INTO usage_aliases VALUES (?,?,?)', (route, identity(v), event_id))
+            c.execute('INSERT OR IGNORE INTO usage_aliases VALUES (?,?,?)', (route, digest(identity(v)), event))
+
+
+def find_alias(c, route, alias):
+    """The event id recorded for an alias digest (hex, as identity() gives it), or None.
+
+    A release from before schema 6 writes hex text into the compact table. After a
+    rollback to it and a return to this release, its rows are still found."""
+    found = c.execute(
+        'SELECT event_id FROM usage_aliases WHERE route=? AND alias IN (?,?)', (route, digest(alias), alias)
+    ).fetchone()
+    if found is None:
+        return None
+    return found[0].hex() if isinstance(found[0], bytes) else found[0]
+
+
+def _unhex(value):
+    return bytes.fromhex(value) if isinstance(value, str) and re.fullmatch(r'(?:[0-9a-fA-F]{2})*', value) else None
+
+
+def compact_aliases(c):
+    """Schema 6. The table held both digests as 64-character text in a rowid table, with the
+    key a second time in its index; as 32-byte BLOBs keyed in place it takes about a third
+    of the space. The table's shape, not the version, says whether this is still to do: a
+    new database's table already has the new shape. Rows that are not digests could never
+    be looked up (every reader looks up an identity()) and are left out."""
+
+    def shape():
+        return {row[1]: row[2] for row in c.execute('PRAGMA table_info(usage_aliases)')}.get('alias')
+
+    if shape() != 'TEXT':
+        return
+    if c.in_transaction:
+        c.commit()
+    # The web and the collector may start together: one converts, the other waits here
+    # (its start-up connection's timeout) and then finds the new shape.
+    c.execute('BEGIN IMMEDIATE')
+    try:
+        if shape() == 'TEXT':
+            try:
+                c.execute("SELECT unhex('00')")
+            except sqlite3.OperationalError:  # SQLite before 3.41
+                c.create_function('unhex', 1, _unhex, deterministic=True)
+            c.execute('DROP TABLE IF EXISTS usage_aliases_compact')
+            c.execute(f'CREATE TABLE usage_aliases_compact {ALIAS_TABLE}')
+            # In key order, so that rows are appended and each page is filled.
+            c.execute("""INSERT OR IGNORE INTO usage_aliases_compact
+              SELECT route, unhex(alias), unhex(event_id) FROM usage_aliases
+              WHERE route IS NOT NULL AND length(alias)=64 AND length(event_id)=64
+                AND unhex(alias) IS NOT NULL AND unhex(event_id) IS NOT NULL
+              ORDER BY route, alias""")
+            c.execute('DROP TABLE usage_aliases')
+            c.execute('ALTER TABLE usage_aliases_compact RENAME TO usage_aliases')
+        c.commit()
+    except BaseException:
+        c.rollback()
+        raise
 
 
 def _raw(c, row, begin, end):

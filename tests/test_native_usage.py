@@ -132,6 +132,10 @@ class NativeCodexTests(unittest.TestCase):
         with self.store.connect() as c:
             for table in ('codex_responses', 'codex_response_links', 'usage_aliases'):
                 self.assertEqual(c.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0], 1, table)
+            # The staged copy keeps the digests as they are stored.
+            self.assertEqual(
+                c.execute('SELECT typeof(alias),typeof(event_id) FROM usage_aliases').fetchone()[:], ('blob', 'blob')
+            )
             self.assertEqual(self.store.state(c, 'normalized_version'), 4)
         collect_local(self.store, cfg, include_derived=False)
         self.assertTrue(prepare_normalization(self.store, cfg))

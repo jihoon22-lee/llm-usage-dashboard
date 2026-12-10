@@ -882,6 +882,9 @@ class UsageMixin:
             month['alert_usd'] = value_alert_usd
         scope_options = {}
         if sections != 'insights':
+            # The lists span the whole history, whatever the period or scope, so the
+            # rolling hour's events-only range does not matter: the rollup holds every
+            # scope column and the same per-group request sums.
             scope_options = {
                 kind: [
                     r[0]
@@ -889,9 +892,9 @@ class UsageMixin:
                         'SELECT '
                         + expr
                         + ' AS v,'
-                        + rcount.replace(' AS requests', '')
+                        + self.rcount.replace(' AS requests', '')
                         + ' AS n FROM '
-                        + R
+                        + self.table
                         + ' GROUP BY v ORDER BY n DESC,v LIMIT 50'
                     )
                 ]
