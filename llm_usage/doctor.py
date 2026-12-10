@@ -181,7 +181,9 @@ def _daily(name, title, value, now, stale, never):
     if ok is None or ts is None:
         return check(name, title, UNKNOWN, f'결과를 확인할 수 없음 ({when})', **details)
     if now - ts > DAY + stale:
-        return check(name, title, WARNING, f'성공 · {when} · {_age(now - ts)}로 하루 넘게 지남', **details)
+        return check(
+            name, title, WARNING, f'마지막 성공 {when} ({_age(now - ts)}) · 하루 넘게 다시 실행되지 않음', **details
+        )
     return check(name, title, OK, f'성공 · {when}', **details)
 
 
