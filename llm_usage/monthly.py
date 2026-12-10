@@ -15,7 +15,7 @@ from .store import KST
 KEEP = 12
 # Bumped when what a settlement holds changes, so the stored months are rebuilt once.
 # 2: account boundaries also constrain the month's quota exhaustion counts.
-MONTH_FORMAT = 4
+MONTH_FORMAT = 5
 
 
 def month_start(now):
