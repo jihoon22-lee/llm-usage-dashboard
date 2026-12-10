@@ -75,7 +75,8 @@ def build(store, day_start, now, pricing=None, project_aliases=None, names=None)
         origins=False,
         project_aliases=project_aliases,
     )
-    # The figures, the projects and the residual all read the same supplements.
+    # Both reads take the same supplements. A Codex account day (09:00-09:00 KST) crosses
+    # the calendar day, so it is not in a day's figures, as on the dashboard for one day.
     with held():
         usage = store.usage(sections='core', **span)
         insight = store.usage(sections='insights', **span)

@@ -94,6 +94,19 @@ class DailySummaryTests(unittest.TestCase):
         for word in ('예상', '추천', '권장', '대비'):
             self.assertNotIn(word, body)
 
+    def test_the_codex_account_residual_is_not_a_model_project_or_extra_total(self):
+        from llm_usage.reconciliation import RESIDUAL, RESIDUAL_LABEL
+
+        self.usage_day()
+        with self.store.connect() as c:
+            days = (('2026-12-09', 20_000_000), ('2026-12-10', 30_000_000))
+            self.store.account_tokens(c, 'codex', [dict(startDate=d, tokens=n) for d, n in days], NOW)
+        _, body = self.build()
+        self.assertNotIn(RESIDUAL, body)
+        self.assertNotIn(RESIDUAL_LABEL, body)
+        # The account days cross the KST day: its total stays the recorded requests.
+        self.assertEqual(body.split('\n')[0], '2.5M 토큰 · 2회')
+
     def test_private_values_never_appear(self):
         self.usage_day()
         _, body = self.build(project_aliases={'raw-project-dir': 'Alpha'})
@@ -257,6 +270,10 @@ class DailySummaryTests(unittest.TestCase):
             with self.assertRaises(StopIteration):
                 collect.run({'database': str(self.path)})
         ensure.assert_called_once()
+        # (store, notify settings, now, pricing, project aliases, account names); none set here.
+        _, settings, now, pricing, aliases, names = ensure.call_args.args
+        self.assertEqual((settings, now, aliases, names), (None, NOW, None, {}))
+        self.assertIsInstance(pricing, dict)
         self.assertTrue(any('daily summary failed: RuntimeError at' in line for line in logs.output))
         self.assertFalse(any('detail-private' in line for line in logs.output))
         with self.store.connect() as c:
