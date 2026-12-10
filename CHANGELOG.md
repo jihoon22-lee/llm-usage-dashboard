@@ -2,6 +2,8 @@
 
 ## 미출시
 
+## 0.16.5 — 2026-12-11
+
 - Gemini 4 Hydrogen과 Antigravity의 `gemini-4-hydrogen-tiered-high` 기록에 100만 토큰당 입력 $1.50, 캐시 읽기 $0.075, 출력 $7.50을 적용합니다. [Google 표준 단가](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen)
 - 웹과 수집기가 함께 시작할 때 웹이 `database is locked`로 기동에 실패하지 않습니다. 이미 최신인 시간별 집계는 잠금 없이 확인하고, 수집기는 집계가 어긋난 경우에만 다시 만듭니다.
 - 일일 원본 대조를 별도 프로세스에서 20분 제한으로 실행합니다. 대조 중에도 수집기 heartbeat가 유지되며, 같은 DB에서 대조의 최대 메모리가 60% 넘게 줄었습니다. 수집기가 멈추면 재시작 전에 스레드 스택을 journal에 남기고, 실패 로그에 HTTP 상태를 표시합니다. 수집기 유닛의 `MemoryHigh`를 768M으로 올립니다(적용 방법은 [운영 문서](docs/operations.md#서비스-확인)).
