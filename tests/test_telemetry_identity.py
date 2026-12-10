@@ -12,6 +12,7 @@ from llm_usage.collect import collect_file, parse_line
 from llm_usage.codex_usage import bind_account
 from llm_usage.resources import key, observe_account
 from llm_usage.store import Store, identity, stamp
+from llm_usage.reconciliation import find_alias
 from llm_usage.telemetry import ingest, resolve
 from test_native_usage import meta, model, response, point, usage
 from test_usage_details import message
@@ -62,6 +63,8 @@ class TelemetryIdentityTests(unittest.TestCase):
         with self.store.connect() as c:
             parse_line(self.store, c, 'claude-code', value, {})
             c.execute('UPDATE events SET account=?', (UNKNOWN,))
+            stored = c.execute('SELECT DISTINCT typeof(alias),length(alias),typeof(event_id) FROM usage_aliases')
+            self.assertEqual([tuple(row) for row in stored], [('blob', 32, 'blob')])
             self.assertEqual(resolve(self.store, c), 1)
         with patch.object(Path, 'home', return_value=self.root):
             attribute(
@@ -88,9 +91,9 @@ class TelemetryIdentityTests(unittest.TestCase):
             self.assertEqual(
                 c.execute('SELECT output,account FROM events').fetchone()[:], (40, route_for(self.owner, self.primary))
             )
-            self.assertIsNone(
-                c.execute('SELECT 1 FROM usage_aliases WHERE alias=?', (identity('bad-request'),)).fetchone()
-            )
+            self.assertIsNone(find_alias(c, 'claude-code', identity('bad-request')))
+            # The accepted record's own aliases are there, so the lookup above could have found one.
+            self.assertEqual(find_alias(c, 'claude-code', identity('request')), identity('claude-code', 'm'))
 
     def test_anonymous_ids_do_not_become_a_subscription_account(self):
         data = otlp(
