@@ -138,10 +138,11 @@ def quota_history(c, now, window=86400, selected_sources=None, since_by_route=No
     return result
 
 
-def segment(observations, interruptions=()):
+def segment(observations, interruptions=(), gap=600):
     """One source stream's observations (ordered by time) with break_before/break_reason.
 
-    A break starts a new epoch: the first point ('start'), a gap over 10 minutes, an
+    A break starts a new epoch: the first point ('start'), a gap over `gap` seconds (10
+    minutes; a weekly report passes a slower source's own, reports.observation_gap), an
     unknown value, a new reset time ('reset'), a point at or after the reset
     ('expired'), a rise in remaining ('increase') or a recorded fetch failure ('error').
     Points of one five-minute slot inside an epoch collapse to the latest one."""
@@ -156,7 +157,7 @@ def segment(observations, interruptions=()):
             # with the epoch anchor so small changes cannot accumulate into drift.
             reason = (
                 'gap'
-                if point['checked'] - previous['checked'] > 600
+                if point['checked'] - previous['checked'] > gap
                 else 'unknown'
                 if point['resets'] is None
                 or epoch_reset is None
