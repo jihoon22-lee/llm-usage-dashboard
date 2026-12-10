@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CodexTaskDrawer, ProjectDrawer, SessionDrawer, ShortcutModal } from './components/Drawers';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header, type ViewId } from './components/Header';
 import { api, getOfflineSince, readMetaRefreshSeconds } from './lib/api';
 import {
@@ -34,6 +35,14 @@ const LEGACY_VIEWS: Record<string, ViewId> = {
   analysis: 'usage',
   insights: 'reports',
   sources: 'status',
+};
+
+const VIEW_LABELS: Record<ViewId, string> = {
+  overview: '개요',
+  quota: '한도',
+  usage: '사용량',
+  reports: '리포트',
+  status: '진단',
 };
 
 const VALID_PERIODS = new Set(['1h', 'today', '7d', '30d', 'all', 'custom']);
@@ -141,6 +150,8 @@ export function App() {
   const [query, setQuery] = useState<UsageQueryState>(() => readQueryFromUrl());
 
   const abortRef = useRef<AbortController | null>(null);
+  // Counts completed loads: new data clears a view's render error (see ErrorBoundary).
+  const [loads, setLoads] = useState(0);
   const refreshController = useRef(new AbortController());
   const refreshCount = useRef(0);
 
@@ -276,6 +287,7 @@ export function App() {
           reports ? Promise.resolve() : fetchReportsOnly(ac.signal),
         ]);
       else if (view === 'reports') await Promise.all([fetchReports(ac.signal), fetchLimits(ac.signal)]);
+      setLoads((n) => n + 1);
     } catch (e) {
       if (!ac.signal.aborted) {
         setError(String((e as Error)?.message || e));
@@ -436,87 +448,101 @@ export function App() {
           </div>
         )}
 
-        {view === 'overview' && (
-          <OverviewView
-            overview={overview}
-            limits={limits}
-            onOpenQuota={() => selectView('quota')}
-            onOpenUsageScope={(scope) => {
-              setQuery((q) => ({ ...q, scope, period: '30d', granularity: 'day' }));
-              setUsageSubTab('trend');
-              selectView('usage');
-            }}
-            onOpenProject={setSelectedProject}
-            onOpenEfficiency={(monthKey) => {
-              if (monthKey) setEfficiencyMonth(monthKey);
-              setUsageSubTab('efficiency');
-              selectView('usage');
-            }}
-            onOpenDay={(isoDay) => {
-              setQuery((q) => ({ ...q, period: 'custom', start: isoDay, end: isoDay, granularity: 'hour' }));
-              setUsageSubTab('trend');
-              selectView('usage');
-            }}
-          />
-        )}
-
-        {view === 'quota' && <QuotaView limits={limits} onReload={() => void loadCurrentView()} />}
-
-        {view === 'usage' && (
-          <Suspense fallback={<ViewFallback />}>
-            <UsageView
-              usage={usage}
-              reports={reports}
-              query={query}
-              subTab={usageSubTab}
-              initialSubMonth={efficiencyMonth}
-              loading={usageLoading}
-              onChangeQuery={(patch) => setQuery((prev) => ({ ...prev, ...patch }))}
-              onResetQuery={() => setQuery(defaultUsageQuery())}
-              onChangeSubTab={setUsageSubTab}
-              onOpenSession={setSelectedSession}
+        <ErrorBoundary
+          label={VIEW_LABELS[view]}
+          resetKey={`${view}:${loads}`}
+          onRetry={() => void loadCurrentView()}
+        >
+          {view === 'overview' && (
+            <OverviewView
+              overview={overview}
+              limits={limits}
+              onOpenQuota={() => selectView('quota')}
+              onOpenUsageScope={(scope) => {
+                setQuery((q) => ({ ...q, scope, period: '30d', granularity: 'day' }));
+                setUsageSubTab('trend');
+                selectView('usage');
+              }}
               onOpenProject={setSelectedProject}
-              onOpenCodexTask={setSelectedCodexTask}
-              onOpenPricingSettings={() => openSettings('pricing')}
+              onOpenEfficiency={(monthKey) => {
+                if (monthKey) setEfficiencyMonth(monthKey);
+                setUsageSubTab('efficiency');
+                selectView('usage');
+              }}
+              onOpenDay={(isoDay) => {
+                setQuery((q) => ({ ...q, period: 'custom', start: isoDay, end: isoDay, granularity: 'hour' }));
+                setUsageSubTab('trend');
+                selectView('usage');
+              }}
             />
-          </Suspense>
-        )}
+          )}
 
-        {view === 'reports' && (
-          <Suspense fallback={<ViewFallback />}>
-            <ReportsView reports={reports} calendar={reportCalendar?.calendar || []} />
-          </Suspense>
-        )}
+          {view === 'quota' && <QuotaView limits={limits} onReload={() => void loadCurrentView()} />}
 
-        {view === 'status' && (
-          <Suspense fallback={<ViewFallback />}>
-            <DiagnosticsView sources={allSources} onTriggerRefresh={handleManualRefresh} />
-          </Suspense>
-        )}
+          {view === 'usage' && (
+            <Suspense fallback={<ViewFallback />}>
+              <UsageView
+                usage={usage}
+                reports={reports}
+                query={query}
+                subTab={usageSubTab}
+                initialSubMonth={efficiencyMonth}
+                loading={usageLoading}
+                onChangeQuery={(patch) => setQuery((prev) => ({ ...prev, ...patch }))}
+                onResetQuery={() => setQuery(defaultUsageQuery())}
+                onChangeSubTab={setUsageSubTab}
+                onOpenSession={setSelectedSession}
+                onOpenProject={setSelectedProject}
+                onOpenCodexTask={setSelectedCodexTask}
+                onOpenPricingSettings={() => openSettings('pricing')}
+              />
+            </Suspense>
+          )}
+
+          {view === 'reports' && (
+            <Suspense fallback={<ViewFallback />}>
+              <ReportsView reports={reports} calendar={reportCalendar?.calendar || []} />
+            </Suspense>
+          )}
+
+          {view === 'status' && (
+            <Suspense fallback={<ViewFallback />}>
+              <DiagnosticsView sources={allSources} onTriggerRefresh={handleManualRefresh} />
+            </Suspense>
+          )}
+        </ErrorBoundary>
       </main>
 
-      <SessionDrawer sessionId={selectedSession} onClose={() => setSelectedSession(null)} />
-      <ProjectDrawer
-        projectName={selectedProject}
-        onClose={() => setSelectedProject(null)}
-        onSelectSession={setSelectedSession}
-      />
-      <CodexTaskDrawer taskKey={selectedCodexTask} onClose={() => setSelectedCodexTask(null)} />
+      <ErrorBoundary label="세션 상세" resetKey={selectedSession} floating>
+        <SessionDrawer sessionId={selectedSession} onClose={() => setSelectedSession(null)} />
+      </ErrorBoundary>
+      <ErrorBoundary label="프로젝트 상세" resetKey={selectedProject} floating>
+        <ProjectDrawer
+          projectName={selectedProject}
+          onClose={() => setSelectedProject(null)}
+          onSelectSession={setSelectedSession}
+        />
+      </ErrorBoundary>
+      <ErrorBoundary label="Codex 작업 상세" resetKey={selectedCodexTask} floating>
+        <CodexTaskDrawer taskKey={selectedCodexTask} onClose={() => setSelectedCodexTask(null)} />
+      </ErrorBoundary>
       {settingsOpen && (
-        <Suspense fallback={null}>
-          <SettingsModal
-            open={settingsOpen}
-            initialTab={settingsInitialTab}
-            onClose={() => setSettingsOpen(false)}
-            onSaved={() => void loadCurrentView()}
-            themeMode={themeMode}
-            accent={accent}
-            onChangeTheme={(mode, acc) => {
-              setThemeMode(mode);
-              setAccent(acc);
-            }}
-          />
-        </Suspense>
+        <ErrorBoundary label="설정" floating>
+          <Suspense fallback={null}>
+            <SettingsModal
+              open={settingsOpen}
+              initialTab={settingsInitialTab}
+              onClose={() => setSettingsOpen(false)}
+              onSaved={() => void loadCurrentView()}
+              themeMode={themeMode}
+              accent={accent}
+              onChangeTheme={(mode, acc) => {
+                setThemeMode(mode);
+                setAccent(acc);
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
       <ShortcutModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>

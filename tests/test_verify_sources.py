@@ -216,7 +216,7 @@ class OriginalSourceTests(unittest.TestCase):
             patch('llm_usage.collect.collect_local'),
             patch('llm_usage.collect.time.time', return_value=200000),
             patch('llm_usage.collect.time.sleep', side_effect=StopIteration),
-            patch('llm_usage.verify.reconcile', return_value=result) as verify,
+            patch('llm_usage.reconcile_job.run_reconcile', return_value=result) as verify,
         ):
             with self.assertRaises(StopIteration):
                 run({'database': self.store.path})

@@ -57,5 +57,5 @@
 - 로직 변경의 기본 검증: `.venv/bin/python -m unittest discover -s tests -q`.
 - Python 변경: `uvx ruff@0.17.5 check .`와 `uvx ruff@0.17.5 format --check .`(CI의 `lint`와 같은 버전·설정). 배치는 포매터에 맡기고 손으로 줄을 합치지 않는다.
 - 집계 변경: 적합한 fixture와 `.venv/bin/python tests/verify_record_totals.py`의 원본 대조. 불완전한 이력과 카운터 초기화 사례는 따로 확인한다.
-- UI 변경: `llm_usage/web/*.js` 전체에 `node --check`, `node --test 'tests/js/*.test.mjs'`, Playwright가 설치된 Python으로 `tests/browser_smoke.py`. fixture 검증과 실제 인증/수동 갱신 검증을 구분한다.
+- UI 변경: `node --check llm_usage/web/sw.js`, `frontend/`에서 `npm ci`·`npm run typecheck`·`npm test`·`npm run build`(CI의 `javascript`), 그 빌드로 Playwright가 설치된 Python에서 `tests/browser_ci.py`(CI의 `browser`). fixture 검증과 실제 인증/수동 갱신 검증을 구분한다.
 - API의 데이터 경로와 사용자 인터페이스에 영향을 주는 코드 변경은 해당 검증을 실행한다. AGENTS.md 등 문서만 수정할 때는 내용·링크·diff 검사로 충분하다.

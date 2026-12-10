@@ -1,5 +1,6 @@
 """Incremental, restart-safe local collectors. No transcript text is persisted."""
 
+import faulthandler
 import fcntl
 import hashlib
 import json
@@ -14,7 +15,7 @@ from .config import local_path, with_local
 from .limits import codex_limits, poll_limits
 from .record_files import RecordReadError, compressed, open_record, record_files, unsupported_files
 from .store import Store, identity, project_label, stamp
-from .util import log_exception, prefix_bounds
+from .util import LOGGER, log_exception, prefix_bounds
 from .collect_backfill import (
     _codex_kind,
     _codex_meta,
@@ -48,6 +49,7 @@ __all__ = [
     'SQL_RECORD_ERRORS',
     '_codex_kind',
     '_codex_meta',
+    'arm_stack_dump',
     'backfill_attribution',
     'backfill_devin',
     'backfill_jsonl',
@@ -61,6 +63,7 @@ __all__ = [
     'collect_status',
     'due',
     'file_parser_version',
+    'keep_alive',
     'local_sources',
     'model_provider',
     'parse_line',
@@ -525,6 +528,29 @@ def sd_notify(message):
             sock.sendall(message.encode())
     except OSError:
         pass
+    if message == 'WATCHDOG=1':
+        arm_stack_dump()
+
+
+def arm_stack_dump():
+    """Under the systemd watchdog: if no ping follows within two thirds of its interval,
+    print every thread's stack to the journal. A hang then shows where it is before
+    systemd stops the process (its SIGABRT prints the stacks again, see run())."""
+    try:
+        interval = int(os.environ.get('WATCHDOG_USEC', '0')) / 1e6
+    except ValueError:
+        return
+    if interval > 0:
+        faulthandler.dump_traceback_later(interval * 2 / 3, exit=False)
+
+
+def keep_alive(store):
+    """While the collector waits on a long step: answer the watchdog and keep the
+    heartbeat that the page and the deployer read current. Its status stays as it was."""
+    sd_notify('WATCHDOG=1')
+    with store.connect() as c:
+        current = store.state(c, 'collector', {}) or {}
+        store.save_state(c, 'collector', {**current, 'checked': time.time()})
 
 
 def due(last, ok, now):
@@ -555,6 +581,9 @@ def complete_refresh(store, c, request, requested_at, targets):
 
 
 def run(settings, once=False):
+    # A crash, or the SIGABRT systemd sends when the watchdog expires, prints every
+    # thread's stack to the journal instead of ending without a trace.
+    faulthandler.enable()
     store = Store(settings['database'], thresholds=settings.get('thresholds'))
     lock = Path(settings['database']).parent / 'collector.lock'
     with lock.open('w') as handle:
@@ -569,7 +598,11 @@ def run(settings, once=False):
         from .claude_usage import prepare_replay
 
         prepare_replay(store)
-        store.rebuild_rollup()
+        # The triggers keep the rollup current; only drift (a write by a release from before
+        # them) needs a rebuild. Checking reads; a rebuild holds the write lock for seconds
+        # while the web, started at the same time, may be waiting for it.
+        if not store.rollup_matches():
+            store.rebuild_rollup()
         last_local = last_limits = last_accounts = 0
         with store.connect() as c:
             backup = store.state(c, 'backup', {}) or {}
@@ -753,10 +786,13 @@ def run(settings, once=False):
                 backup_ok = bool(result.get('ok'))
             sd_notify('WATCHDOG=1')
             if not once and due(last_verify, verify_ok, now):
-                from .verify import failed, reconcile
+                from .reconcile_job import run_reconcile
+                from .verify import failed
 
                 try:
-                    result = reconcile(settings['database'], settings)
+                    # In a child process: its memory is returned when it ends and a hung
+                    # read is stopped, while this loop keeps the watchdog and heartbeat.
+                    result = run_reconcile(settings['database'], settings, ping=lambda: keep_alive(store))
                     sections = {
                         section: {k: v for k, v in counts.items() if k != 'mismatch_samples'}
                         for section, counts in result.items()
@@ -773,10 +809,17 @@ def run(settings, once=False):
                         **sections,
                     )
                 except Exception as e:
-                    log_exception('daily reconcile', e)
                     from .backup import error_text
+                    from .reconcile_job import ReconcileFailed
 
-                    outcome = dict(ts=time.time(), format=VERIFY_FORMAT, ok=False, error=error_text(e))
+                    if isinstance(e, ReconcileFailed):
+                        # The child logged its own error; this says how it ended.
+                        LOGGER.warning('daily reconcile failed: %s', e)
+                        error = str(e)
+                    else:
+                        log_exception('daily reconcile', e)
+                        error = error_text(e)
+                    outcome = dict(ts=time.time(), format=VERIFY_FORMAT, ok=False, error=error)
                 with store.connect() as c:
                     store.save_state(c, 'verify', outcome)
                 last_verify = time.time()

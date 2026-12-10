@@ -42,11 +42,16 @@ class EventsMixin:
               {','.join(f'{k}={k}+excluded.{k}' for k in METRICS)},requests=requests+excluded.requests;"""
         remove = f"""UPDATE usage_hourly SET {','.join(f'{k}={k}-OLD.{k}' for k in METRICS)},requests=requests-OLD.requests WHERE {match};
               DELETE FROM usage_hourly WHERE {match} AND requests+advisor_calls<=0;"""
+        # Version 4 adds the reasoning effort to the key (3 added detail coverage and
+        # advisor subcall counts). An older release finds a different
+        # version and rebuilds its own table; this one does the same in return.
         with self.connect() as c:
+            # A read needs no lock: a start must not wait behind the other process's
+            # writes only to learn that the rollup is already current.
+            if self.state(c, 'rollup_version') == 4:
+                return
+        with self.connect(timeout=self.INIT_TIMEOUT) as c:
             c.execute('BEGIN IMMEDIATE')  # the web and the collector may start together
-            # Version 4 adds the reasoning effort to the key (3 added detail coverage and
-            # advisor subcall counts). An older release finds a different
-            # version and rebuilds its own table; this one does the same in return.
             if self.state(c, 'rollup_version') == 4:
                 return
             for statement in [

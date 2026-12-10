@@ -69,7 +69,7 @@ class CollectorLoopTests(Base):
             stack.enter_context(
                 patch('llm_usage.backup.backup_now', side_effect=lambda database: dict(ts=clock[0], ok=True))
             )
-            stack.enter_context(patch('llm_usage.verify.reconcile', return_value={}))
+            stack.enter_context(patch('llm_usage.reconcile_job.run_reconcile', return_value={}))
             stack.enter_context(patch('llm_usage.collect.time.time', side_effect=lambda: clock[0]))
             stack.enter_context(patch('llm_usage.collect.time.sleep', side_effect=sleep))
             stack.enter_context(patch.object(Store, 'save_state', counted))

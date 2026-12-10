@@ -8,6 +8,7 @@ CHECKS = (
     'smoke',
     'features_e2e',
     'privacy_csp',
+    'resilience',
 )
 
 if __name__ == '__main__':

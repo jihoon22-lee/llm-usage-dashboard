@@ -347,4 +347,3 @@ def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
     if include_slow:
         poll_slow_sources(store, settings, claude_accounts=active_claude, poll_codex_threads=codex_thread_ready)
     return dict(claude_accounts=active_claude, codex_thread_ready=codex_thread_ready)
-    return dict(claude_accounts=active_claude, codex_thread_ready=codex_thread_ready)

@@ -57,10 +57,26 @@ class LimitsMixin:
         ) or name.startswith(
             ('claude-oauth:', 'claude-code:', 'antigravity:', 'antigravity-app:', 'antigravity-zerosub:')
         )
-        if quota_source and status in ('error', 'unavailable'):
+        if quota_source and status in ('error', 'unavailable') and not self._repeated_unavailable(c, name, status):
             c.execute(
                 'INSERT OR REPLACE INTO quota_interruptions VALUES (?,?,?)', (name, checked or time.time(), status)
             )
+
+    def _repeated_unavailable(self, c, name, status):
+        """An interruption marks a failed poll between two readings of a source, so that interval
+        is not counted as observed. A source that stays unavailable (a desktop app that is not
+        running) already has its mark until it gives a reading again; repeating it every poll
+        adds a row each time and no information. An error is still recorded every time."""
+        if status != 'unavailable':
+            return False
+        last = c.execute(
+            'SELECT checked,status FROM quota_interruptions WHERE source=? ORDER BY checked DESC LIMIT 1', (name,)
+        ).fetchone()
+        if last is None or last[1] != 'unavailable':
+            return False
+        return not c.execute(
+            'SELECT 1 FROM limit_history WHERE checked>=? AND source=? LIMIT 1', (last[0], name)
+        ).fetchone()
 
     def source_changed(self, c, name, status, detail='', checked=None):
         """source() for frequent callers: skip the write when nothing would change.
