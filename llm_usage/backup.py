@@ -1,8 +1,8 @@
 """Daily online backup of the usage database and editable config files.
 
 Runs inside the collector loop; writes go to the data directory which is the
-service's only ReadWritePaths location. SQLite's online backup API is safe
-against WAL writers, so collection does not pause.
+service's only ReadWritePaths location. VACUUM INTO reads one consistent snapshot
+and does not block WAL writers, so collection does not pause.
 """
 
 from datetime import datetime
@@ -55,11 +55,13 @@ def _daily_snapshot(database, backups):
     gz_tmp = backups / f'{target.name}.tmp'
     partial = [tmp, gz_tmp]
     try:
-        with (
-            closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as src,
-            closing(sqlite3.connect(tmp)) as dst,
-        ):
-            src.backup(dst)
+        tmp.unlink(missing_ok=True)  # VACUUM INTO refuses an existing file
+        # A compact snapshot: the free pages of deleted rows and dropped tables, which
+        # the page-by-page backup API copied, are left out. It reads one snapshot and,
+        # under WAL, does not block the writers either.
+        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as src:
+            src.execute('VACUUM INTO ?', (str(tmp),))
+        with closing(sqlite3.connect(tmp)) as dst:
             ok = dst.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
         if not ok:
             raise BackupCheckFailed('quick_check failed')
