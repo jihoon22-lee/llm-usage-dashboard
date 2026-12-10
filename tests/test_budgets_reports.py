@@ -529,7 +529,7 @@ class ReportTests(unittest.TestCase):
             )
 
     def test_a_week_is_built_once_the_readings_past_its_end_are_in(self):
-        # Readings up to 10 minutes past the week's end close its last interval.
+        # Readings up to one observation gap past the week's end close its last interval.
         end = stamp('2026-10-04T15:00:00Z')  # Monday 10-05 00:00 KST
         with patch('llm_usage.store.time.time', return_value=end + 120), self.store.connect() as c:
             self.store.limit(c, 'devin', 'weekly', 0, end + 86400, end - 300, 'devin')
@@ -538,7 +538,8 @@ class ReportTests(unittest.TestCase):
             self.assertIsNone(self.store.state(c, 'report:2026-09-28'))
         with patch('llm_usage.store.time.time', return_value=end + 240), self.store.connect() as c:
             self.store.limit(c, 'devin', 'weekly', 0, end + 86400, end + 240, 'devin')
-        self.assertEqual(reports.ensure_report(self.store, end + 600, PRICING)['week'], '2026-09-28')
+        self.assertIsNone(reports.ensure_report(self.store, end + reports.SETTLE_AFTER - 1, PRICING))
+        self.assertEqual(reports.ensure_report(self.store, end + reports.SETTLE_AFTER, PRICING)['week'], '2026-09-28')
         with self.store.connect() as c:
             report = self.store.state(c, 'report:2026-09-28')
         devin = next(q for q in report['quota_use'] if q['route'] == 'devin')

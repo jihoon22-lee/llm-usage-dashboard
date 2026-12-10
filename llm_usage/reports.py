@@ -14,11 +14,25 @@ KEEP = 12
 # announced again). 2: the Codex account residual left the top models for its own line.
 # 3: Claude Code split by account, and the top projects.
 # 4: exhaustion counts use the same account boundary as observed quota time.
-REPORT_FORMAT = 5
-# Readings up to 10 minutes past a week's or month's end close its last interval
+# 6: observed quota time follows each source's own cadence (observation_gap).
+REPORT_FORMAT = 6
+# Two consecutive readings count as observed time when they are at most this far apart:
+# a source read every 5 minutes, with room for one late reading.
+OBSERVATION_GAP = 600
+# Sources with a slower cadence of their own, by the name before the account key. A Paseo
+# zerosub quota cache can be refreshed only every 20 minutes (seen for one of two
+# accounts, the other every 5), and the collector reads it every 5: 25 minutes holds one
+# such interval and never two.
+SOURCE_GAPS = {'antigravity-zerosub': 1500}
+# Readings up to one observation gap past a week's or month's end close its last interval
 # (_points), and the quota history of a finished period does not change after them: it is
 # built once they are in, rather than frozen without them.
-SETTLE_AFTER = 600
+SETTLE_AFTER = max(OBSERVATION_GAP, *SOURCE_GAPS.values())
+
+
+def observation_gap(source):
+    """How far apart two readings of this source may be and still be one observed interval."""
+    return SOURCE_GAPS.get(str(source).split(':', 1)[0], OBSERVATION_GAP)
 
 
 def last_week(now):
@@ -46,8 +60,9 @@ def _totals(usage):
 def _points(c, route, bucket, source, start, end, since=None):
     """One source stream's readings for [start, end), segmented (insights.segment).
 
-    Readings up to 10 minutes outside the week join it, so an interval or a reset at the
-    week's edge is seen; observations of a previous account (before `since`) are left out."""
+    Readings up to one observation gap outside the week join it, so an interval or a reset at
+    the week's edge is seen; observations of a previous account (before `since`) are left out."""
+    gap = observation_gap(source)
     from .insights import segment
 
     rows = [
@@ -55,17 +70,17 @@ def _points(c, route, bucket, source, start, end, since=None):
         for r in c.execute(
             'SELECT checked,remaining,resets FROM limit_history WHERE route=? AND bucket=? AND source=? '
             'AND checked>=? AND checked<=? ORDER BY checked',
-            (route, bucket, source, max(start - 600, since or 0), end + 600),
+            (route, bucket, source, max(start - gap, since or 0), end + gap),
         )
     ]
     interruptions = [
         r[0]
         for r in c.execute(
             'SELECT checked FROM quota_interruptions WHERE source=? AND checked>=? AND checked<=?',
-            (source, start - 600, end + 600),
+            (source, start - gap, end + gap),
         )
     ]
-    points = segment(rows, interruptions)
+    points = segment(rows, interruptions, gap)
     # A fetch failure since the previous reading, whichever break reason segment() gives
     # first (a reset or a rise in remaining can come before 'error').
     for previous, point in zip(points, points[1:]):
@@ -73,8 +88,9 @@ def _points(c, route, bucket, source, start, end, since=None):
     return points
 
 
-def _use(points, start, end):
-    """(observed seconds, 0% seconds, remaining before each observed reset) inside [start, end)."""
+def _use(points, start, end, gap=OBSERVATION_GAP):
+    """(observed seconds, 0% seconds, remaining before each observed reset) inside [start, end).
+    Readings more than `gap` seconds apart leave the time between them unobserved."""
     observed = zero = 0.0
     before = []
     epoch_reset = None
@@ -85,7 +101,7 @@ def _use(points, start, end):
         inside = max(0, min(point['checked'], end) - max(previous['checked'], start))
         # A recorded fetch failure between two readings leaves that interval unobserved.
         if (
-            span <= 600
+            span <= gap
             and not point['interrupted']
             and previous['remaining'] is not None
             and point['remaining'] is not None
@@ -98,7 +114,7 @@ def _use(points, start, end):
         # A new window read up to a minute early (clock skew) counts as well.
         skew = 60 if point['break_reason'] == 'reset' else 0
         if (
-            span <= 600
+            span <= gap
             and epoch_reset is not None
             and start <= epoch_reset < end
             and previous['checked'] < epoch_reset <= point['checked'] + skew
@@ -130,7 +146,7 @@ def _streams(c, start, end):
             account_source(route) if is_claude(route) else agy_account_source(route) if is_antigravity(route) else route
         )
         streams.setdefault((route, bucket), []).append(
-            ((_use(points, start, end)[0], source == canonical, n, source), points)
+            ((_use(points, start, end, observation_gap(source))[0], source == canonical, n, source), points)
         )
     chosen = []
     for (route, bucket), items in sorted(streams.items()):
@@ -215,20 +231,20 @@ def exhaustions(c, start, end):
 def quota_use(c, start, end):
     """How each quota window was used in [start, end), from observations only.
 
-    observed_hours: time covered by consecutive observations (no gap over 10 minutes and
-    no recorded fetch failure between them).
+    observed_hours: time covered by consecutive observations (no gap over the source's
+    observation gap, 10 minutes for most, and no recorded fetch failure between them).
     zero_hours: the part of it where two consecutive observations were both 0%.
     before_reset: the last observed remaining of each window that reset in the week,
     counted only when the reset was seen as it happened: a reading before the window's
-    reset time and the next one at most 10 minutes later, after it. A window that reset
+    reset time and the next one at most one observation gap later, after it. A window that reset
     unobserved is not guessed; a reset time that moves while a window is idle, or a grant
     that resets a window early, is not a reset. Windows observed for under a minute are
     left out, as are observations of a previous account (before its current epoch).
-    Readings up to 10 minutes outside the week join it, so a reset or an interval at the
-    week's edge is seen; time is counted only inside the week."""
+    Readings up to one observation gap outside the week join it, so a reset or an interval at
+    the week's edge is seen; time is counted only inside the week."""
     out = []
     for route, bucket, source, points in _streams(c, start, end):
-        observed, zero, before = _use(points, start, end)
+        observed, zero, before = _use(points, start, end, observation_gap(source))
         if observed < 60 and not before:
             continue
         out.append(

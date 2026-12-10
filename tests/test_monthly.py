@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from llm_usage import monthly
+from llm_usage import monthly, reports
 from llm_usage.store import Store, stamp
 from llm_usage.webapp import create_app
 
@@ -185,14 +185,15 @@ class MonthlyTests(unittest.TestCase):
         self.assertEqual([p['project'] for p in self.month('2026-09')['projects']], ['alpha', 'gamma'])
 
     def test_a_month_is_settled_once_the_readings_past_its_end_are_in(self):
-        # Readings up to 10 minutes past the month's end close its last interval.
+        # Readings up to one observation gap past the month's end close its last interval.
         end = stamp('2026-09-30T15:00:00Z')  # 10-01 00:00 KST
         with patch('llm_usage.store.time.time', return_value=NOW), self.store.connect() as c:
             self.store.limit(c, 'devin', 'weekly', 0, end + 86400, end - 300, 'devin')
         self.assertEqual(monthly.ensure_months(self.store, end + 120, PRICING, PRICES, {}), ['2026-07', '2026-08'])
         with patch('llm_usage.store.time.time', return_value=NOW), self.store.connect() as c:
             self.store.limit(c, 'devin', 'weekly', 0, end + 86400, end + 240, 'devin')
-        self.assertEqual(monthly.ensure_months(self.store, end + 600, PRICING, PRICES, {}), ['2026-08', '2026-09'])
+        settle = reports.SETTLE_AFTER
+        self.assertEqual(monthly.ensure_months(self.store, end + settle, PRICING, PRICES, {}), ['2026-08', '2026-09'])
         devin = next(q for q in self.month('2026-09')['quota_use'] if q['route'] == 'devin')
         self.assertEqual((devin['observed_hours'], devin['zero_hours']), (0.08, 0.08))
 
