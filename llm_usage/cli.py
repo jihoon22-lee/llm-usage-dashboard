@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 
 from .config import atomic_json, config_path, settings
 from .store import Store
@@ -198,6 +199,8 @@ def main():
     p.add_argument('--cumulative', action='store_true')
     p.add_argument('--scope', help='kind:value (kind=route,provider,model,project,account)')
     sub.add_parser('limits')
+    p = sub.add_parser('doctor', help='설치 상태를 읽기 전용으로 점검 (종료 코드 0 정상 · 1 경고 · 2 문제)')
+    p.add_argument('--json', action='store_true', help='점검 결과를 JSON 객체 하나로 출력')
     sub.add_parser('brief', help='현재 한도를 한 줄로 출력 (상태줄·프롬프트용)')
     p = sub.add_parser('telemetry', help='로컬 전용 OTLP/HTTP JSON 사용량 수신')
     p.add_argument('--port', type=int, default=4318)
@@ -214,6 +217,11 @@ def main():
             help='Explicit Windows home under /mnt/<drive>/... (repeatable; hooks require this on each run)',
         )
     args = parser.parse_args()
+    if args.command == 'doctor':
+        # Before settings() and Store(): both can write (restore recovery, migration).
+        from .doctor import main as doctor
+
+        sys.exit(doctor(args.json))
     os.umask(0o077)
     if args.command in ('init', 'install-hooks'):
         try:
