@@ -2,7 +2,7 @@
 
 import sqlite3
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def current_version(c):
@@ -143,12 +143,19 @@ def _v5_antigravity_accounts(c):
     initialize_antigravity_accounts(c)
 
 
+def _v6_compact_aliases(c):
+    from ..reconciliation import compact_aliases
+
+    compact_aliases(c)
+
+
 MIGRATIONS = (
     (1, _v1_base_tables),
     (2, _v2_event_columns),
     (3, _v3_event_indexes),
     (4, _v4_subsystem_tables),
     (5, _v5_antigravity_accounts),
+    (6, _v6_compact_aliases),
 )
 
 
