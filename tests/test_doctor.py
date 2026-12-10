@@ -91,7 +91,7 @@ class DoctorTests(unittest.TestCase):
 
     def test_failed_backup_and_verify_show_the_error_type_only(self):
         self.healthy()
-        self.put('backup', dict(ts=NOW - 60, ok=False, error='OSError: No space left on device /home/someone/x'))
+        self.put('backup', dict(ts=NOW - 60, ok=False, error='OSError: No space left on device /home/example/x'))
         self.put('verify', dict(ts=NOW - 60, format=VERIFY_FORMAT, ok=False, error='TimeoutError'))
         checks, code = self.run_checks()
         self.assertEqual(checks['backup']['status'], 'problem')
@@ -99,7 +99,7 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(checks['verify']['status'], 'problem')
         self.assertIn('TimeoutError', checks['verify']['message'])
         self.assertEqual(code, 2)
-        self.assertNotIn('/home/someone', self.text()[0])
+        self.assertNotIn('/home/example', self.text()[0])
 
     def test_an_old_backup_is_a_warning_and_a_missing_one_is_unknown(self):
         self.healthy()
@@ -152,7 +152,7 @@ class DoctorTests(unittest.TestCase):
     def test_a_source_in_error_is_named_without_its_detail(self):
         self.healthy()
         self.sql(
-            "INSERT INTO sources VALUES ('claude-oauth', ?, 'error', 'login someone@example.com at /home/someone')",
+            "INSERT INTO sources VALUES ('claude-oauth', ?, 'error', 'login someone@example.com at /home/example')",
             (NOW,),
         )
         checks, code = self.run_checks()
@@ -304,7 +304,7 @@ class DoctorTests(unittest.TestCase):
             'signal SIGABRT': 'signal SIGABRT',
             'exit 3': 'exit 3',
             'someone@example.com failed': None,
-            '/home/someone/usage.db': None,
+            '/home/example/usage.db': None,
             None: None,
         }
         for stored, expected in cases.items():
