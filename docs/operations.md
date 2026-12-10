@@ -9,6 +9,13 @@ journalctl -u llm-usage.service -u llm-usage-collector.service --since '10 minut
 ```
 
 웹 health만으로 수집 성공을 판단하지 않습니다. collector heartbeat와 소스별 상태를 확인합니다.
+
+```bash
+llm-usage doctor          # 사람이 읽는 줄 단위 출력
+llm-usage doctor --json   # 점검 결과를 JSON 객체 하나로 출력
+```
+
+`doctor`는 설치 상태를 한 번에 읽기 전용으로 점검합니다. 설정 파일, DB 크기·WAL·빈 페이지, 스키마 버전(코드와 다르면 경고), collector heartbeat(상태 화면과 같은 `stale_seconds` 기준), 일일 백업·원본 대조의 시각과 성공 여부·실패 시 오류 종류, `error` 상태인 수집 소스 이름, 데이터 디렉터리의 디스크 여유 공간, 두 유닛의 `systemctl show` 상태(ActiveState·SubState·NRestarts·Result)를 각각 정상·경고·문제·미확인으로 표시합니다. 기록이 없거나 읽지 못한 값은 0이나 정상으로 채우지 않고 미확인 또는 경고로 표시하며, 소스 상세 문구·오류 메시지·인증정보는 출력하지 않습니다. DB를 만들거나 마이그레이션하지 않고(`mode=ro`) sudo도 쓰지 않습니다. `systemctl`을 쓸 수 없거나 유닛이 없으면 미확인으로 두고 실패로 보지 않습니다. 종료 코드는 모두 정상(미확인만 있어도)일 때 0, 경고가 있으면 1, 문제가 있으면 2입니다.
 웹 stop/restart는 수집기에 전달됩니다. 수집기는 외부 종료 신호 후 재시작하지만 명시적인 systemctl stop 이후에는 시작하지 않습니다.
 
 멈춘 수집기는 systemd watchdog(30분)이 재시작합니다. 그 전에 watchdog 간격의 2/3 동안 응답이 없으면 한 번, 종료 신호를 받을 때 다시 모든 스레드의 Python 스택(파일·줄·함수, 값 없음)을 journal에 남기므로 멈춘 위치를 위 `journalctl`로 확인합니다. 실패 로그는 예외 종류에 HTTP 상태·원인·errno를 붙이며(`HTTPError 429`, `URLError(TimeoutError)`) 메시지와 주소는 남기지 않습니다.
