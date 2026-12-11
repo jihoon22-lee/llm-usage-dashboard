@@ -14,8 +14,8 @@ Claude 계정 구분은 해시된 계정 키, 요금제 종류, 로그인 홈의
 config 서명키와 local.json의 알림 주소·토큰 및 그 백업은 비공개로 보관합니다. `/api/config/export` JSON 내보내기는 `secret_key`, `allowed_logins`, `origin`, 알림 채널 URL/토큰을 엄격히 제외합니다.
 브라우저는 허용된 통계 GET 사본을 보관하며 한도·잔액·초기화권·수동 기록도 포함됩니다. 설정·CSRF·쓰기 응답은 저장하지 않으며 온라인 재조회 시 통계가 다시 저장될 수 있습니다. 오래된 사본은 현재 추천에 사용하지 않습니다.
 구버전 캐시 정리는 새 버전을 받은 뒤 가능합니다. 계속 오프라인인 기기는 사이트 데이터에서 직접 삭제합니다.
-외부 알림을 선택하면 해당 채널로 내용이 전송됩니다.
-수집기는 제공사의 공개 서비스 상태 페이지 `https://status.claude.com/api/v2/summary.json`, `https://status.openai.com/api/v2/summary.json`을 페이지마다 최대 5분에 한 번 읽습니다. 인증·쿠키·계정·기기 식별자 없이 `User-Agent: llm-usage/<버전>`만 붙인 GET이며 리다이렉트를 따르지 않습니다. 상대 서버는 요청 IP와 User-Agent를 볼 수 있습니다. 응답 본문은 로그에 남기지 않고 요약(상태·관련 구성요소·공지 제목)만 DB `state`에 저장합니다. 기본 설정(`config.json`)의 `provider_status`를 `false`로 지정하면 조회하지 않고 저장값도 지웁니다. 기존 DB 경로형 프로젝트명은 자동 전체 변환하지 않습니다.
+외부 알림을 선택하면 해당 채널로 내용이 전송됩니다. 기존 DB 경로형 프로젝트명은 자동 전체 변환하지 않습니다.
+수집기는 제공사의 공개 서비스 상태 페이지 `https://status.claude.com/api/v2/summary.json`, `https://status.openai.com/api/v2/summary.json`을 페이지마다 최대 5분에 한 번 읽습니다. 인증·쿠키·계정·기기 식별자 없이 `User-Agent: llm-usage/<버전>`만 붙인 GET이며 리다이렉트를 따르지 않습니다. 상대 서버는 요청 IP와 User-Agent를 볼 수 있습니다. 응답 본문은 로그에 남기지 않고 요약(상태·관련 구성요소·공지 제목)만 DB `state`에 저장합니다. 기본 설정(`config.json`)의 `provider_status`를 `false`로 지정하면 조회하지 않고 저장값도 지웁니다.
 
 ## 제보와 출처
 
