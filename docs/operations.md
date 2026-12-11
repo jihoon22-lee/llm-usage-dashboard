@@ -55,7 +55,7 @@ system_update.py는 릴리스와 환경 파일이 있는지만 확인하며 릴�
 ```bash
 git fetch origin --tags
 git switch main
-git merge --ff-only v0.16.6
+git merge --ff-only v0.16.7
 .venv/bin/python packaging/deploy.py
 ```
 
@@ -79,6 +79,10 @@ rollback은 릴리스 환경에서 이전 릴리스를 그 환경과 함께 다�
 
 브라우저 smoke는 배포 이후 별도 검사이므로 실패가 자동 rollback으로 연결되지 않습니다. 배포 확인에 실패해 이전 릴리스로 복귀할 때는 배포기가 복귀 재시작도 같은 health·heartbeat로 확인하고, 확인되지 않으면 그 사실을 알리고 끝납니다. 그 경우 서비스 상태를 직접 확인해야 합니다.
 공개 CI/릴리스는 운영 자동 배포가 아닙니다. [기여 안내](../CONTRIBUTING.md)의 합성 검사와 실제 사설 인증을 구분합니다.
+
+## 0.16.7 업데이트
+
+0.16.6에서 업데이트해도 DB 구조, 런타임 의존성, 설정은 같습니다. Antigravity `agy usage` 대체 조회가 주간 한도가 소진된 동안 매 5분 주기마다 실행되던 것을 고친 버전이며, 0.16.6을 쓰고 있다면 이 버전으로 올리세요. 0.16.5에서 바로 올릴 때는 아래 0.16.6 안내도 함께 적용됩니다.
 
 ## 0.16.6 업데이트
 
