@@ -125,7 +125,8 @@ class AgyCliCase(unittest.TestCase):
 
     def allow_next_run(self):
         with self.store.connect() as c:
-            self.store.save_state(c, 'antigravity_cli_poll', {})
+            state = self.store.state(c, 'antigravity_cli_poll', {})
+            self.store.save_state(c, 'antigravity_cli_poll', dict(state, next_attempt=0))
 
 
 class PollTests(AgyCliCase):
@@ -208,6 +209,46 @@ class PollTests(AgyCliCase):
         self.assertEqual(self.source(), ('unavailable', AGY_CLI_IDLE))
         self.assertEqual(self.read.call_count, 1)
 
+    def test_a_login_that_never_answered_goes_quiet(self):
+        self.read.side_effect = AgyCliFailed('no usable output')
+        for expected in ('error', 'error', 'unavailable'):
+            self.poll()
+            self.assertEqual(self.source()[0], expected)
+            self.allow_next_run()
+        self.assertIn('한 번도 답하지 않았습니다', self.source()[1])
+        self.assertEqual(self.read.call_count, 3)
+        with self.store.connect() as c:
+            self.store.save_state(
+                c, 'antigravity_cli_poll', dict(self.store.state(c, 'antigravity_cli_poll'), next_attempt=1)
+            )
+            # What the third failure scheduled: hours, not minutes.
+        self.poll()
+        self.assertEqual(self.read.call_count, 4)
+        with self.store.connect() as c:
+            self.assertGreater(self.store.state(c, 'antigravity_cli_poll')['next_attempt'], time.time() + 20000)
+        self.poll()
+        self.assertEqual(self.read.call_count, 4)
+        self.assertEqual(self.source()[0], 'unavailable')
+        # A new login is asked at once, and an answer makes it a normal source again.
+        self.read.side_effect = None
+        write_oauth(self.home)
+        os.utime(self.auth, ns=(5, 5))
+        agy_accounts._identities.clear()
+        self.poll()
+        self.assertEqual(self.read.call_count, 5)
+        self.assertEqual(self.source()[0], 'ok')
+
+    def test_a_path_that_answered_before_keeps_reporting_its_failures(self):
+        self.poll()
+        self.read.side_effect = AgyCliFailed('no usable output')
+        for _ in range(4):
+            self.allow_next_run()
+            self.poll(now=self.now + 400)
+            self.assertEqual(self.source()[0], 'error')
+        self.assertEqual(self.read.call_count, 5)
+        with self.store.connect() as c:
+            self.assertLess(self.store.state(c, 'antigravity_cli_poll')['next_attempt'], time.time() + 700)
+
     def test_timeout_is_an_error_without_values(self):
         self.read.side_effect = subprocess.TimeoutExpired('agy', 45)
         self.poll()
@@ -253,6 +294,7 @@ class PollTests(AgyCliCase):
         self.poll()
         self.assertEqual(self.read.call_count, 1)
         self.assertEqual(self.source()[0], 'unavailable')
+        self.assertIn('usage 조회에 답하지 않아', self.source()[1])
 
     def test_login_changed_during_the_run_discards_the_answer(self):
         def other_login(*args, **kwargs):

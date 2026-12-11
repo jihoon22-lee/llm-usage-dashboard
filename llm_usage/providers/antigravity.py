@@ -514,6 +514,10 @@ AGY_CLI_OUTPUT_LIMIT = 1 << 20
 # Just under the collector's five-minute poll, so a late cycle is not skipped.
 AGY_CLI_INTERVAL = 240
 AGY_CLI_BINARY_STATE = 'antigravity_cli_binary'
+# A login that never answered (an Antigravity account no longer used) is not reported as a
+# failing source for ever: after this many failures in a row it is asked every six hours.
+AGY_CLI_QUIET_AFTER = 3
+AGY_CLI_QUIET_RETRY = 21600
 AGY_CLI_IDLE = '상태줄·Paseo 캐시가 최신 값을 주고 있어 대기 중'
 
 
@@ -749,23 +753,35 @@ def _poll_antigravity_cli(store, settings, contexts, now):
         return False
     if not build.get('supported'):
         required = '.'.join(map(str, AGY_CLI_MIN_VERSION))
+        detail = (
+            '설치된 agy가 usage 조회에 답하지 않아 실행 파일이 바뀔 때까지 대기 중'
+            if build.get('answered') is False
+            else f"agy {required} 이상에서 조회합니다 (설치된 버전 {build.get('version') or '확인 불가'})."
+        )
         with store.connect() as c:
-            store.source_changed(
-                c,
-                source,
-                'unavailable',
-                f"agy {required} 이상에서 조회합니다 (설치된 버전 {build.get('version') or '확인 불가'}).",
-            )
+            store.source_changed(c, source, 'unavailable', detail)
         return False
     auth_file = Path(home['auth_file'])
+    state_key = 'antigravity_cli_poll' + suffix(route)
+    try:
+        credential = auth_file.stat().st_mtime_ns
+    except OSError:
+        credential = None
+    with store.connect() as c:
+        state = store.state(c, state_key, {})
+        if state.get('failures', 0) >= AGY_CLI_QUIET_AFTER and state.get('credential_mtime') != credential:
+            # A new login is worth asking at once.
+            store.save_state(c, state_key, {})
+    attempted = []
     received = []
 
     def read():
+        attempted.append(True)
         try:
             data = _limits.read_agy_cli(binary, cwd=str(Path(store.path).parent))
         except AgyCliUnsupported:
             with store.connect() as c:
-                store.save_state(c, AGY_CLI_BINARY_STATE, dict(build, supported=False))
+                store.save_state(c, AGY_CLI_BINARY_STATE, dict(build, supported=False, answered=False))
             raise
         # The answer belongs to whoever is logged in when the CLI ran.
         if identity_of(auth_file)[0] != ctx['key']:
@@ -783,11 +799,23 @@ def _poll_antigravity_cli(store, settings, contexts, now):
     account_poll(
         store,
         auth_file,
-        'antigravity_cli_poll' + suffix(route),
+        state_key,
         source,
         'Antigravity CLI 로그인 확인 필요 · agy를 실행해 로그인하세요.',
         read,
         record,
         interval=AGY_CLI_INTERVAL,
     )
+    if attempted and not received:
+        with store.connect() as c:
+            state = store.state(c, state_key, {})
+            answered_before = c.execute('SELECT 1 FROM source_health WHERE name=?', (source,)).fetchone()
+            if not answered_before and state.get('failures', 0) >= AGY_CLI_QUIET_AFTER:
+                store.source(
+                    c,
+                    source,
+                    'unavailable',
+                    'agy usage가 한 번도 답하지 않았습니다 · 6시간마다 다시 확인 · agy 로그인 상태를 확인하세요.',
+                )
+                store.save_state(c, state_key, dict(state, next_attempt=time.time() + AGY_CLI_QUIET_RETRY))
     return bool(received and received[0])
