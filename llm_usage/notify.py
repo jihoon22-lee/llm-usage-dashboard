@@ -367,6 +367,65 @@ def brief_line(limits):
     return ' · '.join(parts) if parts else '한도 최신값 없음'
 
 
+SNAPSHOT_SCHEMA = 'llm-usage.limits.v1'
+
+
+def limits_snapshot(limits, now=None):
+    """The small, versioned contract for other tools (status bars, tray widgets).
+
+    Built from store.limits(); only the fields documented in docs/usage.md. Routes of further
+    accounts ('claude-code:<hash>') are reduced to their service and the display label, so no
+    account key prefix leaves the process. Stale rows keep their status and their last value;
+    a value that was not received stays null."""
+    from .insights import window_seconds
+
+    when = limits.get('now') if now is None else now
+    windows = []
+    for row in limits.get('limits') or []:
+        if row.get('retired') or row.get('previous_account'):
+            continue
+        baseline = row.get('baseline')
+        windows.append(
+            dict(
+                service=row['route'].split(':', 1)[0],
+                account=row.get('account_label') or None,
+                bucket=row['bucket'],
+                label=_label(row),
+                window_seconds=window_seconds(row['bucket']),
+                remaining=row.get('remaining'),
+                resets=row.get('resets'),
+                checked=row.get('checked'),
+                status=row.get('status'),
+                blocked=bool(row.get('blocked_by')),
+                model=bool(model_quota(row)),
+                baseline=baseline if isinstance(baseline, dict) else None,
+            )
+        )
+    return dict(
+        schema=SNAPSHOT_SCHEMA,
+        generated=when if isinstance(when, (int, float)) else time.time(),
+        windows=windows,
+    )
+
+
+def snapshot_exit_code(snapshot, low_percent):
+    """0 every fresh window is above low_percent, 1 a fresh unblocked window is at or below it,
+    2 a fresh window is exhausted, 3 no fresh window with a received value. A model's own
+    window counts like any other, as it does for the low and exhausted notices."""
+    fresh = [
+        w
+        for w in snapshot['windows']
+        if w['status'] == 'fresh' and isinstance(w['remaining'], (int, float)) and not isinstance(w['remaining'], bool)
+    ]
+    if not fresh:
+        return 3
+    if any(w['remaining'] <= 0 for w in fresh):
+        return 2
+    if any(not w['blocked'] and w['remaining'] <= low_percent for w in fresh):
+        return 1
+    return 0
+
+
 def _when(ts):
     return datetime.fromtimestamp(ts, KST).strftime('%m-%d %H:%M KST') if ts else '미제공'
 
