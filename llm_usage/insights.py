@@ -239,7 +239,7 @@ def even_use(row):
     return dict(elapsed_percent=round(100 * (1 - min(left, span) / span), 1), used_percent=round(used, 1))
 
 
-OBSERVATION_FLAGS = ('identity_unverified', 'locked', 'reset_unparsed')
+OBSERVATION_FLAGS = ('identity_unverified', 'locked', 'reset_unparsed', 'provider_disabled')
 
 
 def scope_for(row):

@@ -17,11 +17,15 @@ from .providers.antigravity import (
     _tls_ready,
     agy_app_limits,
     agy_app_servers,
+    agy_cli_limits,
+    agy_cli_version,
     agy_quota_limits,
     agy_zerosub_limits,
     poll_antigravity_app,
+    poll_antigravity_cli,
     poll_antigravity_zerosub,
     read_agy_app,
+    read_agy_cli,
     read_agy_quota,
     zerosub_bucket,
 )
@@ -71,6 +75,8 @@ __all__ = [
     'account_poll',
     'agy_app_limits',
     'agy_app_servers',
+    'agy_cli_limits',
+    'agy_cli_version',
     'agy_quota_limits',
     'agy_zerosub_limits',
     'claude_account',
@@ -87,6 +93,7 @@ __all__ = [
     'go_limits',
     'mark_ended',
     'poll_antigravity_app',
+    'poll_antigravity_cli',
     'poll_antigravity_zerosub',
     'poll_claude',
     'poll_claude_resources',
@@ -95,6 +102,7 @@ __all__ = [
     'poll_limits',
     'poll_slow_sources',
     'read_agy_app',
+    'read_agy_cli',
     'read_agy_quota',
     'read_codex',
     'record_codex_account',
@@ -314,6 +322,7 @@ def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
                 route,
                 'antigravity-app' + agy_suffix(route),
                 'antigravity-zerosub' + agy_suffix(route),
+                'antigravity-cli' + agy_suffix(route),
             )
         active_agy = [acct for acct in antigravity_contexts(store, settings) if acct['route'] not in ended]
         if 'antigravity' not in ended or active_agy:
@@ -321,6 +330,8 @@ def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
             def _poll_antigravity():
                 if active_agy:
                     poll_antigravity_zerosub(store, settings, contexts=active_agy)
+                    # After the cache read: it runs only when that left a window unread.
+                    poll_antigravity_cli(store, settings, contexts=active_agy)
                 if 'antigravity' not in ended:
                     poll_antigravity_app(store, settings)
 

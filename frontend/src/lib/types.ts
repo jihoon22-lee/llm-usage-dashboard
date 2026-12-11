@@ -156,6 +156,8 @@ export interface LimitRow {
     identity_unverified?: boolean;
     locked?: boolean;
     reset_unparsed?: boolean;
+    /** Antigravity: the provider says this window is not being applied now. */
+    provider_disabled?: boolean;
   };
   window?: LimitWindowSummary | null;
   baseline?: LimitBaseline | null;
