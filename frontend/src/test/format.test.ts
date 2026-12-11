@@ -7,6 +7,7 @@ import {
   blockedByText,
   budgetState,
   compact,
+  evenUse,
   expiringResources,
   familyOf,
   fmt,
@@ -302,5 +303,25 @@ describe('format helpers', () => {
     } finally {
       setAntigravityAccounts([]);
     }
+  });
+});
+
+describe('evenUse', () => {
+  it('shows the passed share of the window and the used share of the quota', () => {
+    const pace = evenUse({ elapsed_percent: 40.4, used_percent: 69.6 });
+    expect(pace?.text).toBe('경과 40% · 사용 70%');
+    expect(pace?.marker).toBeCloseTo(59.6);
+    expect(pace?.title).toContain('예측이 아닙니다');
+  });
+
+  it('keeps the marker on the bar at both ends of a window', () => {
+    expect(evenUse({ elapsed_percent: 0, used_percent: 3 })?.marker).toBe(100);
+    expect(evenUse({ elapsed_percent: 100, used_percent: 100 })?.marker).toBe(0);
+  });
+
+  it('has nothing to show when the server gave no comparison', () => {
+    expect(evenUse(null)).toBeNull();
+    expect(evenUse(undefined)).toBeNull();
+    expect(evenUse({ elapsed_percent: Number.NaN, used_percent: 10 })).toBeNull();
   });
 });

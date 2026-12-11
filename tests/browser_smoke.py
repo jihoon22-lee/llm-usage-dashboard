@@ -94,6 +94,13 @@ with sync_playwright() as p:
     expect(page.locator('#view-quota')).to_be_visible()
     expect(page.locator('#limits .limit-card').first).to_be_visible()
     expect(page.locator('#limits .quota-dormant > summary')).to_contain_text('관측 중단')
+    # Even-use comparison: a line and a bar marker on current windows longer than a day only.
+    even_use = page.locator('#limits [data-even-use]')
+    expect(even_use.first).to_be_visible()
+    texts = even_use.all_inner_texts()
+    assert all(t.startswith('경과 ') and ' · 사용 ' in t for t in texts), texts
+    assert texts == ['경과 43% · 사용 52%'], texts  # the unused 3rd-party weekly window has none
+    assert page.locator('#limits [data-even-use-marker]').count() == len(texts), texts
 
     # Usage view & 4 purposeful sub-tabs
     page.locator('#tab-usage').click()
