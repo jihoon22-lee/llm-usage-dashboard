@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .config import local_path, with_local
 from .limits import codex_limits, poll_limits
+from .provider_status import poll as poll_provider_status
 from .record_files import RecordReadError, compressed, open_record, record_files, unsupported_files
 from .store import Store, identity, project_label, stamp
 from .util import LOGGER, log_exception, prefix_bounds
@@ -697,6 +698,9 @@ def run(settings, once=False):
 
                     collect_activity(store, current_settings)
                 if provider_targets is None:
+                    # After the providers' polls, never in their way: never raises, both pages
+                    # at once with a 10 s limit, and its own 5-minute gate per page.
+                    poll_provider_status(store, current_settings)
                     last_limits = time.time()
                 if current_settings.get('statusline_summary'):
                     write_summaries(store, current_settings)

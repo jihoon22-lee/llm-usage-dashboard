@@ -29,6 +29,45 @@ export interface SourceRow {
   last_success?: number | null;
 }
 
+export type ProviderState = 'normal' | 'degraded' | 'outage' | 'maintenance' | 'unknown';
+
+/** A status page component; status null means it was not in the response. */
+export interface ProviderComponent {
+  name: string;
+  status: string | null;
+}
+
+export interface ProviderIncident {
+  name: string | null;
+  status: string | null;
+  impact: string | null;
+  updated_at: string | null;
+}
+
+export interface ProviderStatusEntry {
+  route: string;
+  provider: string;
+  page: string;
+  state: ProviderState;
+  checked: number | null;
+  last_success: number | null;
+  error: string | null;
+  indicator: string | null;
+  description: string | null;
+  components: ProviderComponent[];
+  other: ProviderComponent[];
+  /** null: the page publishes no incidents list (not the same as none). */
+  incidents: ProviderIncident[] | null;
+}
+
+/** `/api/collection`'s provider_status: the stored result of the collector's last check. */
+export interface ProviderStatusPayload {
+  enabled: boolean;
+  now: number;
+  stale_after: number;
+  providers: ProviderStatusEntry[];
+}
+
 export interface ClaudeAccount {
   route: string;
   label: string;

@@ -55,6 +55,8 @@ Claude 초기화권 조회에는 설치된 Claude Code의 CLI 버전과 클라�
 
 Codex 활동·한도 소비 수집은 기존 CLI의 `CODEX_HOME/auth.json`(환경 변수가 없으면 `~/.codex/auth.json`)을 읽습니다. 기본 설정의 `codex_auth`로 이미 승인된 다른 인증 파일을 지정할 수 있습니다. 로그인·인증 갱신은 원래 Codex에서 수행하며 별도 API 키나 브라우저 상시 실행은 필요하지 않습니다. 이 추가 경로만 중지하려면 기본 설정의 `codex_activity_enabled`를 `false`로 지정합니다.
 
+제공사 공개 서비스 상태(status.claude.com, status.openai.com) 조회는 기본으로 켜져 있습니다. 기본 설정의 `provider_status`를 `false`로 지정하면 조회를 멈추고 저장된 값을 지우며, 진단에는 꺼져 있다고 표시합니다. 설정 화면의 토글과 설정 내보내기에는 포함하지 않습니다. 보내는 내용은 [보안 문서](../SECURITY.md)에 있습니다.
+
 Codex·Claude 크레딧/초기화권은 원본이 제공하는 범위만 자동 조회합니다. API 전용 크레딧이나 자동 수신되지 않는 자원은 한도 탭의 수동 기록으로 보완합니다. 한도 감소량은 충분한 연속 관측이 있을 때만 표시하며, 자세한 조건은 [화면 안내](usage.md)를 따릅니다.
 
 ## 제거

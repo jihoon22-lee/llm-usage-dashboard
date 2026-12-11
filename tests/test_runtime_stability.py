@@ -145,6 +145,7 @@ class IsolatedCheckTests(unittest.TestCase):
         with (
             patch('llm_usage.collect.collect_status'),
             patch('llm_usage.collect.poll_limits'),
+            patch('llm_usage.collect.poll_provider_status'),
             patch('llm_usage.collect.collect_local'),
             patch('llm_usage.collect.faulthandler.enable'),
             patch('llm_usage.backup.backup_now', return_value=dict(ts=clock[0], ok=True)),

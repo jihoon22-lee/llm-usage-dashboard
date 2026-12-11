@@ -42,7 +42,15 @@ import {
   usable,
   when,
 } from '../lib/format';
-import type { LimitRow, LimitsResponse, ResourceGrant, ResourceRow, SourceRow } from '../lib/types';
+import { providerFor, providerNotice as providerNoticeText } from '../lib/providerStatus';
+import type {
+  LimitRow,
+  LimitsResponse,
+  ProviderStatusPayload,
+  ResourceGrant,
+  ResourceRow,
+  SourceRow,
+} from '../lib/types';
 
 function LimitRowItem({
   row,
@@ -168,6 +176,7 @@ function RouteCard({
   sources,
   subtitle,
   extraNote,
+  providerNotice,
 }: {
   route: string;
   rows: LimitRow[];
@@ -176,6 +185,8 @@ function RouteCard({
   sources?: SourceRow[];
   subtitle?: string;
   extraNote?: string;
+  /** The provider's own status page reports a problem for this service. */
+  providerNotice?: string | null;
 }) {
   const activeRows = rows.filter((r) => !isArchivedRow(r));
   const archivedRows = rows.filter((r) => isArchivedRow(r));
@@ -215,6 +226,7 @@ function RouteCard({
             <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="truncate text-[14px] font-semibold text-[var(--text)]">{serviceFull(route)}</h3>
               {allPrimaryStale && <span className="badge badge-mid">오래된 값</span>}
+              {providerNotice && <span className="badge badge-mid provider-notice">{providerNotice}</span>}
             </div>
             <p className="truncate text-[11px] text-[var(--muted)]">
               {subtitle || (activeRows.length > 0 ? `${activeRows.length}개 활성 한도 창` : '수집된 활성 한도 창 없음')}
@@ -584,9 +596,11 @@ function ResourceCard({
 
 export function QuotaView({
   limits,
+  providerStatus,
   onReload,
 }: {
   limits: LimitsResponse | null;
+  providerStatus?: ProviderStatusPayload | null;
   onReload: () => void;
 }) {
   const [modalOpen, setModalOpen] = useState(false);
@@ -614,6 +628,8 @@ export function QuotaView({
   const hideSeconds = (limits.quota_hide_days ?? 7) * 86400;
   // Prefer server clock when recently fetched, advancing with client wall-clock ticks
   const now = limits.now != null ? Math.max(limits.now, tickNow) : tickNow;
+
+  const noticeFor = (route: string) => providerNoticeText(providerFor(providerStatus, route)?.state);
 
   const byRoute = new Map<string, LimitRow[]>();
   for (const row of limits.limits || []) {
@@ -783,6 +799,7 @@ export function QuotaView({
                     now={now}
                     subtitle={homeText ? `인증 위치: ${homeText}` : undefined}
                     extraNote={note}
+                    providerNotice={noticeFor(route)}
                   />
                 );
               })}
@@ -826,6 +843,7 @@ export function QuotaView({
                     sources={limits.sources}
                     subtitle={homeText ? `인증 위치: ${homeText}` : undefined}
                     extraNote={note}
+                    providerNotice={noticeFor(route)}
                   />
                 );
               })}
@@ -842,6 +860,7 @@ export function QuotaView({
               low={low}
               now={now}
               sources={limits.sources}
+              providerNotice={noticeFor(route)}
             />
           ))}
 

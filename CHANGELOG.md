@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- 진단에 Claude Code·Codex 제공사의 공개 서비스 상태(status.claude.com, status.openai.com)를 제공사마다 한 줄로 표시하고, 문제가 공지되면 한도 탭의 해당 카드에 `제공사 장애 공지` 배지를 붙입니다. 조회 실패·15분 넘은 값은 `상태 미확인`이며 조치 필요·doctor·외부 알림에 영향을 주지 않습니다. 인증 없는 GET이며 기본 설정의 `provider_status: false`로 끕니다. 합성 응답과 각 페이지의 실제 정상 응답 1회로 확인했고 실제 장애 응답은 관측하지 못했습니다.
+
 ## 0.16.5 — 2026-12-11
 
 - Gemini 4 Hydrogen과 Antigravity의 `gemini-4-hydrogen-tiered-high` 기록에 100만 토큰당 입력 $1.50, 캐시 읽기 $0.075, 출력 $7.50을 적용합니다. [Google 표준 단가](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen)

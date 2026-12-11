@@ -63,6 +63,7 @@ class CollectorLoopTests(Base):
             for target in (
                 'llm_usage.collect.collect_status',
                 'llm_usage.collect.poll_limits',
+                'llm_usage.collect.poll_provider_status',
                 'llm_usage.collect.collect_local',
             ):
                 stack.enter_context(patch(target))

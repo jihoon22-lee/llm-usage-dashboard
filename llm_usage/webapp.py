@@ -526,6 +526,8 @@ def create_app(config=None):
 
     @app.get('/api/collection')
     def collection():
+        from .provider_status import payload as provider_status
+
         with store.connect() as c:
             return jsonify(
                 collector=store.state(c, 'collector', {}),
@@ -538,6 +540,8 @@ def create_app(config=None):
                 completed=store.state(c, 'refresh_completed', 0),
                 request_id=store.state(c, 'refresh_request_id', 0),
                 completed_id=store.state(c, 'refresh_completed_id', 0),
+                # Stored by the collector; this GET never fetches a status page.
+                provider_status=provider_status(store, config),
             )
 
     @app.post('/api/refresh')
