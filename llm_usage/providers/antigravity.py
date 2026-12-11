@@ -749,8 +749,9 @@ def poll_antigravity_cli(store, settings, contexts=None, now=None):
 
 def _poll_antigravity_cli(store, settings, contexts, now):
     from .. import limits as _limits
-    from ..antigravity_accounts import AUTH_RELATIVE, accounts as discover_accounts, identity_of, suffix
+    from ..antigravity_accounts import AUTH_RELATIVE, FAMILY, accounts as discover_accounts, identity_of, suffix
     from ..config import ended_routes
+    from ..db.schema import QUOTA_PARENTS
     from .http import account_poll
 
     if contexts is None:
@@ -780,13 +781,28 @@ def _poll_antigravity_cli(store, settings, contexts, now):
         _agy_cli_waiting(store, '이 홈의 로그인 계정을 확인하지 못해 대기 중', only=source)
         return False
     with store.connect() as c:
-        rows = c.execute('SELECT bucket,checked,source FROM limits WHERE route=?', (route,)).fetchall()
-    seen = {bucket: checked for bucket, checked, _ in rows}
+        rows = c.execute('SELECT bucket,checked,source,remaining,resets FROM limits WHERE route=?', (route,)).fetchall()
+    seen = {row[0]: row for row in rows}
     wait = max(60, store.thresholds['stale_seconds'] - 300)
-    current = all(number(seen.get(bucket)) and now - seen[bucket] < wait for bucket in AGY_BASE_BUCKETS)
+
+    def read_recently(bucket):
+        row = seen.get(bucket)
+        return bool(row and number(row[1]) and now - row[1] < wait)
+
+    def applies(bucket):
+        # While a weekly window is exhausted the provider does not apply its 5-hour window,
+        # and the Paseo cache then leaves that window out. Asking the CLI for it every cycle
+        # would only repeat "not applied"; it is asked again once the weekly window is not 0.
+        parent = QUOTA_PARENTS.get((FAMILY, bucket))
+        if not parent or not read_recently(parent):
+            return True
+        _, _, _, remaining, resets = seen[parent]
+        return not (number(remaining) and remaining <= 0 and (not number(resets) or resets > now))
+
+    current = all(read_recently(bucket) for bucket in AGY_BASE_BUCKETS if applies(bucket))
     if current:
         # Its own values are still current: nothing to say. Another path's are: it is waiting.
-        if not any(row_source == source for bucket, _, row_source in rows if bucket in AGY_BASE_BUCKETS):
+        if not any(row[2] == source for row in rows if row[0] in AGY_BASE_BUCKETS):
             _agy_cli_waiting(store, AGY_CLI_IDLE, only=source)
         return False
     binary = settings.get('antigravity_binary') or _limits.shutil.which('agy')
