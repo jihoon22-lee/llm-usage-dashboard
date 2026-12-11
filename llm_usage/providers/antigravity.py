@@ -1,11 +1,13 @@
-"""Antigravity desktop/standalone app quota RPC polling."""
+"""Antigravity quota: desktop app RPC, Paseo zerosub cache and the `agy usage` fallback."""
 
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -502,3 +504,290 @@ def poll_antigravity_app(store, settings, servers=None, reader=None, quota_reade
                 f'데스크톱 앱 한도 조회 실패 ({exc if isinstance(exc, ConnectionError) else type(exc).__name__})',
                 checked,
             )
+
+
+# `agy usage` exists since 1.5.22; 1.5.28 is the first release that no longer reports a
+# missing remaining count as 0, and the oldest one read here.
+AGY_CLI_MIN_VERSION = (1, 5, 28)
+AGY_CLI_TIMEOUT = 45
+AGY_CLI_OUTPUT_LIMIT = 1 << 20
+# Just under the collector's five-minute poll, so a late cycle is not skipped.
+AGY_CLI_INTERVAL = 240
+AGY_CLI_BINARY_STATE = 'antigravity_cli_binary'
+AGY_CLI_IDLE = '상태줄·Paseo 캐시가 최신 값을 주고 있어 대기 중'
+
+
+class AgyCliFailed(RuntimeError):
+    """`agy usage` gave no usable answer. Carries no output: stderr can name the account."""
+
+
+class AgyCliUnsupported(AgyCliFailed):
+    """The answer is not the usage command's: this binary is not asked again."""
+
+
+def _agy_cli_env():
+    # The collector's home is read-only; an update attempt there can only fail.
+    return dict(os.environ, AGY_CLI_DISABLE_AUTO_UPDATE='true')
+
+
+def agy_cli_version(binary):
+    """(major, minor, patch) of `agy --version`; None when it cannot be read."""
+    try:
+        done = subprocess.run(
+            [binary, '--version'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            env=_agy_cli_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(rb'(\d+)\.(\d+)\.(\d+)', done.stdout[:200]) if done.returncode == 0 else None
+    return tuple(int(part) for part in found.groups()) if found else None
+
+
+def read_agy_cli(binary, cwd=None, timeout=AGY_CLI_TIMEOUT):
+    """One `agy usage --json`: the account quota without starting a conversation.
+
+    stderr is discarded (with a read-only home the CLI logs there, and the log names the
+    account). The CLI starts helper processes, so a run that overstays is killed as a group."""
+    try:
+        process = subprocess.Popen(
+            [binary, 'usage', '--json'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd=cwd,
+            env=_agy_cli_env(),
+            start_new_session=True,
+        )
+    except OSError:
+        # Not a login problem: account_poll would otherwise wait for a new credential.
+        raise AgyCliFailed('cannot start') from None
+    try:
+        output, _ = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            process.kill()
+        process.communicate()
+        raise
+    if process.returncode != 0 or not output or len(output) > AGY_CLI_OUTPUT_LIMIT:
+        raise AgyCliFailed('no usable output')
+    try:
+        data = json.loads(output)
+    except (ValueError, UnicodeDecodeError):
+        raise AgyCliFailed('not JSON') from None
+    command = data.get('command') if isinstance(data, dict) else None
+    # Anything else (a model turn, a prompt) means this binary does not know the subcommand.
+    if not isinstance(command, dict) or command.get('name') != 'usage' or data.get('num_turns'):
+        raise AgyCliUnsupported('not a usage answer')
+    return data
+
+
+def agy_cli_limits(store, c, route, data, checked, account_key=None, source='antigravity-cli'):
+    """Every bucket of `agy usage --json` (command.data.groups[].buckets[]).
+
+    remaining_fraction is taken only when present and within 0..1; a missing value is
+    skipped, never 0. A bucket the provider marks `disabled` (a 5-hour window while the
+    weekly one is exhausted) keeps the provider's value and its missing reset, as the status
+    line stores it, with `provider_disabled` in its scope. Returns (written, skipped)."""
+    from ..resources import observe_account
+
+    command = data.get('command') if isinstance(data, dict) else None
+    body = command.get('data') if isinstance(command, dict) else None
+    groups = body.get('groups') if isinstance(body, dict) else None
+    parsed = []
+    skipped = 0
+    for group in groups if isinstance(groups, list) else ():
+        for row in (group.get('buckets') if isinstance(group, dict) else None) or ():
+            if not isinstance(row, dict):
+                skipped += 1
+                continue
+            bucket = row.get('id')
+            fraction = row.get('remaining_fraction')
+            if (
+                not isinstance(bucket, str)
+                or not AGY_QUOTA_BUCKET.fullmatch(bucket)
+                or not number(fraction)
+                or not 0 <= fraction <= 1
+            ):
+                skipped += 1
+                continue
+            raw_reset = row.get('reset_time')
+            try:
+                reset = stamp(raw_reset) if raw_reset else None
+            except (TypeError, ValueError, AttributeError):
+                reset = None
+            scope = {}
+            if raw_reset and not number(reset):
+                reset = None
+                scope['reset_unparsed'] = True
+            elif reset is not None and reset <= 0:
+                # The other Antigravity paths' convention for a window not used yet.
+                reset = 0.0 if fraction >= 1 else None
+            if row.get('disabled') is True:
+                scope['provider_disabled'] = True
+            parsed.append((bucket, fraction * 100, reset, scope))
+    if parsed and account_key:
+        observe_account(c, route, account_key, checked, retain_matching_identity=True)
+    written = set()
+    for bucket, remaining, reset, scope in parsed:
+        store.limit(c, route, bucket, remaining, reset, checked, source, metadata=scope)
+        written.add(bucket)
+    if AGY_BASE_BUCKETS <= written:
+        snap_key = 'quota_snapshot:' + route
+        prev = store.state(c, snap_key)
+        prev_checked = prev.get('checked', 0) if isinstance(prev, dict) else 0
+        if not number(prev_checked) or prev_checked <= checked:
+            store.save_state(c, snap_key, dict(checked=checked, source=source, buckets=sorted(written)))
+    return len(written), skipped
+
+
+def _agy_cli_waiting(store, detail, only=None):
+    """An existing `antigravity-cli` row that is not being asked says so. No row is created,
+    and an earlier error or ok does not stay as a failure or an old value."""
+    with store.connect() as c:
+        names = [
+            name
+            for name, status in c.execute(
+                "SELECT name,status FROM sources WHERE name='antigravity-cli' OR name LIKE 'antigravity-cli:%'"
+            ).fetchall()
+            # A subscription marked ended keeps that mark.
+            if status != 'ended' and (only is None or name == only)
+        ]
+        for name in names:
+            store.source_changed(c, name, 'unavailable', detail)
+
+
+def _agy_cli_binary(store, binary):
+    """Whether this exact binary answers `agy usage`; the version is asked once per build."""
+    from .. import limits as _limits
+
+    try:
+        resolved = os.path.realpath(binary)
+        stat = os.stat(resolved)
+        signature = [resolved, stat.st_mtime_ns, stat.st_size]
+    except OSError:
+        return None
+    with store.connect() as c:
+        state = store.state(c, AGY_CLI_BINARY_STATE, {})
+    if not isinstance(state, dict) or state.get('signature') != signature:
+        version = _limits.agy_cli_version(binary)
+        state = dict(
+            signature=signature,
+            version='.'.join(map(str, version)) if version else None,
+            supported=bool(version and version >= AGY_CLI_MIN_VERSION),
+        )
+        with store.connect() as c:
+            store.save_state(c, AGY_CLI_BINARY_STATE, state)
+    return state
+
+
+def poll_antigravity_cli(store, settings, contexts=None, now=None):
+    """Fallback quota read through the official `agy usage --json`.
+
+    Only for the account logged in to this process's own home, and only while the status
+    line and the Paseo cache have left one of its four base windows unread for longer than
+    the stale threshold minus one poll: a value would otherwise turn stale before the next
+    cycle. The run costs a few seconds and a few hundred MB for that moment, so it is not
+    made while another path is current. Never raises."""
+    if settings.get('antigravity_cli_quota') is False:
+        return False
+    try:
+        return _poll_antigravity_cli(store, settings, contexts, now or time.time())
+    except Exception as exc:
+        log_exception('antigravity-cli poll', exc)
+        return False
+
+
+def _poll_antigravity_cli(store, settings, contexts, now):
+    from .. import limits as _limits
+    from ..antigravity_accounts import AUTH_RELATIVE, accounts as discover_accounts, identity_of, suffix
+    from ..config import ended_routes
+    from .http import account_poll
+
+    if contexts is None:
+        ended = ended_routes(settings)
+        contexts = [ctx for ctx in discover_accounts(store, settings, now=now) if ctx['route'] not in ended]
+    # The CLI reads the login of the home it runs in, so only that home's account is asked.
+    own_auth = os.path.realpath(Path.home() / AUTH_RELATIVE)
+    found = None
+    for ctx in contexts:
+        for home in ctx['homes']:
+            if (
+                home.get('kind') == 'default'
+                and home.get('auth_file')
+                and os.path.realpath(home['auth_file']) == own_auth
+            ):
+                found = ctx, home
+    if found is None or not found[1].get('has_token'):
+        _agy_cli_waiting(store, '이 홈의 Antigravity CLI 로그인을 확인하지 못해 대기 중')
+        return False
+    ctx, home = found
+    route = ctx['route']
+    source = 'antigravity-cli' + suffix(route)
+    with store.connect() as c:
+        rows = c.execute('SELECT bucket,checked,source FROM limits WHERE route=?', (route,)).fetchall()
+    seen = {bucket: checked for bucket, checked, _ in rows}
+    wait = max(60, store.thresholds['stale_seconds'] - 300)
+    current = all(number(seen.get(bucket)) and now - seen[bucket] < wait for bucket in AGY_BASE_BUCKETS)
+    if current:
+        # Its own values are still current: nothing to say. Another path's are: it is waiting.
+        if not any(row_source == source for bucket, _, row_source in rows if bucket in AGY_BASE_BUCKETS):
+            _agy_cli_waiting(store, AGY_CLI_IDLE, only=source)
+        return False
+    binary = settings.get('antigravity_binary') or _limits.shutil.which('agy')
+    if not binary:
+        _agy_cli_waiting(store, 'agy 실행 파일을 찾지 못했습니다.', only=source)
+        return False
+    build = _agy_cli_binary(store, binary)
+    if build is None:
+        _agy_cli_waiting(store, 'agy 실행 파일을 읽지 못했습니다.', only=source)
+        return False
+    if not build.get('supported'):
+        required = '.'.join(map(str, AGY_CLI_MIN_VERSION))
+        with store.connect() as c:
+            store.source_changed(
+                c,
+                source,
+                'unavailable',
+                f"agy {required} 이상에서 조회합니다 (설치된 버전 {build.get('version') or '확인 불가'}).",
+            )
+        return False
+    auth_file = Path(home['auth_file'])
+    received = []
+
+    def read():
+        try:
+            data = _limits.read_agy_cli(binary, cwd=str(Path(store.path).parent))
+        except AgyCliUnsupported:
+            with store.connect() as c:
+                store.save_state(c, AGY_CLI_BINARY_STATE, dict(build, supported=False))
+            raise
+        # The answer belongs to whoever is logged in when the CLI ran.
+        if identity_of(auth_file)[0] != ctx['key']:
+            raise AgyCliFailed('login changed')
+        return data
+
+    def record(c, data, checked):
+        written, skipped = agy_cli_limits(store, c, route, data, checked, account_key=ctx['key'], source=source)
+        received.append(written)
+        detail = 'agy usage 조회 · 다른 경로의 값이 오래될 때만 실행'
+        if skipped:
+            detail += f' · 해석 불가 버킷 {skipped}개(미반영)'
+        return written, detail
+
+    account_poll(
+        store,
+        auth_file,
+        'antigravity_cli_poll' + suffix(route),
+        source,
+        'Antigravity CLI 로그인 확인 필요 · agy를 실행해 로그인하세요.',
+        read,
+        record,
+        interval=AGY_CLI_INTERVAL,
+    )
+    return bool(received and received[0])

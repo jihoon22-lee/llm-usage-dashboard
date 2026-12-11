@@ -52,10 +52,18 @@ class LimitsMixin:
             'antigravity',
             'antigravity-app',
             'antigravity-zerosub',
+            'antigravity-cli',
             'opencode-go',
             'devin',
         ) or name.startswith(
-            ('claude-oauth:', 'claude-code:', 'antigravity:', 'antigravity-app:', 'antigravity-zerosub:')
+            (
+                'claude-oauth:',
+                'claude-code:',
+                'antigravity:',
+                'antigravity-app:',
+                'antigravity-zerosub:',
+                'antigravity-cli:',
+            )
         )
         if quota_source and status in ('error', 'unavailable') and not self._repeated_unavailable(c, name, status):
             c.execute(
@@ -249,9 +257,13 @@ class LimitsMixin:
                     if is_antigravity(row['route'])
                     else {}
                 )
-                if account.get('checked', 0) >= (row['checked'] or 0) and account.get('status') in (
-                    'error',
-                    'unavailable',
+                # `agy usage` is itself that account's answer: a Paseo cache that failed
+                # afterwards does not take back a value the CLI has just given.
+                answered = is_antigravity(row['route']) and row['source'].startswith('antigravity-cli')
+                if (
+                    not answered
+                    and account.get('checked', 0) >= (row['checked'] or 0)
+                    and account.get('status') in ('error', 'unavailable')
                 ):
                     src = account
                 user_ended = row['route'] in ended

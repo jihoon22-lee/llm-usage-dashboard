@@ -16,6 +16,7 @@ config 서명키와 local.json의 알림 주소·토큰 및 그 백업은 비공
 구버전 캐시 정리는 새 버전을 받은 뒤 가능합니다. 계속 오프라인인 기기는 사이트 데이터에서 직접 삭제합니다.
 외부 알림을 선택하면 해당 채널로 내용이 전송됩니다. 기존 DB 경로형 프로젝트명은 자동 전체 변환하지 않습니다.
 수집기는 제공사의 공개 서비스 상태 페이지 `https://status.claude.com/api/v2/summary.json`, `https://status.openai.com/api/v2/summary.json`을 페이지마다 최대 5분에 한 번 읽습니다. 인증·쿠키·계정·기기 식별자 없이 `User-Agent: llm-usage/<버전>`만 붙인 GET이며 리다이렉트를 따르지 않습니다. 상대 서버는 요청 IP와 User-Agent를 볼 수 있습니다. 응답 본문은 로그에 남기지 않고 요약(상태·관련 구성요소·공지 제목)만 DB `state`에 저장합니다. 기본 설정(`config.json`)의 `provider_status`를 `false`로 지정하면 조회하지 않고 저장값도 지웁니다.
+수집기는 Antigravity 한도의 다른 수신 경로가 오래되면 이미 로그인된 공식 CLI를 `agy usage --json`으로 실행합니다. 인증은 `agy`가 자기 로그인으로 처리하며 수집기는 토큰을 읽어 전달하지 않습니다. 응답에서 버킷 ID·잔여 비율·초기화 시각만 저장하고, 계정 정보가 섞일 수 있는 stderr와 나머지 응답은 저장하거나 로그에 남기지 않습니다. 기본 설정의 `antigravity_cli_quota`를 `false`로 지정하면 실행하지 않습니다.
 
 ## 제보와 출처
 
