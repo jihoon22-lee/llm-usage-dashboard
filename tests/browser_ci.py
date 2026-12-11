@@ -9,6 +9,7 @@ CHECKS = (
     'features_e2e',
     'privacy_csp',
     'resilience',
+    'provider_status',
 )
 
 if __name__ == '__main__':

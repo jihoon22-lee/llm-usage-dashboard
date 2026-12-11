@@ -18,7 +18,14 @@ import {
   type AccentColor,
   type ThemeMode,
 } from './lib/theme';
-import type { LimitsResponse, OverviewResponse, ReportsResponse, ResourceRow, UsageResponse } from './lib/types';
+import type {
+  LimitsResponse,
+  OverviewResponse,
+  ProviderStatusPayload,
+  ReportsResponse,
+  ResourceRow,
+  UsageResponse,
+} from './lib/types';
 import { OverviewView } from './views/OverviewView';
 import { QuotaView } from './views/QuotaView';
 import type { SettingsTab } from './views/SettingsModal';
@@ -132,6 +139,8 @@ export function App() {
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [limits, setLimits] = useState<LimitsResponse | null>(null);
+  // Providers' public status pages; never cached offline, so a failed read is simply unknown.
+  const [providerStatus, setProviderStatus] = useState<ProviderStatusPayload | null>(null);
   const [usage, setUsage] = useState<UsageResponse | null>(null);
   const [reports, setReports] = useState<ReportsResponse | null>(null);
   const [reportCalendar, setReportCalendar] = useState<Pick<UsageResponse, 'calendar'> | null>(null);
@@ -218,6 +227,16 @@ export function App() {
     return data;
   }, []);
 
+  const fetchProviderStatus = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const col = await api<{ provider_status?: ProviderStatusPayload }>('/api/collection', undefined, { signal });
+      setProviderStatus(col.provider_status ?? null);
+    } catch {
+      // Not an error of the dashboard's own collection: shown as 상태 미확인, never as the last value.
+      if (!signal?.aborted) setProviderStatus(null);
+    }
+  }, []);
+
   const fetchOverview = useCallback(
     async (signal?: AbortSignal) => {
       const [ov] = await Promise.all([
@@ -279,7 +298,10 @@ export function App() {
     setError('');
     try {
       if (view === 'overview') await fetchOverview(ac.signal);
-      else if (view === 'quota' || view === 'status') await fetchLimits(ac.signal);
+      else if (view === 'quota' || view === 'status') {
+        void fetchProviderStatus(ac.signal);
+        await fetchLimits(ac.signal);
+      }
       else if (view === 'usage')
         await Promise.all([
           fetchUsage(query, ac.signal),
@@ -293,7 +315,7 @@ export function App() {
         setError(String((e as Error)?.message || e));
       }
     }
-  }, [view, query, fetchOverview, fetchLimits, fetchUsage, fetchReportsOnly, fetchReports, limits, reports]);
+  }, [view, query, fetchOverview, fetchLimits, fetchProviderStatus, fetchUsage, fetchReportsOnly, fetchReports, limits, reports]);
 
   useEffect(() => {
     void loadCurrentView();
@@ -477,7 +499,9 @@ export function App() {
             />
           )}
 
-          {view === 'quota' && <QuotaView limits={limits} onReload={() => void loadCurrentView()} />}
+          {view === 'quota' && (
+            <QuotaView limits={limits} providerStatus={providerStatus} onReload={() => void loadCurrentView()} />
+          )}
 
           {view === 'usage' && (
             <Suspense fallback={<ViewFallback />}>
@@ -507,7 +531,11 @@ export function App() {
 
           {view === 'status' && (
             <Suspense fallback={<ViewFallback />}>
-              <DiagnosticsView sources={allSources} onTriggerRefresh={handleManualRefresh} />
+              <DiagnosticsView
+                sources={allSources}
+                providerStatus={providerStatus}
+                onTriggerRefresh={handleManualRefresh}
+              />
             </Suspense>
           )}
         </ErrorBoundary>

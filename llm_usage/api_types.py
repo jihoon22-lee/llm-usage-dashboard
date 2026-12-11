@@ -1,6 +1,6 @@
 """Typed API response contracts shared between backend routes and the TypeScript frontend."""
 
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
 
 class SourceRow(TypedDict, total=False):
@@ -141,6 +141,40 @@ class ReportsResponse(TypedDict):
     months: list[dict[str, Any]]
 
 
+class ProviderStatusComponent(TypedDict):
+    name: str
+    status: str | None  # None: not provided in the response
+
+
+class ProviderStatusIncident(TypedDict):
+    name: str | None
+    status: str | None
+    impact: str | None
+    updated_at: str | None
+
+
+class ProviderStatusEntry(TypedDict):
+    route: str
+    provider: str
+    page: str
+    state: Literal['normal', 'degraded', 'outage', 'maintenance', 'unknown']
+    checked: float | None
+    last_success: float | None
+    error: str | None
+    indicator: str | None
+    description: str | None
+    components: list[ProviderStatusComponent]
+    other: list[ProviderStatusComponent]
+    incidents: list[ProviderStatusIncident] | None  # None: the page has no incidents key
+
+
+class ProviderStatusPayload(TypedDict):
+    enabled: bool
+    now: float
+    stale_after: int
+    providers: list[ProviderStatusEntry]
+
+
 class CollectionStatusResponse(TypedDict):
     collector: dict[str, Any]
     backup: dict[str, Any]
@@ -150,6 +184,7 @@ class CollectionStatusResponse(TypedDict):
     completed: float
     request_id: int
     completed_id: int
+    provider_status: ProviderStatusPayload
 
 
 class SessionTreeNode(TypedDict):

@@ -48,6 +48,8 @@ Claude 선불 잔액과 초기화권 조회는 정상 15분 간격이며 각각 
 일반 사용량 응답의 `iguana_necktie`는 클라우드 세션 전용 프로모션으로 별도 저장합니다. 원본 달러 금액과 만료를 보존하고 범용 선불 잔액·지출 한도에 더하지 않습니다. 초기화권의 `ineligible_reason=surface`는 빈 grants가 있어도 미확인으로 처리합니다. 설치된 CLI 버전의 User-Agent와 클라이언트 플랫폼 헤더를 사용하며 내부 응답 형식에 의존합니다.
 인증 발급·갱신은 기존 도구가 담당합니다. 상세 인증 경로를 공개 예제에 넣지 마세요.
 
+제공사 공개 서비스 상태(`provider_status.py`)는 정기 한도 조회 뒤 같은 주기에서 status.claude.com(route `claude-code`)과 status.openai.com(route `codex`)의 Statuspage `summary.json`을 페이지마다 최대 5분에 한 번, 두 페이지를 동시에 읽습니다. 고정 HTTPS 주소, 10초 제한, 리다이렉트 거부, 최대 1MiB의 JSON 객체만 받으며 실패하면 5/10/20/30분과 더 긴 Retry-After를 기다립니다. 예외를 밖으로 던지지 않아 다른 수집을 멈추지 않습니다. 결과는 `state`의 `provider_status` 키 하나에 제공사별로(확인·마지막 성공 시각, 페이지 indicator·설명, 관련 구성요소, 그 밖의 비정상 구성요소 최대 10개, 미해결 공지 최대 5개 또는 `incidents` 키가 없으면 null, 실패 시 오류 종류만) 저장하고 `sources`에는 쓰지 않습니다. 마지막 성공이 15분을 넘거나 오류가 있으면 표시 상태는 미확인입니다. 합성 응답 테스트와 2026-12-11 각 페이지의 실제 조회 1회(둘 다 `All Systems Operational`)로 확인했으며 실제 장애 중의 응답은 관측하지 못했습니다.
+
 ### Codex 클라우드·리뷰 조회로 확인한 범위
 
 2026년 10월 개인 Pro 계정에서 기존 Codex CLI 인증으로 읽기 조회만 해서 확인한 결과입니다. 내부 경로이며, 경로가 있거나 HTTP 200을 받았다는 것이 공식 외부 연동 지원을 뜻하지 않습니다.
@@ -120,7 +122,7 @@ Paseo zerosub 등으로 여러 Google/Antigravity 계정을 함께 쓰면 각 �
 | GET /healthz | loopback TCP 상태 검사 |
 | GET /api/usage | 기간·간격·분류·scope 통계 |
 | GET /api/overview | 개요: 오늘·이번 주·최근 30일 합계(사용량 탭과 같은 계산), 상위 모델·프로젝트, 지난달 결산, 관측 사실 |
-| GET /api/limits, /api/collection | 한도·자원 관측 / 수집 상태 |
+| GET /api/limits, /api/collection | 한도·자원 관측 / 수집 상태와 저장된 제공사 공개 서비스 상태(`provider_status`: `enabled`·`now`·`stale_after`·제공사별 `state`·구성요소·공지, GET은 조회를 일으키지 않으며 오프라인 사본에 저장하지 않음) |
 | GET /api/session, /api/project | 세션 심층 분석(호출 트리·추론 강도/속도·시간대 캐시/컨텍스트)·프로젝트 상세(병합 별칭 포함) |
 | POST /api/simulate | 모델 A→B 부분 대체 및 월 구독료 대비 API 종량제 손익 시뮬레이션 |
 | GET /api/diagnostics/system, POST /api/diagnostics/backup | DB/WAL 크기·스키마 버전·백업 목록·훅 점검 / 30초 쿨다운 수동 온라인 백업 |

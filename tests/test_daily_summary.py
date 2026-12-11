@@ -256,6 +256,7 @@ class DailySummaryTests(unittest.TestCase):
         with (
             patch('llm_usage.collect.collect_status'),
             patch('llm_usage.collect.poll_limits'),
+            patch('llm_usage.collect.poll_provider_status'),
             patch('llm_usage.collect.collect_local'),
             patch('llm_usage.collect.faulthandler.enable'),
             patch('llm_usage.collect.due', return_value=False),  # no backup or daily check here
