@@ -8,6 +8,7 @@ import re
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -518,6 +519,9 @@ AGY_CLI_BINARY_STATE = 'antigravity_cli_binary'
 # failing source for ever: after this many failures in a row it is asked every six hours.
 AGY_CLI_QUIET_AFTER = 3
 AGY_CLI_QUIET_RETRY = 21600
+AGY_CLI_QUIET = 'agy usage가 한 번도 답하지 않았습니다 · 6시간마다 다시 확인 · agy 로그인 상태를 확인하세요.'
+# A version that could not be read (a slow start, a momentary failure) is asked again later.
+AGY_CLI_VERSION_RETRY = 3600
 AGY_CLI_IDLE = '상태줄·Paseo 캐시가 최신 값을 주고 있어 대기 중'
 
 
@@ -526,7 +530,7 @@ class AgyCliFailed(RuntimeError):
 
 
 class AgyCliUnsupported(AgyCliFailed):
-    """The answer is not the usage command's: this binary is not asked again."""
+    """The run took a model turn instead of answering usage: this binary is not asked again."""
 
 
 def _agy_cli_env():
@@ -551,43 +555,72 @@ def agy_cli_version(binary):
     return tuple(int(part) for part in found.groups()) if found else None
 
 
+def _wait_then_end_group(process, timeout):
+    """Wait for the CLI itself, then end whatever is left of its process group.
+
+    The exit is observed without reaping, so the group ID is still the CLI's own when the
+    group is killed: helpers it started do not outlive the run, on a timeout or after a
+    normal exit. Returns False when the CLI had to be stopped at the deadline."""
+    deadline = time.monotonic() + timeout
+    finished = False
+    while True:
+        try:
+            done = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        except ChildProcessError:
+            done = True
+        if done:
+            finished = True
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    process.wait()
+    return finished
+
+
 def read_agy_cli(binary, cwd=None, timeout=AGY_CLI_TIMEOUT):
     """One `agy usage --json`: the account quota without starting a conversation.
 
     stderr is discarded (with a read-only home the CLI logs there, and the log names the
-    account). The CLI starts helper processes, so a run that overstays is killed as a group."""
-    try:
-        process = subprocess.Popen(
-            [binary, 'usage', '--json'],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            cwd=cwd,
-            env=_agy_cli_env(),
-            start_new_session=True,
-        )
-    except OSError:
-        # Not a login problem: account_poll would otherwise wait for a new credential.
-        raise AgyCliFailed('cannot start') from None
-    try:
-        output, _ = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    account). stdout goes to an unnamed temporary file, not a pipe, so a helper process that
+    keeps it open cannot hold the collector; the CLI's process group is ended when it exits
+    or after `timeout`."""
+    with tempfile.TemporaryFile() as output:
         try:
-            os.killpg(process.pid, signal.SIGKILL)
+            process = subprocess.Popen(
+                [binary, 'usage', '--json'],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                cwd=cwd,
+                env=_agy_cli_env(),
+                start_new_session=True,
+            )
         except OSError:
-            process.kill()
-        process.communicate()
-        raise
-    if process.returncode != 0 or not output or len(output) > AGY_CLI_OUTPUT_LIMIT:
+            # Not a login problem: account_poll would otherwise wait for a new credential.
+            raise AgyCliFailed('cannot start') from None
+        if not _wait_then_end_group(process, timeout):
+            raise subprocess.TimeoutExpired([binary, 'usage', '--json'], timeout)
+        output.seek(0)
+        text = output.read(AGY_CLI_OUTPUT_LIMIT + 1)
+    if process.returncode != 0 or not text or len(text) > AGY_CLI_OUTPUT_LIMIT:
         raise AgyCliFailed('no usable output')
     try:
-        data = json.loads(output)
+        data = json.loads(text)
     except (ValueError, UnicodeDecodeError):
         raise AgyCliFailed('not JSON') from None
-    command = data.get('command') if isinstance(data, dict) else None
-    # Anything else (a model turn, a prompt) means this binary does not know the subcommand.
-    if not isinstance(command, dict) or command.get('name') != 'usage' or data.get('num_turns'):
-        raise AgyCliUnsupported('not a usage answer')
+    if not isinstance(data, dict):
+        raise AgyCliFailed('not an object')
+    # A model turn means this binary took `usage` as a prompt: asking again would spend quota.
+    if data.get('num_turns'):
+        raise AgyCliUnsupported('took a turn')
+    command = data.get('command')
+    if not isinstance(command, dict) or command.get('name') != 'usage':
+        raise AgyCliFailed('not a usage answer')
     return data
 
 
@@ -650,7 +683,7 @@ def agy_cli_limits(store, c, route, data, checked, account_key=None, source='ant
     return len(written), skipped
 
 
-def _agy_cli_waiting(store, detail, only=None):
+def _agy_cli_waiting(store, detail, only=None, other_than=None):
     """An existing `antigravity-cli` row that is not being asked says so. No row is created,
     and an earlier error or ok does not stay as a failure or an old value."""
     with store.connect() as c:
@@ -660,7 +693,7 @@ def _agy_cli_waiting(store, detail, only=None):
                 "SELECT name,status FROM sources WHERE name='antigravity-cli' OR name LIKE 'antigravity-cli:%'"
             ).fetchall()
             # A subscription marked ended keeps that mark.
-            if status != 'ended' and (only is None or name == only)
+            if status != 'ended' and (only is None or name == only) and name != other_than
         ]
         for name in names:
             store.source_changed(c, name, 'unavailable', detail)
@@ -678,12 +711,19 @@ def _agy_cli_binary(store, binary):
         return None
     with store.connect() as c:
         state = store.state(c, AGY_CLI_BINARY_STATE, {})
-    if not isinstance(state, dict) or state.get('signature') != signature:
+    unread = (
+        isinstance(state, dict)
+        and state.get('version') is None
+        and state.get('answered') is not False
+        and time.time() - (state.get('asked') or 0) >= AGY_CLI_VERSION_RETRY
+    )
+    if not isinstance(state, dict) or state.get('signature') != signature or unread:
         version = _limits.agy_cli_version(binary)
         state = dict(
             signature=signature,
             version='.'.join(map(str, version)) if version else None,
             supported=bool(version and version >= AGY_CLI_MIN_VERSION),
+            asked=time.time(),
         )
         with store.connect() as c:
             store.save_state(c, AGY_CLI_BINARY_STATE, state)
@@ -733,6 +773,12 @@ def _poll_antigravity_cli(store, settings, contexts, now):
     ctx, home = found
     route = ctx['route']
     source = 'antigravity-cli' + suffix(route)
+    # After a login change the earlier account's row would otherwise keep its last state.
+    _agy_cli_waiting(store, '이 홈의 로그인이 다른 계정으로 바뀌어 대기 중', other_than=source)
+    if identity_of(home['auth_file'])[0] != ctx['key']:
+        # The login file does not name this account itself: an answer could not be accepted.
+        _agy_cli_waiting(store, '이 홈의 로그인 계정을 확인하지 못해 대기 중', only=source)
+        return False
     with store.connect() as c:
         rows = c.execute('SELECT bucket,checked,source FROM limits WHERE route=?', (route,)).fetchall()
     seen = {bucket: checked for bucket, checked, _ in rows}
@@ -806,16 +852,14 @@ def _poll_antigravity_cli(store, settings, contexts, now):
         record,
         interval=AGY_CLI_INTERVAL,
     )
-    if attempted and not received:
+    if not received:
         with store.connect() as c:
             state = store.state(c, state_key, {})
             answered_before = c.execute('SELECT 1 FROM source_health WHERE name=?', (source,)).fetchone()
             if not answered_before and state.get('failures', 0) >= AGY_CLI_QUIET_AFTER:
-                store.source(
-                    c,
-                    source,
-                    'unavailable',
-                    'agy usage가 한 번도 답하지 않았습니다 · 6시간마다 다시 확인 · agy 로그인 상태를 확인하세요.',
-                )
-                store.save_state(c, state_key, dict(state, next_attempt=time.time() + AGY_CLI_QUIET_RETRY))
+                # Also between attempts, so a waiting text from a moment when another
+                # path was current does not stay over windows that are old again.
+                store.source_changed(c, source, 'unavailable', AGY_CLI_QUIET)
+                if attempted:
+                    store.save_state(c, state_key, dict(state, next_attempt=time.time() + AGY_CLI_QUIET_RETRY))
     return bool(received and received[0])

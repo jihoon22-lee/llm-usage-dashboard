@@ -20,6 +20,7 @@ from llm_usage.providers import antigravity as provider
 from llm_usage.providers.antigravity import (
     AGY_CLI_BINARY_STATE,
     AGY_CLI_IDLE,
+    AGY_CLI_QUIET,
     AgyCliFailed,
     AgyCliUnsupported,
     agy_cli_limits,
@@ -215,7 +216,7 @@ class PollTests(AgyCliCase):
             self.poll()
             self.assertEqual(self.source()[0], expected)
             self.allow_next_run()
-        self.assertIn('한 번도 답하지 않았습니다', self.source()[1])
+        self.assertEqual(self.source()[1], AGY_CLI_QUIET)
         self.assertEqual(self.read.call_count, 3)
         with self.store.connect() as c:
             self.store.save_state(
@@ -266,12 +267,23 @@ class PollTests(AgyCliCase):
         self.assertIn('1.5.28', detail)
         self.assertIn('1.5.27', detail)
 
-    def test_unreadable_version_is_never_run(self):
+    def test_unreadable_version_is_not_run_and_is_asked_again_later(self):
         self.version.return_value = None
         self.poll()
+        self.poll()
         self.read.assert_not_called()
+        self.version.assert_called_once()
         self.assertEqual(self.source()[0], 'unavailable')
         self.assertIn('확인 불가', self.source()[1])
+        # One slow start must not switch the path off until agy is reinstalled.
+        self.version.return_value = (1, 5, 29)
+        with self.store.connect() as c:
+            state = self.store.state(c, AGY_CLI_BINARY_STATE)
+            self.store.save_state(c, AGY_CLI_BINARY_STATE, dict(state, asked=time.time() - 3700))
+        self.poll()
+        self.assertEqual(self.version.call_count, 2)
+        self.read.assert_called_once()
+        self.assertEqual(self.source()[0], 'ok')
 
     def test_a_new_build_is_asked_for_its_version_again(self):
         self.version.return_value = (1, 5, 27)
@@ -295,6 +307,13 @@ class PollTests(AgyCliCase):
         self.assertEqual(self.read.call_count, 1)
         self.assertEqual(self.source()[0], 'unavailable')
         self.assertIn('usage 조회에 답하지 않아', self.source()[1])
+        # Unlike an unread version, this is not asked again while the build is the same.
+        with self.store.connect() as c:
+            state = self.store.state(c, AGY_CLI_BINARY_STATE)
+            self.store.save_state(c, AGY_CLI_BINARY_STATE, dict(state, asked=time.time() - 3700))
+        self.poll()
+        self.assertEqual(self.read.call_count, 1)
+        self.version.assert_called_once()
 
     def test_login_changed_during_the_run_discards_the_answer(self):
         def other_login(*args, **kwargs):
@@ -305,6 +324,43 @@ class PollTests(AgyCliCase):
         self.poll()
         self.assertEqual(self.source(), ('error', '계정 한도 조회 실패 (AgyCliFailed)'))
         self.assertEqual(self.rows(), {})
+
+    def test_an_earlier_accounts_row_does_not_keep_its_error_after_a_login_change(self):
+        self.read.side_effect = AgyCliFailed('no usable output')
+        self.poll()
+        self.assertEqual(self.source()[0], 'error')
+        self.read.side_effect = None
+        write_oauth(self.home, 'other@example.com')
+        agy_accounts._identities.clear()
+        self.assertTrue(self.poll())
+        self.assertEqual(self.source(), ('unavailable', '이 홈의 로그인이 다른 계정으로 바뀌어 대기 중'))
+        other = 'antigravity-cli:' + agy_accounts.account_key('other@example.com')[:12]
+        self.assertEqual(self.source(other)[0], 'ok')
+
+    def test_a_login_file_that_does_not_name_the_account_is_not_run(self):
+        # As when only Paseo's state names the default home's account.
+        contexts = [
+            dict(route='antigravity', key='f' * 64, homes=[dict(kind='default', auth_file=self.auth, has_token=True)])
+        ]
+        self.assertFalse(poll_antigravity_cli(self.store, self.settings, contexts=contexts, now=self.now))
+        self.read.assert_not_called()
+        self.version.assert_not_called()
+        self.assertIsNone(self.source())
+
+    def test_quiet_text_returns_when_the_windows_are_old_again(self):
+        self.read.side_effect = AgyCliFailed('no usable output')
+        for _ in range(3):
+            self.poll()
+            self.allow_next_run()
+        with self.store.connect() as c:
+            state = self.store.state(c, 'antigravity_cli_poll')
+            self.store.save_state(c, 'antigravity_cli_poll', dict(state, next_attempt=time.time() + 20000))
+        self.status_line(time.time())
+        self.poll(now=time.time())
+        self.assertEqual(self.source(), ('unavailable', AGY_CLI_IDLE))
+        self.poll(now=time.time() + 900)
+        self.assertEqual(self.source(), ('unavailable', AGY_CLI_QUIET))
+        self.assertEqual(self.read.call_count, 3)
 
     def test_never_runs_for_another_home_a_missing_login_or_when_turned_off(self):
         self.poll(antigravity_cli_quota=False)
@@ -527,13 +583,20 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(AgyCliFailed):
             read_agy_cli(str(self.root / 'absent'))
 
-    def test_an_answer_of_another_kind_is_unsupported(self):
-        turn = dict(answer(), num_turns=1)
-        prompt = dict(status='SUCCESS', response='usage?', num_turns=0)
+    def test_only_a_model_turn_stops_the_build(self):
+        def run(data):
+            return read_agy_cli(self.agy(f"cat <<'EOF'\n{json.dumps(data)}\nEOF"))
+
+        for turn in (dict(answer(), num_turns=1), dict(status='SUCCESS', response='usage?', num_turns=2)):
+            with self.subTest(turn=turn), self.assertRaises(AgyCliUnsupported):
+                run(turn)
+        # An error object or another command is a failure to retry, not a reason to stop for good.
+        no_command = dict(status='ERROR', num_turns=0)
         other = dict(answer(), command=dict(name='help', data={}))
-        for data in (turn, prompt, other, [1]):
-            with self.subTest(data=data), self.assertRaises(AgyCliUnsupported):
-                read_agy_cli(self.agy(f"cat <<'EOF'\n{json.dumps(data)}\nEOF"))
+        for data in (no_command, other, [1]):
+            with self.subTest(data=data), self.assertRaises(AgyCliFailed) as caught:
+                run(data)
+            self.assertNotIsInstance(caught.exception, AgyCliUnsupported)
 
     def test_an_overstaying_run_is_killed_with_its_helpers(self):
         marker = self.root / 'helper.pid'
@@ -542,15 +605,45 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             read_agy_cli(binary, timeout=1)
         self.assertLess(time.monotonic() - started, 10)
-        helper = int(marker.read_text())
+        self.assertTrue(self.gone(int(marker.read_text())), 'helper process survived the timeout')
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        # A killed child of this test process stays as a zombie until it is reaped elsewhere.
+        try:
+            return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+        except OSError:
+            return False
+
+    def gone(self, pid):
         for _ in range(50):
-            try:
-                os.kill(helper, 0)
-            except ProcessLookupError:
-                break
+            if not self.alive(pid):
+                return True
             time.sleep(0.1)
-        else:
-            self.fail('helper process survived the timeout')
+        return False
+
+    def test_a_helper_that_left_the_group_cannot_hold_the_collector(self):
+        marker = self.root / 'helper.pid'
+        binary = self.agy(f'setsid sleep 20 &\necho $! > {marker}\nsleep 30')
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            read_agy_cli(binary, timeout=1)
+        self.assertLess(time.monotonic() - started, 5)
+        os.kill(int(marker.read_text()), 9)
+
+    def test_a_helper_holding_stdout_does_not_delay_the_answer(self):
+        marker = self.root / 'helper.pid'
+        payload = json.dumps(answer())
+        binary = self.agy(f"sleep 20 &\necho $! > {marker}\ncat <<'EOF'\n{payload}\nEOF")
+        started = time.monotonic()
+        data = read_agy_cli(binary, timeout=10)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(data['command']['name'], 'usage')
+        # Nothing of the run's own group is left behind after a normal exit either.
+        self.assertTrue(self.gone(int(marker.read_text())))
 
     def test_version_is_parsed_or_missing(self):
         self.assertEqual(agy_cli_version(self.agy('echo 1.5.29')), (1, 5, 29))
