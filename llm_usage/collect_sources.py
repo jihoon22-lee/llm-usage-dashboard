@@ -374,22 +374,35 @@ def check_hook_versions(store, settings):
             c.execute("DELETE FROM sources WHERE name='hook-scripts'")
 
 
+SNAPSHOT_FILE = 'limits-snapshot.v1.json'
+
+
 def write_summaries(store, settings):
     """Opt-in (statusline_summary: true): the one-line quota summary the status-line
     wrapper appends below the tool's own line. Inboxes the service cannot write
     (Windows homes under the read-only sandbox) are skipped."""
     from .config import account_names, ended_routes
-    from .notify import brief_line
+    from .notify import brief_line, limits_snapshot
 
-    line = brief_line(store.limits(ended=ended_routes(settings), names=account_names(settings)))
+    limits = store.limits(ended=ended_routes(settings), names=account_names(settings))
+    line = brief_line(limits)
+    snapshot = json.dumps(limits_snapshot(limits), ensure_ascii=False, indent=2) + '\n'
     for folder in settings.get('status_inboxes', []):
-        try:
-            path = Path(folder)
-            tmp = path / 'summary.txt.tmp'
-            tmp.write_text(line + '\n')
-            os.replace(tmp, path / 'summary.txt')
-        except OSError:
-            pass
+        path = Path(folder)
+        # status_files() reads only <route>.json and <route>@<12 hex>.json, so neither the
+        # snapshot nor the temp files below are taken for a status-line event.
+        for name, text in (('summary.txt', line + '\n'), (SNAPSHOT_FILE, snapshot)):
+            try:
+                tmp = path / (name + '.tmp')
+                tmp.write_text(text)
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    # A mount without Unix modes still gets the file, as summary.txt always did.
+                    pass
+                os.replace(tmp, path / name)
+            except OSError:
+                pass
 
 
 DAY = 86400

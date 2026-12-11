@@ -126,9 +126,38 @@ OpenCode처럼 원본 output에 reasoning이 빠지면 정규화에서 한 번 �
 .venv/bin/llm-usage usage --period custom --start 2026-01-01 --end 2026-01-07 --granularity day
 .venv/bin/llm-usage usage --period 30d --scope route:codex
 .venv/bin/llm-usage limits
+.venv/bin/llm-usage limits --snapshot
+.venv/bin/llm-usage limits --snapshot --exit-code
 .venv/bin/llm-usage brief
 .venv/bin/llm-usage collect --once
 ```
+
+`limits --snapshot`은 상태줄·트레이·tmux 같은 다른 도구가 읽도록 고정된 형식(`schema`: `llm-usage.limits.v1`)의 JSON 객체 하나만 출력합니다. 옵션이 없으면 내부 한도 전체를 그대로 출력합니다. `windows`에는 계정이 바뀌기 전 관측(`retired`·`previous_account`)을 뺀 모든 한도 창이 들어가며, 오래된(`stale`) 창도 상태와 마지막 값 그대로 남습니다. 추가 계정의 경로에 붙는 해시는 출력하지 않습니다.
+
+| 필드 | 뜻 |
+| --- | --- |
+| `schema`, `generated` | 형식 이름, 만든 시각(Unix 초) |
+| `service` | 계정 접미사를 뺀 경로(`codex`, `claude-code`, `antigravity` 등) |
+| `account` | 계정 표시 이름. 구분할 계정이 없으면 `null` |
+| `bucket`, `label` | 제공사 원본 한도 이름, 알림·`brief`와 같은 표시 이름 |
+| `window_seconds` | 원본 이름에서 읽은 한도 창 길이(초). 알 수 없으면 `null` |
+| `remaining` | 남은 비율(0~100). 받지 못했으면 `null`이며 0이 아닙니다 |
+| `resets`, `checked` | 제공사가 알린 초기화 시각, 마지막으로 값을 받은 시각(Unix 초). 없으면 `null` |
+| `status` | 한도 행의 상태(`fresh`, `stale` 등)를 그대로 |
+| `blocked` | 더 긴 창이 소진되어 이 창을 쓸 수 없으면 `true` |
+| `model` | 서비스 공통 창이 아니라 모델별 추가 한도이면 `true` |
+| `baseline` | 한도 행의 `baseline`(`elapsed_percent`, `used_percent`)을 그대로. 없으면 `null` |
+
+`schema` 문자열은 필드의 뜻이 바뀌거나 필드가 없어질 때만 바뀝니다. 필드가 더해질 수는 있어도 이 표 밖의 필드는 지금 없습니다.
+
+`--exit-code`는 출력한 뒤 종료 코드로 상태를 알립니다(`--snapshot`과 함께 쓰거나 따로 쓸 수 있고, 없으면 종료 코드는 그대로입니다). 최신(`fresh`)이면서 값을 받은 창만 판단하며 우선순위는 2 > 1 > 0입니다. 모델별 추가 한도도 잔여 적음·소진 알림과 같이 판단에 들어갑니다.
+
+| 코드 | 뜻 |
+| --- | --- |
+| 0 | 최신 창이 모두 잔여 적음 기준(`low_percent`, 설정에서 바꾼 값 포함)보다 많음 |
+| 1 | 사용 가능한(`blocked` 아닌) 최신 창이 기준 이하 |
+| 2 | 최신 창 중 소진(잔여 0 이하)이 있음 |
+| 3 | 판단할 최신 창이 없음(수신 없음 또는 모두 오래됨). 정상으로 보지 않습니다 |
 
 collect는 계속 실행, --once는 한 번 실행입니다. systemd 수집기가 실행 중이면 웹 수동 갱신을 사용해 중복 실행을 피하세요.
 출력에도 개인 통계가 포함될 수 있으므로 공개 로그에 남기지 않습니다.

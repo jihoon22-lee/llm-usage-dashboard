@@ -198,7 +198,13 @@ def main():
     p.add_argument('--group', choices=['provider', 'route', 'model', 'project', 'agent', 'account'], default='provider')
     p.add_argument('--cumulative', action='store_true')
     p.add_argument('--scope', help='kind:value (kind=route,provider,model,project,account)')
-    sub.add_parser('limits')
+    p = sub.add_parser('limits')
+    p.add_argument('--snapshot', action='store_true', help='고정된 형식(llm-usage.limits.v1)의 한도 스냅샷을 출력')
+    p.add_argument(
+        '--exit-code',
+        action='store_true',
+        help='출력 뒤 종료 코드로 상태를 알림 (0 충분 · 1 적음 · 2 소진 · 3 최신값 없음)',
+    )
     p = sub.add_parser('doctor', help='설치 상태를 읽기 전용으로 점검 (종료 코드 0 정상 · 1 경고 · 2 문제)')
     p.add_argument('--json', action='store_true', help='점검 결과를 JSON 객체 하나로 출력')
     sub.add_parser('brief', help='현재 한도를 한 줄로 출력 (상태줄·프롬프트용)')
@@ -256,6 +262,14 @@ def main():
             return
         if args.command == 'limits':
             data = store.limits(ended=ended, names=names)
+            if args.snapshot or args.exit_code:
+                from .notify import limits_snapshot, snapshot_exit_code
+
+                snapshot = limits_snapshot(data)
+                print(json.dumps(snapshot if args.snapshot else data, ensure_ascii=False, indent=2))
+                if args.exit_code:
+                    sys.exit(snapshot_exit_code(snapshot, data['low_percent']))
+                return
         else:
             from .pricing import load_pricing
 

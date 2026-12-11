@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- `llm-usage limits --snapshot`으로 고정된 형식(`llm-usage.limits.v1`)의 한도 스냅샷을, `--exit-code`로 상태(0 충분 · 1 적음 · 2 소진 · 3 최신값 없음)를 종료 코드로 받습니다. `statusline_summary`를 켜면 수집기가 `summary.txt` 옆에 `limits-snapshot.v1.json`도 씁니다. 필드와 종료 코드는 [사용 안내](docs/usage.md#cli)에 있습니다.
+
 ## 0.16.5 — 2026-12-11
 
 - Gemini 4 Hydrogen과 Antigravity의 `gemini-4-hydrogen-tiered-high` 기록에 100만 토큰당 입력 $1.50, 캐시 읽기 $0.075, 출력 $7.50을 적용합니다. [Google 표준 단가](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen)
