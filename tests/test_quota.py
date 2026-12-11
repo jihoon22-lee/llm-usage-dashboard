@@ -17,7 +17,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request
 
-from llm_usage.insights import quota_trends, quota_decreases
+from llm_usage.insights import even_use, quota_trends, quota_decreases
 from llm_usage.limits import poll_claude, poll_limits, read_codex, retry_delay, NoRedirect
 from llm_usage.store import Store, stamp
 
@@ -834,6 +834,84 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(probes, [1, 2, 3])
         self.assertEqual([u.split('/exa.')[0] for u in opened], ['https://[::1]:3'] * 2)
         self.assertEqual(limits._agy_endpoints, {77: ('::1', 3)})
+
+
+class EvenUseTests(unittest.TestCase):
+    """The even-use comparison is arithmetic on one reading; anything else yields no value."""
+
+    WEEK = 604800
+
+    def row(self, **changes):
+        row = dict(
+            route='codex',
+            bucket='codex · 10080분',
+            status='fresh',
+            remaining=30.0,
+            resets=NOW + 0.6 * self.WEEK,
+            checked=NOW,
+            blocked_by=None,
+            scope={},
+        )
+        row.update(changes)
+        return row
+
+    def test_share_of_window_passed_and_share_of_quota_used_at_the_reading(self):
+        self.assertEqual(even_use(self.row()), dict(elapsed_percent=40.0, used_percent=70.0))
+        self.assertEqual(
+            even_use(self.row(route='claude-code', bucket='seven_day', remaining=99.5, resets=NOW + 60)),
+            dict(elapsed_percent=100.0, used_percent=0.5),
+        )
+
+    def test_reading_that_is_not_current_or_complete_has_no_comparison(self):
+        for changes in (
+            dict(status='stale'),
+            dict(status='unavailable', remaining=None),
+            dict(remaining=None),
+            dict(resets=None),
+            dict(resets=0),
+            dict(checked=None),
+            dict(blocked_by=dict(bucket='codex · 43200분')),
+            dict(scope=dict(identity_unverified=True)),
+        ):
+            with self.subTest(changes=changes):
+                self.assertIsNone(even_use(self.row(**changes)))
+
+    def test_only_service_wide_windows_longer_than_a_day(self):
+        for changes in (
+            dict(bucket='codex · 300분', resets=NOW + 9000),
+            dict(route='devin', bucket='daily', resets=NOW + 40000),
+            dict(route='claude-code', bucket='five_hour', resets=NOW + 9000),
+            dict(route='claude-code', bucket='seven_day_fable'),
+            dict(bucket='codex_bengalfox · 10080분'),
+            dict(route='claude-code', bucket='unnamed_window'),
+        ):
+            with self.subTest(changes=changes):
+                self.assertIsNone(even_use(self.row(**changes)))
+
+    def test_window_nothing_was_used_from_has_no_start_to_measure(self):
+        # An idle window's reset stays one whole window ahead of every reading.
+        self.assertIsNone(even_use(self.row(remaining=100.0, resets=NOW + self.WEEK)))
+        self.assertIsNone(even_use(self.row(remaining=100.0)))
+
+    def test_reset_outside_the_window_is_not_this_window(self):
+        self.assertIsNone(even_use(self.row(resets=NOW + self.WEEK + 3600)))
+        self.assertIsNone(even_use(self.row(resets=NOW - 1)))
+        # A reset a few seconds past one window after the reading is the start of the window.
+        self.assertEqual(even_use(self.row(resets=NOW + self.WEEK + 20))['elapsed_percent'], 0.0)
+
+    def test_limits_row_keeps_the_value_of_the_reading_as_time_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / 'usage.db')
+            with store.connect() as c:
+                store.limit(c, 'codex', 'codex · 10080분', 30, NOW + 0.6 * self.WEEK, NOW, 'codex')
+                store.limit(c, 'codex', 'codex · 300분', 80, NOW + 9000, NOW, 'codex')
+            for later in (0, 240):
+                rows = {r['bucket']: r for r in store.limits(NOW + later)['limits']}
+                self.assertEqual(rows['codex · 10080분']['baseline'], dict(elapsed_percent=40.0, used_percent=70.0))
+                self.assertIsNone(rows['codex · 300분']['baseline'])
+            stale = {r['bucket']: r for r in store.limits(NOW + 86400)['limits']}['codex · 10080분']
+            self.assertEqual(stale['status'], 'stale')
+            self.assertIsNone(stale['baseline'])
 
 
 if __name__ == '__main__':

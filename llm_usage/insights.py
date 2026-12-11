@@ -204,6 +204,41 @@ def window_seconds(bucket):
     return None
 
 
+# A reported reset can sit a little past one whole window after a reading (clock skew,
+# a window that began between two readings); further than this it is not this window.
+EVEN_USE_SLACK = 300
+
+
+def even_use(row):
+    """Where a window longer than a day stands against even use: the share of the window
+    that had passed at the reading and the share of the quota used by then. Arithmetic on
+    the provider's own values at the reading (never on the time since), so it is neither a
+    forecast nor a rate. The conditions are those of the unused-quota notice: a current
+    reading of a service-wide window whose account is known. A window nothing was used
+    from has no start to measure from, and a blocked one is not in use."""
+    from .notify import model_quota
+
+    span = window_seconds(row.get('bucket'))
+    remaining, resets, checked = row.get('remaining'), row.get('resets'), row.get('checked')
+    if (
+        row.get('status') != 'fresh'
+        or not span
+        or span <= 86400
+        or remaining is None
+        or not resets
+        or not checked
+        or row.get('blocked_by')
+        or (row.get('scope') or {}).get('identity_unverified')
+        or model_quota(row)
+    ):
+        return None
+    left = resets - checked
+    used = 100 - remaining
+    if left < 0 or left > span + EVEN_USE_SLACK or used <= 0 or used > 100:
+        return None
+    return dict(elapsed_percent=round(100 * (1 - min(left, span) / span), 1), used_percent=round(used, 1))
+
+
 OBSERVATION_FLAGS = ('identity_unverified', 'locked', 'reset_unparsed')
 
 

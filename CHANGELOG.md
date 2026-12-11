@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- 한도 카드의 하루보다 긴 서비스 공통 창(주간·월간)에 **균등 사용 비교** 한 줄(`경과 40% · 사용 70%`)과 잔여 막대의 눈금을 추가합니다. 제공사가 알려 준 초기화 시각·잔여와 창 길이를 확인 시각 기준으로 나눈 값이며, 소진 시각·미래 선·알림은 만들지 않습니다. 오래된 값, 초기화 시각이 없는 창, 아직 쓰지 않은 창, 상위 창 소진으로 막힌 창, 모델별 추가 한도에는 표시하지 않습니다. `/api/limits`의 한도 행에 `baseline`(`elapsed_percent`, `used_percent`)이 생깁니다.
+
 ## 0.16.5 — 2026-12-11
 
 - Gemini 4 Hydrogen과 Antigravity의 `gemini-4-hydrogen-tiered-high` 기록에 100만 토큰당 입력 $1.50, 캐시 읽기 $0.075, 출력 $7.50을 적용합니다. [Google 표준 단가](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen)

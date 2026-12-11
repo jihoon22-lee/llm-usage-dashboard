@@ -78,6 +78,12 @@ export interface LimitWindowSummary {
   complete?: boolean;
 }
 
+/** Share of the window passed and of the quota used at the reading (windows longer than a day). */
+export interface LimitBaseline {
+  elapsed_percent: number;
+  used_percent: number;
+}
+
 export interface LimitEventRow {
   kind?: string;
   ts?: number;
@@ -113,6 +119,7 @@ export interface LimitRow {
     reset_unparsed?: boolean;
   };
   window?: LimitWindowSummary | null;
+  baseline?: LimitBaseline | null;
   events?: LimitEventRow[];
   history?: LimitHistoryPoint[];
   history_source?: string;
