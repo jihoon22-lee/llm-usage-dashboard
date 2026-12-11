@@ -55,7 +55,7 @@ system_update.py는 릴리스와 환경 파일이 있는지만 확인하며 릴�
 ```bash
 git fetch origin --tags
 git switch main
-git merge --ff-only v0.16.5
+git merge --ff-only v0.16.6
 .venv/bin/python packaging/deploy.py
 ```
 
@@ -79,6 +79,17 @@ rollback은 릴리스 환경에서 이전 릴리스를 그 환경과 함께 다�
 
 브라우저 smoke는 배포 이후 별도 검사이므로 실패가 자동 rollback으로 연결되지 않습니다. 배포 확인에 실패해 이전 릴리스로 복귀할 때는 배포기가 복귀 재시작도 같은 health·heartbeat로 확인하고, 확인되지 않으면 그 사실을 알리고 끝납니다. 그 경우 서비스 상태를 직접 확인해야 합니다.
 공개 CI/릴리스는 운영 자동 배포가 아닙니다. [기여 안내](../CONTRIBUTING.md)의 합성 검사와 실제 사설 인증을 구분합니다.
+
+## 0.16.6 업데이트
+
+0.16.5에서 업데이트해도 DB 구조와 런타임 의존성은 같습니다. 별도 백업이나 변환 없이 배포기로 전환하면 되고, rollback도 이전 릴리스로 그대로 돌아갑니다.
+
+수집기가 두 가지를 새로 합니다. 끄려면 기본 설정(`config.json`)에 값을 넣고 서비스를 다시 시작합니다.
+
+- 제공사 공개 서비스 상태: `status.claude.com`, `status.openai.com`에 인증 없는 GET을 페이지마다 최대 5분에 한 번 보냅니다. 외부로 나가는 요청이 막힌 환경에서는 진단에 `상태 미확인`으로만 표시되며 수집 문제로 세지 않습니다. `provider_status: false`로 끕니다.
+- Antigravity `agy usage` 대체 조회: 수집기 홈에 Antigravity CLI 로그인이 있고 `agy` 1.5.28 이상이 수집기의 PATH에 있으면, 상태줄·Paseo 캐시의 값이 5분 넘게 갱신되지 않을 때 `agy usage --json`을 실행합니다. 실행마다 약 5초, 최대 약 320MB를 잠시 쓰며 수집기 유닛의 `MemoryHigh`(768M) 안에서 동작합니다. 유닛이 그보다 낮은 값으로 남아 있으면 `sudo .venv/bin/python packaging/system_update.py --owner "$USER"`를 한 번 실행합니다. `antigravity_cli_quota: false`로 끕니다.
+
+`statusline_summary`를 켠 설치는 수집기가 `summary.txt` 옆에 `limits-snapshot.v1.json`도 쓰기 시작합니다. 배포 후 진단의 **제공사 서비스 상태**와 한도 탭의 균등 사용 비교 줄, `llm-usage doctor`를 확인하세요.
 
 ## 0.16.5 업데이트
 
