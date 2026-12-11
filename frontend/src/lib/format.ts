@@ -272,6 +272,26 @@ export function percent(v: number | null | undefined): string {
   return v == null ? '—' : `${Number(v).toFixed(1)}%`;
 }
 
+/**
+ * Even-use comparison of a quota window, as the server computed it for the reading: the
+ * text line and where even use would leave the remaining bar. Not a forecast; null when
+ * the server gave none (short, stale, unused, blocked or model-only windows).
+ */
+export function evenUse(
+  baseline: { elapsed_percent: number; used_percent: number } | null | undefined
+): { text: string; title: string; marker: number } | null {
+  if (!baseline) return null;
+  const elapsed = Number(baseline.elapsed_percent);
+  const used = Number(baseline.used_percent);
+  if (!Number.isFinite(elapsed) || !Number.isFinite(used)) return null;
+  const marker = Math.max(0, Math.min(100, 100 - elapsed));
+  return {
+    text: `경과 ${Math.round(elapsed)}% · 사용 ${Math.round(used)}%`,
+    title: `확인 시각 기준으로 이 창의 ${elapsed.toFixed(1)}%가 지났고 한도의 ${used.toFixed(1)}%를 썼습니다. 고르게 썼다면 잔여 ${marker.toFixed(1)}%(막대의 눈금)입니다. 예측이 아닙니다.`,
+    marker,
+  };
+}
+
 export function pctChange(v: number | null | undefined): string {
   return v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(0)}%`;
 }
