@@ -178,6 +178,40 @@ class PollTests(AgyCliCase):
         self.assertTrue(self.poll())
         self.read.assert_called_once()
 
+    def cache_weekly_only(self, checked, remaining=0.0):
+        """What the Paseo cache holds while the weekly windows are exhausted: no 5-hour rows."""
+        with self.store.connect() as c:
+            for bucket in ('gemini-weekly', '3p-weekly'):
+                self.store.limit(c, 'antigravity', bucket, remaining, checked + 86400, checked, 'antigravity-zerosub')
+
+    def test_a_5_hour_window_under_an_exhausted_weekly_one_is_not_asked_for(self):
+        # Seen in production: every cycle ran the CLI only to read "not applied" again.
+        self.status_line(self.now - 3000)
+        self.cache_weekly_only(self.now - 60)
+        self.assertFalse(self.poll())
+        self.read.assert_not_called()
+
+    def test_a_5_hour_window_is_asked_for_once_its_weekly_window_is_usable(self):
+        self.status_line(self.now - 3000)
+        self.cache_weekly_only(self.now - 60, remaining=12.0)
+        self.assertTrue(self.poll())
+        self.read.assert_called_once()
+
+    def test_an_exhausted_weekly_value_that_is_old_or_past_its_reset_excuses_nothing(self):
+        self.status_line(self.now - 3000)
+        self.cache_weekly_only(self.now - 400)
+        self.assertTrue(self.poll())
+        self.assertEqual(self.read.call_count, 1)
+        self.allow_next_run()
+        with self.store.connect() as c:
+            c.execute(
+                "UPDATE limits SET checked=?,resets=?,remaining=0 WHERE bucket LIKE '%weekly'",
+                (self.now + 400, self.now + 300),
+            )
+            c.execute("UPDATE limits SET checked=? WHERE bucket LIKE '%5h'", (self.now - 3000,))
+        self.poll(now=self.now + 460)
+        self.assertEqual(self.read.call_count, 2)
+
     def test_own_current_values_and_cooldown_stop_a_second_run(self):
         self.poll()
         self.poll()
