@@ -156,6 +156,7 @@ class LimitsMixin:
         `names` the user's names for Claude accounts."""
         from ..insights import (
             attach_scopes,
+            even_use,
             quota_decreases,
             quota_history,
             quota_trends,
@@ -348,6 +349,7 @@ class LimitsMixin:
                     if row['scope'].get('reset_unparsed')
                     else None
                 )
+                row['baseline'] = even_use(row)
             sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS) + ',COALESCE(SUM(requests),0) AS requests'
             for row in rows:
                 span = window_seconds(row['bucket'])

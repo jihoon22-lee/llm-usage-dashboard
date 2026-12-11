@@ -52,6 +52,7 @@ class QuotaRow(TypedDict, total=False):
     history_source: str | None
     window: dict[str, Any] | None
     window_seconds: int | None
+    baseline: dict[str, float] | None
     events: dict[str, Any] | None
     account_epoch: str | None
     account_label: str | None

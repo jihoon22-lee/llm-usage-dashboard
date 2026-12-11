@@ -16,6 +16,7 @@ import {
   bucketName,
   claudeAccountHomeText,
   compact,
+  evenUse,
   expiringResources,
   familyOf,
   fmt,
@@ -84,6 +85,7 @@ function LimitRowItem({
       ? (row.trends || []).filter((t) => t.available && (t.observed_minutes || 0) >= 15)
       : [];
   const blockedText = blockedByText(row, now);
+  const pace = evenUse(row.baseline);
   const showStatusBadge = !(hideUniformStaleBadge && isStale) && row.status !== 'fresh';
 
   return (
@@ -123,20 +125,36 @@ function LimitRowItem({
       </div>
 
       {/* Progress Bar (CSSOM width, CSP-safe; muted tone when stale) */}
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-        <div
-          className={`h-full rounded-full transition-all ${
-            isStale
-              ? 'bg-[var(--muted)]/55'
-              : lvl === 'low'
-                ? 'bg-[var(--low)]'
-                : lvl === 'mid'
-                  ? 'bg-[var(--mid)]'
-                  : 'bg-[var(--ok)]'
-          }`}
-          style={{ width: `${row.remaining == null ? 0 : Math.max(0, Math.min(100, val))}%` }}
-        />
+      <div className="relative">
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+          <div
+            className={`h-full rounded-full transition-all ${
+              isStale
+                ? 'bg-[var(--muted)]/55'
+                : lvl === 'low'
+                  ? 'bg-[var(--low)]'
+                  : lvl === 'mid'
+                    ? 'bg-[var(--mid)]'
+                    : 'bg-[var(--ok)]'
+            }`}
+            style={{ width: `${row.remaining == null ? 0 : Math.max(0, Math.min(100, val))}%` }}
+          />
+        </div>
+        {pace && (
+          <span
+            aria-hidden="true"
+            data-even-use-marker
+            className="pointer-events-none absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-[var(--text)] opacity-70"
+            style={{ left: `${pace.marker}%` }}
+          />
+        )}
       </div>
+
+      {pace && (
+        <p className="text-[11px] text-[var(--text-secondary)] tabular" title={pace.title} data-even-use>
+          {pace.text}
+        </p>
+      )}
 
       {row.window && (row.window.tokens || row.window.requests) ? (
         <p className="text-[11px] text-[var(--muted)] tabular">
