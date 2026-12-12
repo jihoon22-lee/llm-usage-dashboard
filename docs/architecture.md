@@ -26,6 +26,46 @@ events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. �
 사용량 응답의 세션 목록은 클라우드 보충량을 반영한 뒤 상위 100개로 정렬합니다. 로컬 상위 목록 밖의 보충 대상은 같은 기간·필터로 다시 읽어 요청 수·비용·계정 정보를 합치며, 전체 세션 수에 중복 추가하지 않습니다.
 단가의 명시적 숨김은 정확한 모델과 그 모델을 상속하는 변형의 비용 계산을 막습니다. 숨김 해제는 하위 설정이나 상위 모델의 단가를 복원하며, 설정 변경만으로 조회 캐시와 저장 리포트가 다시 계산됩니다.
 
+### 모델 단가
+
+100만 토큰당 USD이며 표의 숫자는 **일반 입력 / 캐시 읽기 / 출력** 순서입니다. 화살표 앞은 이전 환산 단가입니다. 날짜는 KST 일별 적용 기준으로, 첫 항목에 `since`가 없으면 첫 변경 전 기간에 사용합니다. 실제 구독 차감 규정은 [사용법](usage.md#api-환산액과-구독-사용량)에서 구분합니다.
+
+| API 근거 | 모델 | 기본 단가 | 캐시 생성 또는 적용 기준 |
+|---|---|---|---|
+| [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) | Fable 5.2 | 8 / 0.2 / 40 | Claude는 5분 / 1시간 순으로 10 / 16 |
+| Anthropic | Fable 5.1, 5 | 10 / 0.25 / 50, 5는 읽기 1 | 12.5 / 20 |
+| Anthropic | Opus 5.5 | 4 / 0.2 / 20 | 5 / 8 |
+| Anthropic | Opus 5, 4.8, 4.7, 4.6, 4.5 | 5 / 0.5 / 25 | 6.25 / 10 |
+| Anthropic | Opus 4.1, 4 | 15 / 1.5 / 75 | 18.75 / 30 |
+| Anthropic | Sonnet 5.5, 5 | 2 / 0.1 / 10, 5는 읽기 0.2 | 2.5 / 4 |
+| Anthropic | Sonnet 4.6, 4.5, 4 | 3 / 0.3 / 15 | 3.75 / 6 |
+| Anthropic | Haiku 5.5 | 0.1 / 0.01 / 0.5 | 0.125 / 0.2 |
+| Anthropic | Haiku 4.5 | 1 / 0.1 / 5 | 1.25 / 2 |
+| [OpenAI](https://developers.openai.com/api/docs/pricing.md) | GPT-6.3 Astra 신규, 6.2 Astra | 8 / 0.4 / 40 | GPT-6과 5.6은 기본 30분 쓰기 단가 사용, 이 두 모델은 10 |
+| OpenAI | GPT-6 Astra | 10 / 1 / 50 | 12.5 |
+| OpenAI | GPT-6.2 Sol, 6.1 Sol, 6 Sol | 2 / 0.1 / 10, 6 Sol은 읽기 0.2 | 2.5 |
+| OpenAI | GPT-6.1 Terra | 1 / 0.05 / 5 | 1.25 |
+| OpenAI | GPT-6 Luna | 0.1 / 0.01 / 0.5 | 0.125 |
+| [OpenAI](https://developers.openai.com/api/docs/models/gpt-5.6-sol) | GPT-5.6 Sol | 4 / 0.4 / 20 → 5 / 0.5 / 30 | 5 → 6.25, 2026-12-12부터 |
+| OpenAI | GPT-5.6 Terra | 2 / 0.2 / 12 | 2.5 |
+| OpenAI | GPT-5.6 Luna | 0.2 / 0.02 / 1.2 | 0.25 |
+| [OpenAI](https://developers.openai.com/api/docs/models/gpt-5) | GPT-5 | 1.25 / 0.125 / 10 | 입력과 같은 값으로 추정 |
+| [OpenAI](https://developers.openai.com/api/docs/models/gpt-5-mini) | GPT-5 mini | 0.25 / 0.025 / 2 | 입력과 같은 값으로 추정 |
+| [Google](https://ai.google.dev/gemini-api/docs/pricing) | Gemini 4 Argon | 2 / 0.1 / 10 → 4 / 0.2 / 20 | 2026-12-01부터 |
+| Google | Gemini 4 Neon | 3 / 0.15 / 15 | 기본 구간 |
+| Google | Gemini 4 Hydrogen | 1.5 / 0.075 / 7.5 | 기본 구간 |
+| Google | Gemini 3.6, 3.7, 3.8 Flash | 0.75 / 0.075 / 3.75 → 1.5 / 0.15 / 7.5 | 2027-01-01부터 |
+| Google | Gemini 3.1 Pro | 2 / 0.2 / 12 | 20만 이하 |
+| Google | Gemini 2.5 Pro | 1.25 / 0.125 / 10 | 20만 이하 |
+| Google | Gemini 2.5 Flash | 0.3 / 0.03 / 2.5 | 텍스트 기준 |
+| [Meta](https://dev.meta.ai/docs/pricing-rate-limits) | Muse Spark 1.2, 1.3 | 1.25 / 0.15 / 4.25 | Standard |
+| Meta | Muse Spark 1.2, 1.3 Contributor | 0.1 / 0.002 / 0.2 | Contributor |
+| [DeepSeek](https://api-docs.deepseek.com/quick_start/pricing) | deepseek-flash 신규, V4.1 Flash | 0.15 / 0.003 / 0.6 | 비혼잡 시간 |
+| [DeepSeek 전환 공지](https://api-docs.deepseek.com/news/news260910) | V4 Flash | 0.14 / 0.0028 / 0.28 → 0.15 / 0.003 / 0.6 | 2026-09-10부터 |
+| [Z.ai](https://docs.z.ai/guides/overview/pricing) | GLM-5.3-Flash | 0.15 / 0.03 / 0.5 | 저장 요금 제외 |
+
+[GPT-5.6 Sol 할인 공지](https://developers.openai.com/api/docs/changelog)에는 최소 보장일만 있어 API 표준가 복귀를 확인한 날부터 적용합니다. DeepSeek 전환은 한국 시각 13시였으나 일별 환산에서는 당일 전체에 새 가격을 씁니다. OpenAI의 12시간 쓰기는 Claude의 1시간 쓰기와 구분하며 현재 별도로 환산하지 않습니다.
+
 ## 수집과 검증 수준
 
 아래 실제 수신은 공개 전 개발 과정의 확인 기록입니다. 공개 CI는 합성 원본을 사용하며 계정을 조회하지 않습니다.
