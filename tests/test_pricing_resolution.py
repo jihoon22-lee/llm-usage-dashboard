@@ -74,7 +74,7 @@ class PricingResolutionTests(unittest.TestCase):
 
 
 class BuiltinTableTests(unittest.TestCase):
-    """The builtin table against the public price lists checked on 2026-11-24."""
+    """Standard API token rates used for comparison, independent of subscription limits."""
 
     def test_every_builtin_entry_is_a_usable_rate(self):
         from llm_usage.pricing import _valid
@@ -88,7 +88,9 @@ class BuiltinTableTests(unittest.TestCase):
                         rates.get('cache_write_1h', rates.get('cache_write', 0)), rates.get('cache_write', 0)
                     )
             if isinstance(entry, list):
-                self.assertEqual([e['since'] for e in entry], sorted(e['since'] for e in entry), model)
+                # A formerly flat rate is the undated baseline before the first change.
+                starts = [entry[0].get('since', ''), *(e['since'] for e in entry[1:])]
+                self.assertEqual(starts, sorted(set(starts)), model)
 
     def test_current_models_resolve_to_their_own_rate(self):
         expected = {
@@ -125,12 +127,42 @@ class BuiltinTableTests(unittest.TestCase):
             'muse-spark-1.3': (1.25, 0.15, 4.25),
             'muse-spark-1.3-contributor-free': (0.1, 0.002, 0.2),
             'deepseek-v4.1-flash-free': (0.15, 0.003, 0.6),
-            'deepseek-v4-flash': (0.14, 0.0028, 0.28),
+            'deepseek-v4-flash': (0.15, 0.003, 0.6),
+            'deepseek-flash': (0.15, 0.003, 0.6),
             'glm-5.3-flash-free': (0.15, 0.03, 0.5),
         }.items():
             with self.subTest(model=model):
                 rate = rate_for(model, BUILTIN, '2026-11-10')
                 self.assertEqual((rate['input'], rate['cached'], rate['output']), (inp, cached, output))
+
+    def test_standard_rate_changes_preserve_earlier_usage(self):
+        for model, before, after, old, new in (
+            ('deepseek-v4-flash', '2026-09-09', '2026-09-10', (0.14, 0.0028, 0.28), (0.15, 0.003, 0.6)),
+            ('gemini-4-argon-trial', '2026-11-30', '2026-12-01', (2, 0.1, 10), (4, 0.2, 20)),
+            ('gpt-5.6-sol (high)', '2026-12-11', '2026-12-12', (4, 0.4, 20), (5, 0.5, 30)),
+        ):
+            for day, expected in ((before, old), (after, new)):
+                with self.subTest(model=model, day=day):
+                    rate = rate_for(model, BUILTIN, day)
+                    self.assertEqual((rate['input'], rate['cached'], rate['output']), expected)
+        self.assertEqual(rate_for('gpt-5.6-sol', BUILTIN, '2026-12-12')['cache_write'], 6.25)
+
+    def test_flash_promotion_ends_after_december(self):
+        from llm_usage.pricing import upcoming_for
+
+        for model in ('gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash-n'):
+            with self.subTest(model=model):
+                old = rate_for(model, BUILTIN, '2026-12-31')
+                new = rate_for(model, BUILTIN, '2027-01-01')
+                self.assertEqual(upcoming_for(model, BUILTIN, '2026-12-31'), new)
+                self.assertEqual((old['input'], old['cached'], old['output']), (0.75, 0.075, 3.75))
+                self.assertEqual((new['input'], new['cached'], new['output']), (1.5, 0.15, 7.5))
+
+    def test_astra_estimate_uses_standard_rates_even_for_large_totals(self):
+        rate = rate_for('gpt-6.3-astra (high)', BUILTIN, '2026-12-12')
+        tokens = dict(uncached_input=500_000, cached_input=1_000_000, output=100_000, cache_creation=50_000)
+        self.assertAlmostEqual(estimate(tokens, rate), 4 + 0.4 + 4 + 0.5)
+        self.assertIsNone(rate_for('gpt-6.4-astra', BUILTIN))
 
     def test_a_newer_version_never_inherits_an_older_rate(self):
         for model in (
