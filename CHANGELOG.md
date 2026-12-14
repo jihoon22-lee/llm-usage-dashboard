@@ -16,6 +16,7 @@
   - 자동 갱신 타이머 재설정·모달 열림 시 전역 단축키 간섭, 진단 화면 조회 오류 표시 및 언마운트 요청 취소, 서비스 워커 캐시 상한 정리를 보완했습니다.
 - **정적 분석 및 테스트 인프라 확장:**
   - 백엔드 API 응답 계약 스키마(`llm_usage/api_types.py`)와 프런트엔드 타입(`frontend/src/lib/types.ts`) 대조 테스트를 추가하고, Ruff 확장 규칙(`F, B, C901, UP, RUF, SIM, PERF, S`, 최대 복잡도 25)과 `mypy` 정적 타입 검사, 프런트엔드 ESLint(`eslint-plugin-react-hooks`, `no-explicit-any`) 및 단위·컴포넌트 테스트(162건)를 CI에 통합했습니다.
+- **문서 가독성 정리:** `README.md`의 중복·장문 설명을 핵심 기능·지원 도구·빠른 시작·데이터 원칙 표/목록으로 재구성하고, `docs/usage.md`와 `docs/architecture.md`의 장문 문단을 주제별 소제목과 항목으로 정리했습니다.
 
 ## 0.16.7 — 2026-12-11
 

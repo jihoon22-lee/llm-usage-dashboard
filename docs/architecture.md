@@ -79,16 +79,25 @@ events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. �
 | Devin CLI | sessions.db, 기존 CLI 계정 상태 경로 | 로컬 요청·일/주간 한도 실수신; Cloud 미지원, 당시 Windows DB 빈 스키마 |
 | Aside | `.aside/u/<프로필>/sessions/*/messages.jsonl`, 자체 한도 없음 | Aside 1.26.1115의 세션 기록으로 확인; 비공개 형식, 구독 외 경로(API 키 등)의 요청은 읽지 않음 |
 
-Aside는 에이전트가 ChatGPT(Codex)·Claude 구독으로 모델을 직접 부르는 브라우저입니다. Aside가 직접 기록한 요청은 선택한 홈의 Aside 세션 파일에서 모델·토큰·추론 수준·시각만 읽어, 쓰인 구독의 경로(`codex`, `claude-code`)에 저장합니다. 응답 ID로 한 번만 세고(압축·분기 뒤 같은 응답이 파일에 다시 나옵니다), Aside에만 있는 요청은 프로젝트 `Aside`로 묶습니다. 같은 Claude 응답 ID가 Claude Code 원본에도 있으면 그 원본의 세션·프로젝트를 사용하고 Aside 출처를 함께 보존합니다. Codex 쪽은 계정 일별 합계에 이미 들어 있던 사용이라 `로컬 미기록`이 그만큼 줄어듭니다. Claude 쪽은 어느 계정의 로그인인지 기록에 없어, 계정이 여러 개면 `계정 미확인`이 됩니다. `config.json`의 `aside_claude_account`에 Aside가 로그인한 Claude 계정의 경로(`claude-code` 또는 `claude-code:<id>`, 설정 화면의 계정 목록 순서)를 적으면 Aside 세션의 Claude 요청을 그 계정으로 귀속합니다. Claude Code 세션에 귀속된 요청에는 그 세션의 계정 근거를 사용합니다. 없는 계정을 적으면 수집 상태에 `Aside 계정` 오류로 알립니다. Aside 안에서 chatgpt.com·claude.ai 웹 채팅을 쓴 것은 토큰 기록이 없어 수집하지 못합니다.
+### Aside 수집
 
-Antigravity의 loopback RPC는 자체 서명 인증서를 사용하는 로컬 서버에만 연결하며 최소 TLS 1.2를 요구합니다.
-Antigravity는 RetrieveUserQuotaSummary를 우선하고 GetUserStatus로 대체할 수 있습니다. 응답에 없는 창은 만들지 않습니다. 일부 생략된 proto3 float 0은 확인된 스키마 의미대로 처리합니다. Antigravity 2.34.0+의 `--standalone --subclient_type hub` language server는 프로세스 인수에 `--csrf_token`을 넘기지 않아 `antigravity-app` 로컬 RPC로 조회할 수 없으며, 이 환경에서는 상태줄(`status_limits`) 경로로 한도를 수신하고 대화 SQLite DB 수집은 그대로 유지됩니다.
-Claude는 정상 조회 최소 5분, 429는 10/20/40/60분과 더 긴 Retry-After, 네트워크 실패는 1/2/4/8/10분 대기를 적용합니다. 인증 오류는 원래 인증 파일 변경을 기다립니다.
-Claude 선불 잔액과 초기화권 조회는 정상 15분 간격이며 각각 별도 대기 상태를 가집니다. 기본 계정 메타데이터 누락은 인증값 교체 없이도 재시도합니다. 0.2.0의 추가 자원 경로는 Codex CLI 0.162.0과 Claude Code 2.1.288의 응답으로 확인했으며 전역 CLI 버전을 강제로 고정하지 않습니다.
-일반 사용량 응답의 `iguana_necktie`는 클라우드 세션 전용 프로모션으로 별도 저장합니다. 원본 달러 금액과 만료를 보존하고 범용 선불 잔액·지출 한도에 더하지 않습니다. 초기화권의 `ineligible_reason=surface`는 빈 grants가 있어도 미확인으로 처리합니다. 설치된 CLI 버전의 User-Agent와 클라이언트 플랫폼 헤더를 사용하며 내부 응답 형식에 의존합니다.
-인증 발급·갱신은 기존 도구가 담당합니다. 상세 인증 경로를 공개 예제에 넣지 마세요.
+Aside는 에이전트가 ChatGPT(Codex)·Claude 구독으로 모델을 직접 부르는 브라우저입니다.
 
-제공사 공개 서비스 상태(`provider_status.py`)는 정기 한도 조회 뒤 같은 주기에서 status.claude.com(route `claude-code`)과 status.openai.com(route `codex`)의 Statuspage `summary.json`을 페이지마다 최대 5분에 한 번, 두 페이지를 동시에 읽습니다. 고정 HTTPS 주소, 10초 제한, 리다이렉트 거부, 최대 1MiB의 JSON 객체만 받으며 실패하면 5/10/20/30분과 더 긴 Retry-After를 기다립니다. 예외를 밖으로 던지지 않아 다른 수집을 멈추지 않습니다. 결과는 `state`의 `provider_status` 키 하나에 제공사별로(확인·마지막 성공 시각, 페이지 indicator·설명, 관련 구성요소, 그 밖의 비정상 구성요소 최대 10개, 미해결 공지 최대 5개 또는 `incidents` 키가 없으면 null, 실패 시 오류 종류만) 저장하고 `sources`에는 쓰지 않습니다. 마지막 성공이 15분을 넘거나 오류가 있으면 표시 상태는 미확인입니다. 합성 응답 테스트와 2026-12-11 각 페이지의 실제 조회 1회(둘 다 `All Systems Operational`)로 확인했으며 실제 장애 중의 응답은 관측하지 못했습니다.
+- **수집 범위:** 선택한 홈의 Aside 세션 파일에서 모델·토큰·추론 수준·시각만 읽어 해당 구독 경로(`codex`, `claude-code`)에 저장합니다. 웹 채팅(`chatgpt.com`, `claude.ai`)은 토큰 기록이 없어 수집하지 않습니다.
+- **중복 제거 · 프로젝트:** 응답 ID로 한 번만 집계하며, Aside에만 있는 요청은 프로젝트 `Aside`로 묶습니다. 같은 Claude 응답 ID가 Claude Code 원본에도 있으면 그 세션·프로젝트를 사용하고 Aside 출처를 함께 보존합니다.
+- **계정 귀속:** Codex는 계정 일별 합계에 이미 포함된 사용이라 `로컬 미기록`이 그만큼 줄어듭니다. Claude 다중 계정 환경에서는 `config.json`의 `aside_claude_account`에 계정 경로(`claude-code` 또는 `claude-code:<id>`)를 지정해 귀속할 수 있으며, 미지정 시 `계정 미확인`, 잘못된 경로 지정 시 수집 상태에 `Aside 계정` 오류를 표시합니다.
+
+### 제공사별 조회 · 재시도 정책
+
+- **Antigravity loopback RPC:** 자체 서명 인증서를 쓰는 로컬 서버에만 연결하며 최소 TLS 1.2를 요구합니다. `RetrieveUserQuotaSummary`를 우선하고 `GetUserStatus`로 대체할 수 있으며 응답에 없는 창은 만들지 않습니다. 2.34.0+ `--standalone --subclient_type hub` 서버는 `--csrf_token`을 CLI 인수로 넘기지 않아 `antigravity-app` RPC를 쓸 수 없으며, 상태줄(`status_limits`)·Paseo 캐시·대화 SQLite DB 수집을 사용합니다.
+- **Claude 조회 간격 · 백오프:** 일반 한도는 최소 5분, 429는 10/20/40/60분(또는 더 긴 `Retry-After`), 네트워크 오류는 1/2/4/8/10분 대기합니다. 인증 오류는 인증 파일 변경을 기다립니다. 선불 잔액과 초기화권은 정상 15분 간격으로 별도 대기 상태를 유지합니다.
+- **Claude 특수 프로모션 · 헤더:** `iguana_necktie`는 클라우드 세션 전용 프로모션으로 별도 저장해 범용 선불 잔액·지출 한도에 더하지 않습니다. 초기화권의 `ineligible_reason=surface`는 빈 `grants`가 있어도 미확인으로 둡니다. 인증 발급·갱신은 기존 도구가 담당합니다.
+
+### 제공사 공개 서비스 상태 (`provider_status.py`)
+
+- **조회 대상 · 주기:** 정기 한도 조회 직후 `status.claude.com`(`claude-code`)과 `status.openai.com`(`codex`)의 Statuspage `summary.json`을 페이지당 최대 5분에 한 번 병렬 조회합니다.
+- **안전 장치:** 고정 HTTPS 주소, 10초 제한, 리다이렉트 거부, 최대 1 MiB JSON 객체만 허용하며 실패 시 5/10/20/30분(또는 `Retry-After`) 백오프를 적용하고 예외를 외부로 전파하지 않습니다.
+- **저장 · 표시:** 결과는 `state`의 `provider_status` 키에 저장하고 `sources`에는 넣지 않습니다(조치 필요·`doctor`·외부 알림 미영향). 마지막 성공이 15분을 넘거나 오류가 있으면 `상태 미확인`으로 표시합니다. 합성 응답과 2026-12-11 정상 응답 1회로 검증했으며 실제 장애 응답은 미관측 상태입니다.
 
 ### Codex 클라우드·리뷰 조회로 확인한 범위
 
@@ -152,8 +161,10 @@ Paseo zerosub 등으로 여러 Google/Antigravity 계정을 함께 쓰면 각 �
 - 계정 키: 각 홈의 `.gemini/antigravity-cli/antigravity-oauth-token`의 `id_token_email`을 소문자 정규화 후 SHA-256 해시한 불투명 키(없으면 `zerosub/state.json`의 해시 이메일 또는 Paseo 디렉터리와 관리 홈 ID의 조합 해시). 이메일·원본 토큰·zerosub 표시 이름은 저장하지 않습니다. 기본 홈에 이미 식별된 계정이 `antigravity` 경로를 유지하고, 추가 계정은 `antigravity:<키 앞 12자>` 경로를 사용합니다(`antigravity_accounts` 테이블, 스키마 v5).
 - 홈 탐색 및 귀속: 기본 홈·`homes`·`antigravity_homes`·선택된 홈 아래의 `.paseo/zerosub/homes/antigravity-*`(`antigravity_discover_homes: false`로 끔)를 탐색하며, 분리된 설정에서는 프로세스의 실제 `HOME`을 임의로 탐색하지 않습니다. 각 대화 DB의 요청은 해당 홈의 계정 경로를 `events.account`에 기록해 `usage_hourly`·구독 효율·월간 정산·주간 리포트·시뮬레이터에 반영하며, 일일 원본 대조도 같은 탐색 경로를 검증합니다.
 - 한도 수신: 상태줄(`antigravity.json`, 별도 홈은 `antigravity@<홈 태그>.json`)과 구형 데스크톱 앱 RPC(`antigravity-app`) 외에, Paseo zerosub가 갱신한 로컬 `~/.paseo/zerosub/usage.json`을 읽기 전용으로 읽어 계정별 `antigravity-zerosub` 소스로 반영합니다(원본 `fetchedAt` 시각과 오류 상태를 그대로 보존).
-- `agy usage` 대체 조회(`antigravity-cli`): 수집기 프로세스의 홈에 로그인한 계정 하나에 한해, 그 계정의 기본 4개 창 중 하나라도 상태줄·Paseo 캐시로 5분(정체 기준 10분에서 조회 주기 5분을 뺀 값) 넘게 갱신되지 않았을 때 공식 CLI의 `agy usage --json`을 실행합니다. 상태줄과 Paseo가 값을 주는 동안에는 실행하지 않고, 둘 다 멈추면 5분 주기마다 실행합니다. 주간 창이 소진된 동안의 5시간 창은 이 판단에서 뺍니다. 그동안 제공사는 5시간 창을 적용하지 않고 Paseo 캐시도 그 창을 빼고 주므로, 넣으면 `적용 안 함`을 다시 읽으려고 매 주기 실행하게 됩니다(0.16.6 운영에서 세 주기 연속 실행으로 확인). 주간 창의 최신값이 0이 아니게 되면 다시 포함합니다. 대화를 시작하지 않는 명령이며, 응답에 모델 턴이 있으면(`num_turns`가 0이 아님) 명령을 프롬프트로 받은 것이므로 그 실행 파일은 바뀔 때까지 다시 부르지 않습니다. `command.name`이 `usage`가 아닌 응답은 일반 실패로 다시 시도합니다. `agy` 1.5.28(없는 잔여를 0으로 보고하던 문제를 고친 첫 버전) 미만은 실행하지 않고, 버전을 읽지 못하면 1시간 뒤 다시 확인합니다. 자동 업데이트를 끄고 stdin·stderr 없이 45초 제한으로 실행하며, 끝나거나 제한을 넘으면 그 프로세스 그룹을 종료합니다. stdout은 파이프가 아닌 임시 파일로 받아 남은 보조 프로세스가 수집을 붙잡지 못합니다. stdout의 `command.data.groups[].buckets[]`에서 `id`·`remaining_fraction`·`reset_time`·`disabled`만 쓰고 나머지 응답은 저장하거나 로그에 남기지 않습니다. 잔여가 없거나 0~1 밖인 버킷은 건너뜁니다(0으로 채우지 않음). 제공사가 `disabled`로 표시한 창(주간 창이 소진된 동안의 5시간 창)은 제공사 값과 빈 초기화 시각을 그대로 두고 한도 행의 `scope.provider_disabled`로 남깁니다. 로그인 파일이 그 계정을 가리키지 않으면 실행하지 않고, 실행 뒤 로그인 계정이 달라졌으면 응답을 버립니다. 로그인이 다른 계정으로 바뀌면 이전 계정의 `antigravity-cli` 행은 대기 중으로 바뀝니다. 성공 후 4분, 실패 후 1/2/4/8/10분은 수동 갱신을 포함해 다시 실행하지 않습니다. 실패는 `antigravity-cli` 오류로 남고, 다른 경로가 다시 최신 값을 주면 `대기 중`(미제공)으로 바뀝니다. 한 번도 답한 적 없는 로그인(더 쓰지 않는 계정 등)이 세 번 연속 실패하면 오류 대신 미제공으로 두고 6시간마다, 로그인 파일이 바뀌면 바로 다시 확인합니다. 답한 적이 있는 경로의 실패는 계속 오류입니다. 이 경로의 값은 계정 응답이므로 그 뒤의 Paseo 캐시 실패가 그 값을 오류로 바꾸지 않습니다. 별도 홈의 다른 계정과 풀 버킷 정리는 이 경로의 대상이 아닙니다. 실행마다 약 5초, 최대 약 320MB를 잠시 씁니다.
-  2026-12-11 CLI 1.5.28·1.5.29의 기본 계정 하나로 확인했습니다. 주간 창의 잔여 0과 초기화 시각이 같은 시각의 Paseo 캐시 값과 초 단위로 일치했고, 5시간 창은 `disabled`·잔여 1·초기화 시각 없음이었습니다. 0과 1 사이의 잔여, `disabled`가 아닌 5시간 창, 풀 버킷은 합성 응답으로만 확인했습니다. 수집기 유닛과 같은 제한(읽기 전용 홈, 주소군·장치 제한, TasksMax 96)을 건 임시 유닛에서 같은 응답을 받았고 그때 최대 16개 작업, 약 170MB를 썼습니다. 수집기 홈은 읽기 전용이라 `agy`가 갱신한 토큰을 저장하지 못합니다: 만료 시각을 과거로 바꾼 로그인 사본을 읽기 전용 홈에 보여 준 실행에서 응답을 받았고 원래 로그인 파일은 바뀌지 않았으며 이후의 일반 실행도 정상이었습니다. 제공사 쪽에서 실제로 만료된 토큰으로는 확인하지 못했습니다.
+- **`agy usage` 대체 조회 (`antigravity-cli`):**
+  - **실행 조건:** 수집기 홈에 로그인한 기본 계정 1개만 대상이며(`agy` 1.5.28+), 기본 4개 창 중 하나라도 상태줄·Paseo 캐시로 5분 넘게 갱신되지 않을 때 `agy usage --json`을 실행합니다. 주간 창이 소진(0)된 동안 제공사가 적용하지 않는 5시간 창은 실행 조건에서 제외합니다.
+  - **안전 장치 · 파싱:** 자동 업데이트를 끄고 stdin/stderr 없이 45초 제한(초과 시 프로세스 그룹 종료)으로 실행하며, stdout은 임시 파일로 수신합니다. `num_turns != 0`이거나 로그인 계정이 바뀌면 응답을 버리고, `groups[].buckets[]`에서 `id`·`remaining_fraction`·`reset_time`·`disabled`만 사용합니다(`disabled` 창은 `scope.provider_disabled`로 보존).
+  - **백오프 · 검증 범위:** 성공 후 4분, 실패 후 1/2/4/8/10분 대기하며, 한 번도 성공한 적 없는 로그인은 3회 연속 실패 후 미제공(6시간 주기)으로 전환합니다. 2026-12-11 CLI 1.5.28·1.5.29 기본 계정(주간 0·5시간 disabled)과 읽기 전용 홈 제한 유닛으로 확인했고, 0~1 사이 잔여 및 풀 버킷은 합성 응답으로 검증했습니다.
 
 로그인이 바뀐 홈에서 과거 DB를 다시 읽을 때 요청별로 처음 확인한 계정을 유지합니다. 처음에 계정을 확인할 수 없었던 요청은 이후 관측으로 채울 수 있습니다. 서로 다른 DB 사본에 계정 근거가 충돌하면 첫 귀속을 보존하고 원본 대조에 충돌 건수를 기록합니다. Paseo의 로컬 계정 ID는 해당 데이터 디렉터리의 캐시에만 연결합니다.
 
