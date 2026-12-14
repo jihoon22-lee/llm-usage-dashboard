@@ -129,8 +129,7 @@ def _zerosub_accounts(paseo_dir):
     return entries
 
 
-def home_candidates(settings, errors=None):
-    """Default home first, then configured, zerosub-managed and Windows homes."""
+def _configured_homes(settings):
     found = []
     configured_linux_roots = []
     if isinstance(settings.get('antigravity_auth'), str) and settings['antigravity_auth']:
@@ -198,77 +197,79 @@ def home_candidates(settings, errors=None):
                     zerosub_email_key=None,
                 )
             )
-    if settings.get('antigravity_discover_homes', True):
-        allowed_roots = [os.path.realpath(r) for r in configured_linux_roots]
-        for paseo_dir in paseo_dirs(settings):
-            paseo_real = os.path.realpath(paseo_dir)
+    return found, configured_linux_roots
+
+
+def _discover_paseo_dir(paseo_dir, settings, found, allowed_roots, errors):
+    paseo_real = os.path.realpath(paseo_dir)
+    try:
+        zs_accounts = _zerosub_accounts(paseo_dir)
+    except (OSError, ValueError):
+        if errors is not None:
+            errors.append(paseo_dir)
+        zs_accounts = None
+    by_real = {}
+    main_entry = None
+    for entry in zs_accounts or []:
+        if entry['kind'] == 'main' and not entry['home']:
+            main_entry = entry
+        elif entry['home']:
             try:
-                zs_accounts = _zerosub_accounts(paseo_dir)
+                by_real[os.path.realpath(entry['home'])] = entry
             except (OSError, ValueError):
-                if errors is not None:
-                    errors.append(paseo_dir)
-                zs_accounts = None
-            by_real = {}
-            main_entry = None
-            for entry in zs_accounts or []:
-                if entry['kind'] == 'main' and not entry['home']:
-                    main_entry = entry
-                elif entry['home']:
-                    try:
-                        by_real[os.path.realpath(entry['home'])] = entry
-                    except (OSError, ValueError):
-                        pass
-            main_home = next((h for h in found if os.path.realpath(Path(h['path']) / '.paseo') == paseo_real), None)
-            if main_home is None and settings.get('paseo_home'):
-                main_home = next((h for h in found if h['kind'] == 'default'), None)
-            if main_home is not None and zs_accounts is not None:
-                main_home['paseo_dir'] = paseo_dir
-                main_home['zerosub_id'] = main_entry['id'] if main_entry else 'antigravity-main'
-                main_home['zerosub_email_key'] = (main_entry or {}).get('email_key')
-            homes_dir = paseo_dir / 'zerosub' / 'homes'
-            try:
-                subdirs = sorted(homes_dir.glob('antigravity-*'))
-            except OSError:
-                subdirs = []
-            for folder in subdirs:
-                if not folder.is_dir() or not SAFE_NAME.match(folder.name):
-                    continue
-                try:
-                    real = os.path.realpath(folder)
-                except (OSError, ValueError):
-                    continue
-                entry = by_real.get(real)
-                found.append(
-                    dict(
-                        path=str(folder),
-                        auth_file=folder / AUTH_RELATIVE,
-                        kind='zerosub',
-                        paseo_dir=paseo_dir,
-                        name=folder.name,
-                        zerosub_id=(entry or {}).get('id') or folder.name,
-                        zerosub_email_key=(entry or {}).get('email_key'),
-                    )
+                pass
+    main_home = next((h for h in found if os.path.realpath(Path(h['path']) / '.paseo') == paseo_real), None)
+    if main_home is None and settings.get('paseo_home'):
+        main_home = next((h for h in found if h['kind'] == 'default'), None)
+    if main_home is not None and zs_accounts is not None:
+        main_home['paseo_dir'] = paseo_dir
+        main_home['zerosub_id'] = main_entry['id'] if main_entry else 'antigravity-main'
+        main_home['zerosub_email_key'] = (main_entry or {}).get('email_key')
+    try:
+        subdirs = sorted((paseo_dir / 'zerosub' / 'homes').glob('antigravity-*'))
+    except OSError:
+        subdirs = []
+    for folder in subdirs:
+        if not folder.is_dir() or not SAFE_NAME.match(folder.name):
+            continue
+        try:
+            real = os.path.realpath(folder)
+        except (OSError, ValueError):
+            continue
+        entry = by_real.get(real)
+        found.append(
+            dict(
+                path=str(folder),
+                auth_file=folder / AUTH_RELATIVE,
+                kind='zerosub',
+                paseo_dir=paseo_dir,
+                name=folder.name,
+                zerosub_id=(entry or {}).get('id') or folder.name,
+                zerosub_email_key=(entry or {}).get('email_key'),
+            )
+        )
+    for real, entry in by_real.items():
+        folder = Path(entry['home'])
+        if not folder.is_absolute() or not SAFE_NAME.match(folder.name) or not folder.is_dir():
+            continue
+        inside = real.startswith(paseo_real + os.sep) or any(
+            real == root or real.startswith(root + os.sep) for root in allowed_roots
+        )
+        if inside:
+            found.append(
+                dict(
+                    path=str(folder),
+                    auth_file=folder / AUTH_RELATIVE,
+                    kind='zerosub',
+                    paseo_dir=paseo_dir,
+                    name=folder.name,
+                    zerosub_id=entry['id'],
+                    zerosub_email_key=entry['email_key'],
                 )
-            for real, entry in by_real.items():
-                folder = Path(entry['home'])
-                if not folder.is_absolute() or not SAFE_NAME.match(folder.name) or not folder.is_dir():
-                    continue
-                inside = real.startswith(paseo_real + os.sep) or any(
-                    real == root or real.startswith(root + os.sep) for root in allowed_roots
-                )
-                if not inside:
-                    continue
-                found.append(
-                    dict(
-                        path=str(folder),
-                        auth_file=folder / AUTH_RELATIVE,
-                        kind='zerosub',
-                        paseo_dir=paseo_dir,
-                        name=folder.name,
-                        zerosub_id=entry['id'],
-                        zerosub_email_key=entry['email_key'],
-                    )
-                )
+            )
+
+
+def _dedupe_homes(found):
     unique = {}
     for home in found:
         try:
@@ -290,6 +291,16 @@ def home_candidates(settings, errors=None):
             if not existing.get('zerosub_email_key') and home.get('zerosub_email_key'):
                 existing['zerosub_email_key'] = home['zerosub_email_key']
     return list(unique.values())
+
+
+def home_candidates(settings, errors=None):
+    """Default home first, then configured, zerosub-managed and Windows homes."""
+    found, configured_linux_roots = _configured_homes(settings)
+    if settings.get('antigravity_discover_homes', True):
+        allowed_roots = [os.path.realpath(r) for r in configured_linux_roots]
+        for paseo_dir in paseo_dirs(settings):
+            _discover_paseo_dir(paseo_dir, settings, found, allowed_roots, errors)
+    return _dedupe_homes(found)
 
 
 _identities = {}

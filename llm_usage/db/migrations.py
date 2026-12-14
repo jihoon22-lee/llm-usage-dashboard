@@ -2,7 +2,7 @@
 
 import sqlite3
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def current_version(c):
@@ -149,6 +149,10 @@ def _v6_compact_aliases(c):
     compact_aliases(c)
 
 
+def _v7_project_ts_index(c):
+    c.execute('CREATE INDEX IF NOT EXISTS events_project_ts ON events(project,ts)')
+
+
 MIGRATIONS = (
     (1, _v1_base_tables),
     (2, _v2_event_columns),
@@ -156,6 +160,7 @@ MIGRATIONS = (
     (4, _v4_subsystem_tables),
     (5, _v5_antigravity_accounts),
     (6, _v6_compact_aliases),
+    (7, _v7_project_ts_index),
 )
 
 

@@ -338,8 +338,42 @@ def resolve(store, settings, limit=None):
     return _resolve(store, settings, limit)[0]
 
 
+def _resolve_session(c, session, since, primary, rules, roots, fallback):
+    routes, evidence, requests = {}, [], {}
+    if session is not None:
+        for ts, key, kind in c.execute(
+            'SELECT ts,account_key,kind FROM claude_evidence WHERE session=? ORDER BY ts', (session,)
+        ):
+            routes.setdefault(key, route_for(key, primary) if primary else FAMILY + ':' + key[:12])
+            evidence.append((ts, routes[key]))
+            if kind.startswith('telemetry:'):
+                requests.setdefault(kind[len('telemetry:') :], set()).add(routes[key])
+    policy = (rules.get(roots.get(session)) if session is not None else None) or fallback
+    where = "route='claude-code' AND session IS ?"
+    args = [session]
+    if since is not None:
+        where += ' AND (ts>=? OR account IS NULL)'
+        args.append(since)
+    else:
+        where += ' AND account IS NULL'
+    where += (
+        " AND NOT EXISTS (SELECT 1 FROM usage_origins o WHERE o.event_id=events.id AND o.source LIKE 'claude-cloud:%')"
+    )
+    updates = []
+    for event_id, ts, current, parent in c.execute(f'SELECT id,ts,account,parent_id FROM events WHERE {where}', args):
+        direct = requests.get(parent or event_id, set())
+        target = (
+            next(iter(direct)) if len(direct) == 1 else UNKNOWN if direct else account_for(ts, evidence, policy, FAMILY)
+        )
+        if target != current:
+            updates.append((target, event_id))
+    c.executemany('UPDATE events SET account=? WHERE id=?', updates)
+    if session is not None:
+        c.execute('DELETE FROM claude_dirty WHERE session=?', (session,))
+    return len(updates)
+
+
 def _resolve(store, settings, limit=None):
-    known = []
     with store.connect() as c:
         known = observed_homes(store, c)
     homes = [inspect(h) for h in home_candidates(settings, known)]
@@ -349,8 +383,6 @@ def _resolve(store, settings, limit=None):
             unbound = store.state(c, 'claude_accounts:folder-repair-unbound')
             if unbound is None:
                 unbound = not store.state(c, 'claude_primary_account')
-                # Binding a newly signed-in default home commits before resolution.
-                # Keep the pre-upgrade condition if a later repair transaction fails.
                 store.save_state(c, 'claude_accounts:folder-repair-unbound', unbound)
         primary = bind_primary(store, c, homes)
     accounts = len({h['key'] for h in homes if h['key']})
@@ -362,7 +394,7 @@ def _resolve(store, settings, limit=None):
             and not c.execute("SELECT 1 FROM events WHERE route='claude-code' AND account IS NULL LIMIT 1").fetchone()
         )
     if idle:
-        return 0, accounts  # nothing pending: no write transaction every few seconds
+        return 0, accounts
     rules = policies(store, settings, homes, primary)
     shared = [p[2] for p in rules.values() if p[0] == 'shared']
     fallback = ('shared', FAMILY, min(shared)) if shared else ('single', FAMILY)
@@ -370,7 +402,6 @@ def _resolve(store, settings, limit=None):
     with store.connect() as c:
         c.execute('BEGIN IMMEDIATE')
         if not store.state(c, 'claude_accounts:cloud-v1'):
-            # Cloud sessions were read with the original account's login only.
             c.execute(
                 """UPDATE events SET account=? WHERE route='claude-code' AND account IS NULL AND id IN
                          (SELECT event_id FROM usage_origins WHERE source LIKE 'claude-cloud:%')""",
@@ -390,46 +421,7 @@ def _resolve(store, settings, limit=None):
         ):
             work.setdefault(session, None)
         for session, since in list(work.items())[:limit]:
-            routes = {}
-            evidence = []
-            requests = {}
-            if session is not None:
-                for ts, key, kind in c.execute(
-                    'SELECT ts,account_key,kind FROM claude_evidence WHERE session=? ORDER BY ts', (session,)
-                ):
-                    routes.setdefault(key, route_for(key, primary) if primary else FAMILY + ':' + key[:12])
-                    evidence.append((ts, routes[key]))
-                    if kind.startswith('telemetry:'):
-                        requests.setdefault(kind[len('telemetry:') :], set()).add(routes[key])
-            policy = rules.get(roots.get(session)) if session is not None else None
-            policy = policy or fallback
-            where = "route='claude-code' AND session IS ?"
-            args = [session]
-            if since is not None:
-                where += ' AND (ts>=? OR account IS NULL)'
-                args.append(since)
-            else:
-                where += ' AND account IS NULL'
-            # A cloud copy was assigned by the account that read it.
-            where += " AND NOT EXISTS (SELECT 1 FROM usage_origins o WHERE o.event_id=events.id AND o.source LIKE 'claude-cloud:%')"
-            updates = []
-            for event_id, ts, current, parent in c.execute(
-                f'SELECT id,ts,account,parent_id FROM events WHERE {where}', args
-            ).fetchall():
-                direct = requests.get(parent or event_id, set())
-                target = (
-                    next(iter(direct))
-                    if len(direct) == 1
-                    else UNKNOWN
-                    if direct
-                    else account_for(ts, evidence, policy, FAMILY)
-                )
-                if target != current:
-                    updates.append((target, event_id))
-            c.executemany('UPDATE events SET account=? WHERE id=?', updates)
-            changed += len(updates)
-            if session is not None:
-                c.execute('DELETE FROM claude_dirty WHERE session=?', (session,))
+            changed += _resolve_session(c, session, since, primary, rules, roots, fallback)
         if time.time() - (store.state(c, 'claude_evidence:pruned', 0) or 0) >= 3600:
             c.execute('DELETE FROM claude_evidence WHERE ts<?', (time.time() - RETENTION,))
             store.save_state(c, 'claude_evidence:pruned', time.time())

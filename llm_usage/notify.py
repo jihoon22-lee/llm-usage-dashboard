@@ -582,14 +582,41 @@ def recent_log(store):
         return list(reversed(store.state(c, LOG_KEY, []) or []))
 
 
-def deliver(store, notify, messages, now):
-    """Send what the settings enable; hold it during quiet hours or after a failed send.
+def _dispatch_queue(notify, queue, now):
+    failures, sent, retry, log = {}, [], [], []
+    channels = configured(notify)
+    for message in queue:
+        late = 'parts' not in message and message['ts'] < now
+        errors = send(notify, message['title'], message['body'] + (f" · {_when(message['ts'])} 발생" if late else ''))
+        failures.update(errors)
+        parts = message.get('parts') or [message]
+        if errors and len(errors) == len(channels):
+            retry.extend({**part, 'attempts': part['attempts'] + 1} for part in parts)
+            log.append(
+                dict(
+                    ts=now,
+                    kind=message['kind'],
+                    title=message['title'],
+                    status='failed',
+                    error=' · '.join(f'{k} {v}' for k, v in sorted(errors.items())),
+                )
+            )
+        else:
+            sent += [(m['kind'], m['title'], m['body']) for m in parts]
+            log.append(
+                dict(
+                    ts=now,
+                    kind=message['kind'],
+                    title=message['title'],
+                    status='resent' if message['attempts'] or message['ts'] < now else 'sent',
+                    channels=[ch for ch in channels if ch not in errors],
+                )
+            )
+    return failures, sent, retry, log
 
-    Held messages wait in an outbox (persisted state) and go out on the first evaluation
-    outside quiet hours; several are combined into one digest. A message whose every
-    channel failed is retried each evaluation until it expires. The outcome is recorded
-    as the '외부 알림' source and in a short history, without any channel secret."""
-    # A message may carry when it stops being true (until); a held one is dropped then.
+
+def deliver(store, notify, messages, now):
+    """Send what the settings enable; hold it during quiet hours or after a failed send."""
     sending = [
         dict(kind=k, title=t, body=b, ts=now, attempts=0, **({'until': rest[0]} if rest else {}))
         for k, t, b, *rest in messages
@@ -613,16 +640,12 @@ def deliver(store, notify, messages, now):
             store.save_state(c, OUTBOX_KEY, fresh + sending)
             _log(c, store, log)
             return []
-        # What is about to be sent stays in the outbox until its outcome is written: a
-        # collector stopped in between sends it again at its next start instead of losing it.
         pending = fresh + sending
         store.save_state(c, OUTBOX_KEY, pending)
         _log(c, store, log)
     queue = fresh + sending
     if not queue:
         return []
-    # A weekly report's or daily summary's body is its content, so it is sent whole instead
-    # of as a digest line.
     held = [m for m in fresh if m['attempts'] == 0 and m['kind'] not in ('report', 'daily')]
     if len(held) > DIGEST_OVER:
         digest = dict(
@@ -634,41 +657,8 @@ def deliver(store, notify, messages, now):
             parts=held,
         )
         queue = [digest] + [m for m in queue if m not in held]
-    failures = {}
-    sent = []
-    retry = []
-    log = []
-    for message in queue:
-        # A held or retried message says when it happened: the situation may have changed since.
-        late = 'parts' not in message and message['ts'] < now
-        errors = send(notify, message['title'], message['body'] + (f" · {_when(message['ts'])} 발생" if late else ''))
-        failures.update(errors)
-        parts = message.get('parts') or [message]
-        if errors and len(errors) == len(configured(notify)):
-            for part in parts:
-                retry.append({**part, 'attempts': part['attempts'] + 1})
-            log.append(
-                dict(
-                    ts=now,
-                    kind=message['kind'],
-                    title=message['title'],
-                    status='failed',
-                    error=' · '.join(f'{k} {v}' for k, v in sorted(errors.items())),
-                )
-            )
-        else:
-            sent += [(m['kind'], m['title'], m['body']) for m in parts]
-            log.append(
-                dict(
-                    ts=now,
-                    kind=message['kind'],
-                    title=message['title'],
-                    status='resent' if message['attempts'] or message['ts'] < now else 'sent',
-                    channels=[ch for ch in configured(notify) if ch not in errors],
-                )
-            )
+    failures, sent, retry, log = _dispatch_queue(notify, queue, now)
     with store.connect() as c:
-        # Another evaluation may not run in between, but keep anything queued meanwhile.
         queued = [m for m in (store.state(c, OUTBOX_KEY, []) or []) if m not in pending]
         store.save_state(c, OUTBOX_KEY, queued + retry)
         _log(c, store, log)

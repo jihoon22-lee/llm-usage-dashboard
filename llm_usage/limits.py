@@ -269,53 +269,31 @@ def poll_slow_sources(store, settings, *, claude_accounts=None, poll_codex_threa
                 log_exception('poll_slow_sources', exc)
 
 
-def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
-    from concurrent.futures import ThreadPoolExecutor
-
+def _build_poll_tasks(store, settings, ended, target_set, manual):
+    from .antigravity_accounts import accounts as antigravity_contexts, is_antigravity, suffix as agy_suffix
     from .claude_accounts import is_claude, suffix
-    from .config import ended_routes
-
-    target_set = set(targets) if targets is not None else None
 
     def _want(name):
         return target_set is None or name in target_set
 
-    ended = ended_routes(settings)
-    # Ended Claude accounts, discoverable now or not: their sources (and status line) end.
+    active_claude = []
     if _want('claude-code'):
         for route in sorted(r for r in ended if is_claude(r)):
             mark_ended(store, route, *(name + suffix(route) for name in CLAUDE_SOURCES))
-    active_claude = []
-    if _want('claude-code'):
-        for account in claude_contexts(store, settings):
-            # An account seen only through a home whose login is never read (Windows).
-            if account is not None and not account.get('home'):
-                continue
-            route = (account or {}).get('route', 'claude-code')
-            if route in ended:
-                continue
-            active_claude.append(account)
-
+        active_claude = [
+            acct
+            for acct in claude_contexts(store, settings)
+            if (acct is None or acct.get('home')) and (acct or {}).get('route', 'claude-code') not in ended
+        ]
     tasks = []
     if active_claude:
-
-        def _poll_all_claude():
-            for account in active_claude:
-                _poll_claude_account_fast(store, settings, account)
-
-        tasks.append(('claude', _poll_all_claude))
+        tasks.append(('claude', lambda: [_poll_claude_account_fast(store, settings, a) for a in active_claude]))
     if _want('devin'):
         if 'devin' in ended:
             mark_ended(store, 'devin')
         else:
             tasks.append(('devin', lambda: poll_devin(store, settings)))
     if _want('antigravity'):
-        from .antigravity_accounts import (
-            accounts as antigravity_contexts,
-            is_antigravity,
-            suffix as agy_suffix,
-        )
-
         for route in sorted(r for r in ended if is_antigravity(r)):
             mark_ended(
                 store,
@@ -330,7 +308,6 @@ def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
             def _poll_antigravity():
                 if active_agy:
                     poll_antigravity_zerosub(store, settings, contexts=active_agy)
-                    # After the cache read: it runs only when that left a window unread.
                     poll_antigravity_cli(store, settings, contexts=active_agy)
                 if 'antigravity' not in ended:
                     poll_antigravity_app(store, settings)
@@ -343,7 +320,16 @@ def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
             mark_ended(store, route, *(('codex-account-usage', 'codex-thread-usage') if route == 'codex' else ()))
         else:
             tasks.append((route, lambda r=route: _poll_codex_or_opencode(store, settings, r, manual=manual)))
+    return tasks, active_claude
 
+
+def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .config import ended_routes
+
+    target_set = set(targets) if targets is not None else None
+    tasks, active_claude = _build_poll_tasks(store, settings, ended_routes(settings), target_set, manual)
     codex_thread_ready = False
     if tasks:
         with ThreadPoolExecutor(max_workers=min(6, len(tasks))) as pool:

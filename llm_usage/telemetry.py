@@ -170,6 +170,70 @@ def resolve(store, c):
     return resolved
 
 
+def _parse_telemetry_record(v, record, route, now):
+    model = v.get('model')
+    rid = v.get('request_id') or v.get('response_id')
+    mid = v.get('message.id')
+    sid = v.get('session.id') or v.get('conversation_id')
+    if not model or not SAFE.fullmatch(model) or not (rid or mid):
+        raise ValueError('identity required')
+    if any(x is not None and (not isinstance(x, str) or not SAFE.fullmatch(x)) for x in (rid, mid, sid)):
+        raise ValueError('invalid identity')
+    ts = int(record['timeUnixNano']) / 1e9
+    if not math.isfinite(ts) or not 0 < ts <= now + 60:
+        raise ValueError('invalid time')
+    inp = integer(v, 'input_tokens', 'input_token_count')
+    out = integer(v, 'output_tokens', 'output_token_count')
+    cache = integer(v, 'cache_read_tokens', 'cached_input_tokens', 'cached_input_token_count')
+    write = integer(v, 'cache_creation_tokens', 'cache_write_input_tokens')
+    write_observed = write is not None
+    if write is None and route == 'codex':
+        write = 0
+    if any(x is None for x in (inp, out, cache, write)):
+        raise ValueError('incomplete usage')
+    if route == 'codex':
+        if cache + write > inp:
+            raise ValueError('invalid cached input')
+        inp -= cache + write
+    parts = dict(uncached_input=inp, cached_input=cache, output=out, cache_creation=write)
+    if route == 'codex':
+        parts['_write_observed'] = write_observed
+    else:
+        parts['cache_creation_unknown'] = write
+        owner = claude_identity(v)
+        if owner:
+            parts['_account_key'] = owner
+    reasoning = integer(v, 'reasoning_output_tokens', 'thinking_tokens')
+    if reasoning is not None:
+        if reasoning > out:
+            raise ValueError('reasoning exceeds output')
+        parts.update(reasoning=reasoning, reasoning_observed=1)
+    return model, rid, mid, sid, ts, parts
+
+
+def _store_telemetry_record(store, c, route, v, model, rid, mid, sid, ts, parts):
+    key = identity('telemetry', route, rid or mid)
+    if mid and route == 'claude-code':
+        event_id = identity(route, mid)
+        account = attribute_request(store, c, event_id, parts.get('_account_key'), ts, sid)
+        store.event(c, event_id, ts, 'Anthropic', route, model, parts, session=sid, account=account)
+        aliases(c, route, event_id, rid, mid, v.get('message.uuid'))
+        link(c, 'claude:' + str(sid), event_id, 'telemetry', 'final')
+        return
+    pending = c.execute('SELECT parts FROM telemetry_pending WHERE id=?', (key,)).fetchone()
+    if (
+        pending
+        and parts.get('_account_key')
+        and json.loads(pending[0]).get('_account_key') not in (None, parts['_account_key'])
+    ):
+        store.import_error(c, 'telemetry', key, 'AccountConflict')
+        raise ValueError('conflicting pending identity')
+    c.execute(
+        'INSERT OR REPLACE INTO telemetry_pending VALUES (?,?,?,?,?,?,?)',
+        (key, route, ts, sid, model, identity(rid or mid), json.dumps(parts)),
+    )
+
+
 def ingest(store, data, now=None):
     now = now or time.time()
     accepted = ignored = invalid = 0
@@ -188,69 +252,8 @@ def ingest(store, data, now=None):
                         ignored += 1
                         continue
                     try:
-                        model = v.get('model')
-                        rid = v.get('request_id') or v.get('response_id')
-                        mid = v.get('message.id')
-                        sid = v.get('session.id') or v.get('conversation_id')
-                        if not model or not SAFE.fullmatch(model) or not (rid or mid):
-                            raise ValueError('identity required')
-                        if any(
-                            x is not None and (not isinstance(x, str) or not SAFE.fullmatch(x)) for x in (rid, mid, sid)
-                        ):
-                            raise ValueError('invalid identity')
-                        ts = int(record['timeUnixNano']) / 1e9
-                        if not math.isfinite(ts) or not 0 < ts <= now + 60:
-                            raise ValueError('invalid time')
-                        inp = integer(v, 'input_tokens', 'input_token_count')
-                        out = integer(v, 'output_tokens', 'output_token_count')
-                        cache = integer(v, 'cache_read_tokens', 'cached_input_tokens', 'cached_input_token_count')
-                        write = integer(v, 'cache_creation_tokens', 'cache_write_input_tokens')
-                        write_observed = write is not None
-                        # Missing breakdowns are not fabricated. Codex does not
-                        # report cache writes in its standard completed event.
-                        if write is None and route == 'codex':
-                            write = 0
-                        if any(x is None for x in (inp, out, cache, write)):
-                            raise ValueError('incomplete usage')
-                        if route == 'codex':
-                            if cache + write > inp:
-                                raise ValueError('invalid cached input')
-                            inp -= cache + write
-                        parts = dict(uncached_input=inp, cached_input=cache, output=out, cache_creation=write)
-                        if route == 'codex':
-                            parts['_write_observed'] = write_observed
-                        else:
-                            parts['cache_creation_unknown'] = write
-                            owner = claude_identity(v)
-                            if owner:
-                                parts['_account_key'] = owner
-                        reasoning = integer(v, 'reasoning_output_tokens', 'thinking_tokens')
-                        if reasoning is not None:
-                            if reasoning > out:
-                                raise ValueError('reasoning exceeds output')
-                            parts.update(reasoning=reasoning, reasoning_observed=1)
-                        key = identity('telemetry', route, rid or mid)
-                        if mid and route == 'claude-code':
-                            event_id = identity(route, mid)
-                            # A message id is the same canonical identity used by
-                            # the local and cloud parsers, even when telemetry wins the race.
-                            account = attribute_request(store, c, event_id, parts.get('_account_key'), ts, sid)
-                            store.event(c, event_id, ts, 'Anthropic', route, model, parts, session=sid, account=account)
-                            aliases(c, route, event_id, rid, mid, v.get('message.uuid'))
-                            link(c, 'claude:' + str(sid), event_id, 'telemetry', 'final')
-                        else:
-                            pending = c.execute('SELECT parts FROM telemetry_pending WHERE id=?', (key,)).fetchone()
-                            if (
-                                pending
-                                and parts.get('_account_key')
-                                and json.loads(pending[0]).get('_account_key') not in (None, parts['_account_key'])
-                            ):
-                                store.import_error(c, 'telemetry', key, 'AccountConflict')
-                                raise ValueError('conflicting pending identity')
-                            c.execute(
-                                'INSERT OR REPLACE INTO telemetry_pending VALUES (?,?,?,?,?,?,?)',
-                                (key, route, ts, sid, model, identity(rid or mid), json.dumps(parts)),
-                            )
+                        model, rid, mid, sid, ts, parts = _parse_telemetry_record(v, record, route, now)
+                        _store_telemetry_record(store, c, route, v, model, rid, mid, sid, ts, parts)
                         accepted += 1
                     except (ValueError, TypeError, KeyError, OverflowError):
                         invalid += 1

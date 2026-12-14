@@ -46,7 +46,8 @@ class AliasMigrationTests(Base):
     def test_a_new_database_starts_with_the_compact_table(self):
         store = Store(self.path)
         with store.connect() as c:
-            self.assertEqual((current_version(c), SCHEMA_VERSION), (6, 6))
+            self.assertEqual(current_version(c), SCHEMA_VERSION)
+            self.assertGreaterEqual(SCHEMA_VERSION, 6)
             columns = {row[1]: row[2] for row in c.execute('PRAGMA table_info(usage_aliases)')}
             definition = c.execute("SELECT sql FROM sqlite_master WHERE name='usage_aliases'").fetchone()[0]
         self.assertEqual(columns, dict(route='TEXT', alias='BLOB', event_id='BLOB'))
@@ -71,7 +72,7 @@ class AliasMigrationTests(Base):
         store = Store(self.path)
         self.assertEqual(sorted(stored(self.path)), sorted((route, 'blob', 32, 'blob', 32) for route, _, _ in good))
         with store.connect() as c:
-            self.assertEqual(current_version(c), 6)
+            self.assertEqual(current_version(c), SCHEMA_VERSION)
             for route, alias, event in good:
                 self.assertEqual(find_alias(c, route, alias), event)
             self.assertIsNone(find_alias(c, 'codex', identity('m1')))
@@ -115,7 +116,7 @@ class AliasMigrationTests(Base):
         with Store(self.path).connect() as c:
             self.assertEqual(c.execute('SELECT COUNT(*) FROM usage_aliases').fetchone()[0], len(rows))
             self.assertEqual(find_alias(c, *rows[-1][:2]), rows[-1][2])
-            self.assertEqual(current_version(c), 6)
+            self.assertEqual(current_version(c), SCHEMA_VERSION)
 
     def test_a_failed_conversion_keeps_the_old_table(self):
         Store(self.path)

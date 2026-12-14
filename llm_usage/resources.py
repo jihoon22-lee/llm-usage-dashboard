@@ -681,67 +681,44 @@ def write_manual(store, body, rid=None, delete=False):
         return dict(id=rid, revision=revision)
 
 
-def inventory(c, now, sources):
-    owners = {r['route']: dict(r) for r in c.execute('SELECT * FROM resource_accounts')}
-    result = []
-    for stored in c.execute('SELECT * FROM resource_items ORDER BY route,origin,id'):
-        row = dict(stored)
-        data = json.loads(row.pop('data'))
-        row.update(data)
-        owner = owners.get(row['route'])
-        independent = row['origin'] == 'manual' and row.get('account_scope') == 'independent'
-        active = independent or (
-            (row['account_key'] == owner['account_key'] and row.get('epoch') == owner['epoch'])
-            if owner
-            else row['account_key'] is None
+def _item_status(row, active, observed, source, now):
+    if not active:
+        return 'previous_account'
+    if row.get('expires') and row['expires'] <= now and not row.get('expiry_is_partial'):
+        return 'expired'
+    if observed > now + SKEW or now - observed > row['ttl']:
+        return 'stale'
+    if row.get('observation') in ('unavailable', 'conflict'):
+        return row['observation']
+    if source.get('status') in ('error', 'unavailable', 'ended') and source.get('checked', 0) >= row['checked']:
+        return 'error' if source['status'] == 'error' else 'unavailable'
+    if row.get('expires') and row['expires'] <= now:
+        return 'stale'
+    return 'manual' if row['origin'] == 'manual' else 'fresh'
+
+
+def _burn_rate(c, row, owner, now):
+    if not (row['status'] == 'fresh' and row.get('period_reset') and row['period_reset'] > now):
+        return None
+    history = [
+        dict(p)
+        for p in c.execute(
+            'SELECT * FROM resource_history WHERE id=? AND checked>=? AND checked<=? ORDER BY checked',
+            (row['id'], max(now - 3600, (owner or {}).get('since', 0)), now),
         )
-        row.pop('creation_fingerprint', None)
-        row['active_account'] = active
-        row['identity_verified'] = row['account_key'] is not None
-        polled = row.get('source') in ('codex', 'claude-oauth') or str(row.get('source') or '').startswith(
-            'claude-oauth:'
-        )
-        row['ttl'] = MANUAL_TTL if row['origin'] == 'manual' else 600 if polled else AUTO_TTL
-        row['status'] = 'manual' if row['origin'] == 'manual' else 'fresh'
-        observed = row.get('value_checked') or row['checked']
-        source = sources.get(row.get('source'), {})
-        if not active:
-            row['status'] = 'previous_account'
-        elif row.get('expires') and row['expires'] <= now and not row.get('expiry_is_partial'):
-            row['status'] = 'expired'
-        elif observed > now + SKEW or now - observed > row['ttl']:
-            row['status'] = 'stale'
-        elif row.get('observation') in ('unavailable', 'conflict'):
-            row['status'] = row['observation']
-        elif source.get('status') in ('error', 'unavailable', 'ended') and source.get('checked', 0) >= row['checked']:
-            row['status'] = 'error' if source['status'] == 'error' else 'unavailable'
-        elif row.get('expires') and row['expires'] <= now:
-            row['status'] = 'stale'  # next expiry may cover only part of a balance
-        row['check_url'] = SOURCE_LINKS.get(family(row['route']))
-        row['rate_per_hour'] = None
-        # Only an explicit cumulative spending counter in the same provider period
-        # can establish credit burn. Balance deltas cannot distinguish purchases.
-        if row['status'] == 'fresh' and row.get('period_reset') and row['period_reset'] > now:
-            history = [
-                dict(p)
-                for p in c.execute(
-                    'SELECT * FROM resource_history WHERE id=? AND checked>=? AND checked<=? ORDER BY checked',
-                    (row['id'], max(now - 3600, (owner or {}).get('since', 0)), now),
-                )
-            ]
-            if len(history) >= 3 and history[-1]['checked'] - history[0]['checked'] >= 900:
-                valid = all(p['spent'] is not None and p['period_reset'] == row['period_reset'] for p in history)
-                valid &= all(
-                    0 < b['checked'] - a['checked'] <= 600 and b['spent'] >= a['spent']
-                    for a, b in zip(history, history[1:])
-                )
-                if valid:
-                    row['rate_per_hour'] = (
-                        (history[-1]['spent'] - history[0]['spent'])
-                        * 3600
-                        / (history[-1]['checked'] - history[0]['checked'])
-                    )
-        result.append(row)
+    ]
+    if len(history) < 3 or history[-1]['checked'] - history[0]['checked'] < 900:
+        return None
+    valid = all(p['spent'] is not None and p['period_reset'] == row['period_reset'] for p in history)
+    valid &= all(
+        0 < b['checked'] - a['checked'] <= 600 and b['spent'] >= a['spent'] for a, b in zip(history, history[1:])
+    )
+    if not valid:
+        return None
+    return (history[-1]['spent'] - history[0]['spent']) * 3600 / (history[-1]['checked'] - history[0]['checked'])
+
+
+def _attach_inventory_relations(result):
     auto = {r['id']: r for r in result if r['origin'] == 'auto'}
     for row in result:
         target = auto.get(row.get('linked_id'))
@@ -770,9 +747,36 @@ def inventory(c, now, sources):
                     k: allowance.get(k) for k in ('enabled', 'spend_remaining', 'spend_unlimited', 'checked', 'ttl')
                 }
                 if allowance.get('unit') != row.get('unit'):
-                    # An explicit disabled flag still applies. Money from an
-                    # unverified or different unit cannot label this balance.
                     row['usage_conditions']['spend_remaining'] = None
+
+
+def inventory(c, now, sources):
+    owners = {r['route']: dict(r) for r in c.execute('SELECT * FROM resource_accounts')}
+    result = []
+    for stored in c.execute('SELECT * FROM resource_items ORDER BY route,origin,id'):
+        row = dict(stored)
+        row.update(json.loads(row.pop('data')))
+        owner = owners.get(row['route'])
+        independent = row['origin'] == 'manual' and row.get('account_scope') == 'independent'
+        active = independent or (
+            (row['account_key'] == owner['account_key'] and row.get('epoch') == owner['epoch'])
+            if owner
+            else row['account_key'] is None
+        )
+        row.pop('creation_fingerprint', None)
+        row['active_account'] = active
+        row['identity_verified'] = row['account_key'] is not None
+        polled = row.get('source') in ('codex', 'claude-oauth') or str(row.get('source') or '').startswith(
+            'claude-oauth:'
+        )
+        row['ttl'] = MANUAL_TTL if row['origin'] == 'manual' else 600 if polled else AUTO_TTL
+        observed = row.get('value_checked') or row['checked']
+        source = sources.get(row.get('source'), {})
+        row['status'] = _item_status(row, active, observed, source, now)
+        row['check_url'] = SOURCE_LINKS.get(family(row['route']))
+        row['rate_per_hour'] = _burn_rate(c, row, owner, now)
+        result.append(row)
+    _attach_inventory_relations(result)
     return dict(
         items=result,
         accounts=[dict(route=r, verified=bool(a['account_key']), epoch=a['epoch']) for r, a in owners.items()],

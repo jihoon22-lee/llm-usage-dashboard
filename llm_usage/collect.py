@@ -152,6 +152,96 @@ def file_parser_version(route):
     return 5 if route in ('claude-code', 'aside') else PARSER_VERSION
 
 
+def _parse_codex_line(store, c, typ, d, p, state):
+    if typ == 'session_meta' and not state.get('session'):
+        state['session'] = p.get('id') or p.get('session_id')
+        state['provider'] = p.get('model_provider') or 'openai'
+        state['project'] = project_label(p.get('cwd'))
+        state['agent_kind'] = _codex_kind(p)
+        creator = p.get('creator_account_id')
+        if isinstance(creator, str) and re.fullmatch(r'[A-Za-z0-9-]{1,100}', creator):
+            state['account'] = 'codex-account:' + identity(creator)
+        if p.get('forked_from_id'):
+            state['fork_started'] = stamp(p.get('timestamp') or d.get('timestamp'))
+        return
+    if typ == 'turn_context':
+        if (
+            not state.get('fork_started')
+            or (stamp(d.get('timestamp')) or state['fork_started']) >= state['fork_started']
+        ):
+            state['has_turn_context'] = True
+            if p.get('model'):
+                state['model'] = p['model']
+            if state.get('session') and store.turn_effort(
+                c, state['session'], stamp(d.get('timestamp')), p.get('effort') or p.get('reasoning_effort')
+            ):
+                state['_effort'] = True
+        return
+    if typ == 'token_usage_record':
+        _parse_codex_record(store, c, d, p, state)
+    elif typ == 'event_msg' and p.get('type') == 'token_count':
+        _parse_codex_token_count(store, c, d, p, state)
+
+
+def _codex_route_provider(state):
+    route_name = 'codex' if state.get('provider', 'openai') == 'openai' else 'codex:' + state['provider']
+    provider = model_provider(state.get('model', ''))
+    if provider == 'Unknown' and state.get('provider') == 'openai':
+        provider = 'OpenAI'
+    return route_name, provider
+
+
+def _parse_codex_record(store, c, d, p, state):
+    ts = stamp(d.get('timestamp'))
+    if not state.get('session') or not ts:
+        return
+    if state.get('fork_started') and (ts < state['fork_started'] or not state.get('has_turn_context')):
+        return
+    route_name, provider = _codex_route_provider(state)
+    from .codex_usage import record
+
+    record(store, c, p, ts, state, provider, route_name)
+
+
+def _parse_codex_token_count(store, c, d, p, state):
+    ts = stamp(d.get('timestamp'))
+    if p.get('rate_limits') and ts:
+        codex_limits(store, c, p['rate_limits'], ts, 'codex-local')
+    usage = (p.get('info') or {}).get('total_token_usage')
+    if not usage or not state.get('session') or not ts:
+        return
+    if state.get('fork_started') and (ts < state['fork_started'] or not state.get('has_turn_context')):
+        changed = store.discard_codex_point(c, state['session'], ts, usage)
+        if changed:
+            state['_dirty'] = changed
+        return
+    route_name, provider = _codex_route_provider(state)
+    changed = store.codex_point(
+        c,
+        state['session'],
+        ts,
+        provider,
+        route_name,
+        state.get('model'),
+        usage,
+        p['info'].get('last_token_usage') or usage,
+    )
+    if changed:
+        state['_dirty'] = changed
+    from .codex_usage import bind_pending
+
+    keys = (
+        'input_tokens',
+        'cached_input_tokens',
+        'output_tokens',
+        'cache_write_input_tokens',
+        'reasoning_output_tokens',
+    )
+    bind_pending(
+        c, state, identity('codex-point', state['session'], ts, [max(0, int(usage.get(k) or 0)) for k in keys])
+    )
+
+
 def parse_line(store, c, route, d, state):
     if route == 'aside':
         from .aside import ingest_line
@@ -161,82 +251,7 @@ def parse_line(store, c, route, d, state):
     typ = d.get('type')
     p = d.get('payload', {})
     if route == 'codex':
-        if typ == 'session_meta' and not state.get('session'):
-            # Fork rollouts embed a second, parent session_meta. The first ID owns this file.
-            state['session'] = p.get('id') or p.get('session_id')
-            state['provider'] = p.get('model_provider') or 'openai'
-            state['project'] = project_label(p.get('cwd'))
-            state['agent_kind'] = _codex_kind(p)
-            creator = p.get('creator_account_id')
-            if isinstance(creator, str) and re.fullmatch(r'[A-Za-z0-9-]{1,100}', creator):
-                state['account'] = 'codex-account:' + identity(creator)
-            if p.get('forked_from_id'):
-                state['fork_started'] = stamp(p.get('timestamp') or d.get('timestamp'))
-        elif typ == 'turn_context':
-            if (
-                not state.get('fork_started')
-                or (stamp(d.get('timestamp')) or state['fork_started']) >= state['fork_started']
-            ):
-                state['has_turn_context'] = True
-                if p.get('model'):
-                    state['model'] = p['model']
-                if state.get('session') and store.turn_effort(
-                    c, state['session'], stamp(d.get('timestamp')), p.get('effort') or p.get('reasoning_effort')
-                ):
-                    state['_effort'] = True
-        elif typ == 'token_usage_record':
-            ts = stamp(d.get('timestamp'))
-            if not state.get('session') or not ts:
-                return
-            if state.get('fork_started') and (ts < state['fork_started'] or not state.get('has_turn_context')):
-                return
-            route_name = 'codex' if state.get('provider', 'openai') == 'openai' else 'codex:' + state['provider']
-            provider = model_provider(state.get('model', ''))
-            if provider == 'Unknown' and state.get('provider') == 'openai':
-                provider = 'OpenAI'
-            from .codex_usage import record
-
-            record(store, c, p, ts, state, provider, route_name)
-        elif typ == 'event_msg' and p.get('type') == 'token_count':
-            ts = stamp(d.get('timestamp'))
-            if p.get('rate_limits') and ts:
-                codex_limits(store, c, p['rate_limits'], ts, 'codex-local')
-            usage = (p.get('info') or {}).get('total_token_usage')
-            if not usage or not state.get('session') or not ts:
-                return
-            if state.get('fork_started') and (ts < state['fork_started'] or not state.get('has_turn_context')):
-                changed = store.discard_codex_point(c, state['session'], ts, usage)
-                if changed:
-                    state['_dirty'] = changed
-                return
-            route_name = 'codex' if state.get('provider', 'openai') == 'openai' else 'codex:' + state['provider']
-            provider = model_provider(state.get('model', ''))
-            if provider == 'Unknown' and state.get('provider') == 'openai':
-                provider = 'OpenAI'
-            changed = store.codex_point(
-                c,
-                state['session'],
-                ts,
-                provider,
-                route_name,
-                state.get('model'),
-                usage,
-                p['info'].get('last_token_usage') or usage,
-            )
-            if changed:
-                state['_dirty'] = changed
-            from .codex_usage import bind_pending
-
-            keys = (
-                'input_tokens',
-                'cached_input_tokens',
-                'output_tokens',
-                'cache_write_input_tokens',
-                'reasoning_output_tokens',
-            )
-            bind_pending(
-                c, state, identity('codex-point', state['session'], ts, [max(0, int(usage.get(k) or 0)) for k in keys])
-            )
+        _parse_codex_line(store, c, typ, d, p, state)
     elif typ == 'assistant':
         from .claude_usage import ingest_message
 
@@ -581,9 +596,168 @@ def complete_refresh(store, c, request, requested_at, targets):
         store.save_state(c, 'refresh_targets', None)
 
 
+def _run_local_pass(store, settings, current_settings, now):
+    from .aside import attribute as attribute_aside
+    from .claude_attribution import refresh as attribute_accounts
+    from .telemetry import resolve
+
+    with store.connect() as c:
+        store.save_state(c, 'collector', dict(status='collecting', started=now, checked=now))
+    if prepare_normalization(store, settings):
+        backfill_attribution(store, settings)
+        collect_local(store, settings)
+        with store.connect() as c:
+            resolve(store, c)
+        attribute_aside(store, current_settings)
+        attribute_accounts(store, current_settings, evidence=False)
+    return time.time()
+
+
+def _run_post_poll_jobs(store, settings):
+    from .config import account_names, ended_routes
+    from .daily import ensure_daily
+    from .monthly import ensure_months
+    from .notify import deliver, evaluate as notify_evaluate, record_failure as notify_failure
+    from .pricing import load_pricing
+    from .reconciliation import held
+    from .reports import ensure_report, summary as report_summary
+    from .signals import usage_spike
+
+    current = time.time()
+    local = with_local(settings)
+    try:
+        with store.connect() as c:
+            spike = usage_spike(c, current)
+            sources = [dict(r) for r in c.execute('SELECT name,status,detail FROM sources')]
+            month = store.project_month(c, current, load_pricing(local), project_aliases=local.get('project_aliases'))
+        notify_evaluate(
+            store,
+            local.get('notify'),
+            current,
+            store.limits(current, ended_routes(local), account_names(local)),
+            spike,
+            sources,
+            month,
+            local.get('project_budgets'),
+        )
+    except Exception as exc:
+        log_exception('notify_evaluate', exc)
+        notify_failure(store, exc)
+    with held():
+        try:
+            weekly = ensure_report(store, current, load_pricing(local))
+            if weekly:
+                deliver(
+                    store,
+                    local.get('notify'),
+                    [
+                        (
+                            'report',
+                            f"주간 리포트 {weekly['start']} ~ {weekly['end']}",
+                            report_summary(weekly, local.get('residual_label'), account_names(local)),
+                        )
+                    ],
+                    current,
+                )
+        except Exception as exc:
+            log_exception('weekly report', exc)
+            notify_failure(store, exc, '주간 리포트 생성')
+        try:
+            ensure_daily(
+                store,
+                local.get('notify'),
+                current,
+                load_pricing(local),
+                local.get('project_aliases'),
+                account_names(local),
+            )
+        except Exception as exc:
+            log_exception('daily summary', exc)
+            notify_failure(store, exc, '일일 요약 생성')
+        try:
+            ensure_months(
+                store,
+                current,
+                load_pricing(local),
+                local.get('subscription_prices'),
+                local.get('ended_subscriptions'),
+                local.get('subscription_price_history'),
+            )
+        except Exception as exc:
+            log_exception('monthly report', exc)
+            notify_failure(store, exc, '월 정산 생성')
+
+
+def _run_limits_pass(
+    store, settings, current_settings, once, manual, request, requested_at, refresh_targets, provider_targets
+):
+    from .codex_activity_collect import collect as collect_activity
+    from .limits import poll_slow_sources
+
+    fast_manual = manual and not once
+    poll_kwargs = dict(manual=manual, include_slow=not fast_manual)
+    if provider_targets is not None:
+        poll_kwargs['targets'] = provider_targets
+    poll_meta = poll_limits(store, current_settings, **poll_kwargs) or {}
+    manual_acked = False
+    if fast_manual:
+        with store.connect() as c:
+            complete_refresh(store, c, request, requested_at, refresh_targets)
+        manual_acked = True
+        poll_slow_sources(
+            store,
+            current_settings,
+            claude_accounts=poll_meta.get('claude_accounts'),
+            poll_codex_threads=bool(poll_meta.get('codex_thread_ready')),
+        )
+    if provider_targets is None or 'codex' in provider_targets:
+        collect_activity(store, current_settings)
+    polled_all = provider_targets is None
+    if polled_all:
+        poll_provider_status(store, current_settings)
+    if current_settings.get('statusline_summary'):
+        write_summaries(store, current_settings)
+    report_local_settings(store, settings)
+    check_hook_versions(store, current_settings)
+    if not once:
+        _run_post_poll_jobs(store, settings)
+    return manual_acked, polled_all
+
+
+def _run_daily_verify(store, settings):
+    from .backup import error_text
+    from .reconcile_job import ReconcileFailed, run_reconcile
+    from .verify import VERIFY_FORMAT, failed
+
+    try:
+        result = run_reconcile(settings['database'], settings, ping=lambda: keep_alive(store))
+        sections = {
+            section: {k: v for k, v in counts.items() if k != 'mismatch_samples'} for section, counts in result.items()
+        }
+        rollup_ok = store.rollup_matches()
+        if not rollup_ok:
+            store.rebuild_rollup()
+        outcome = dict(
+            ts=time.time(),
+            format=VERIFY_FORMAT,
+            ok=not failed(result) and rollup_ok,
+            rollup=dict(matches=rollup_ok),
+            **sections,
+        )
+    except Exception as e:
+        if isinstance(e, ReconcileFailed):
+            LOGGER.warning('daily reconcile failed: %s', e)
+            error = str(e)
+        else:
+            log_exception('daily reconcile', e)
+            error = error_text(e)
+        outcome = dict(ts=time.time(), format=VERIFY_FORMAT, ok=False, error=error)
+    with store.connect() as c:
+        store.save_state(c, 'verify', outcome)
+    return time.time(), bool(outcome.get('ok'))
+
+
 def run(settings, once=False):
-    # A crash, or the SIGABRT systemd sends when the watchdog expires, prints every
-    # thread's stack to the journal instead of ending without a trace.
     faulthandler.enable()
     store = Store(settings['database'], thresholds=settings.get('thresholds'))
     lock = Path(settings['database']).parent / 'collector.lock'
@@ -598,43 +772,34 @@ def run(settings, once=False):
         repair_provider_labels(store)
         retire_legacy_sources(store)
         from .claude_usage import prepare_replay
+        from .notify import collector_started, record_failure as notify_failure
+        from .verify import VERIFY_FORMAT
 
         prepare_replay(store)
-        # The triggers keep the rollup current; only drift (a write by a release from before
-        # them) needs a rebuild. Checking reads; a rebuild holds the write lock for seconds
-        # while the web, started at the same time, may be waiting for it.
         if not store.rollup_matches():
             store.rebuild_rollup()
-        last_local = last_limits = last_accounts = 0
+        last_local = last_limits = last_accounts = last_beat = 0
         with store.connect() as c:
             backup = store.state(c, 'backup', {}) or {}
             verify = store.state(c, 'verify', {}) or {}
-        from .verify import VERIFY_FORMAT
-
         last_backup, backup_ok = backup.get('ts', 0), backup.get('ok', True)
         last_verify, verify_ok = (
             verify.get('ts', 0) if verify.get('format') == VERIFY_FORMAT else 0,
             verify.get('ok', True),
         )
         local_seen = False
-        last_beat = 0
-        from .notify import collector_started, evaluate as notify_evaluate, record_failure as notify_failure
-
         try:
             collector_started(store, with_local(settings).get('notify'))
         except Exception as exc:
             log_exception('collector_started', exc)
-            notify_failure(store, exc)  # never stops collection
+            notify_failure(store, exc)
         sd_notify('READY=1')
         while True:
             sd_notify('WATCHDOG=1')
             local_seen = sync_thresholds(store, settings, local_seen)
-            # Web-edited keys (ended subscriptions, account names) apply without a restart.
             current_settings = with_local(settings)
             collect_status(store, current_settings)
-            # Often enough to see short-lived processes (a commit review lives ~20 s).
             if time.time() - last_accounts >= 5:
-                # Which Claude account handles each session: hook markers and live processes.
                 from .claude_attribution import refresh as attribute_accounts
 
                 attribute_accounts(store, current_settings)
@@ -653,145 +818,25 @@ def run(settings, once=False):
             want_limits = (not targeted) or bool(provider_targets)
             collecting = once or (manual and want_local) or now - last_local >= 300
             if collecting:
-                with store.connect() as c:
-                    store.save_state(c, 'collector', dict(status='collecting', started=now, checked=now))
-                if prepare_normalization(store, settings):
-                    backfill_attribution(store, settings)
-                    collect_local(store, settings)
-                    from .telemetry import resolve
-
-                    with store.connect() as c:
-                        resolve(store, c)
-                    from .claude_attribution import refresh as attribute_accounts
-
-                    from .aside import attribute as attribute_aside
-
-                    # Before the resolver: it assigns the requests this marks.
-                    attribute_aside(store, current_settings)
-                    attribute_accounts(store, current_settings, evidence=False)
-                last_local = time.time()
+                last_local = _run_local_pass(store, settings, current_settings, now)
             manual_acked = False
             full_poll_due = once or now - last_limits >= 300
             if full_poll_due:
                 provider_targets = None
             if full_poll_due or (manual and want_limits):
-                fast_manual = manual and not once
-                poll_kwargs = dict(manual=manual, include_slow=not fast_manual)
-                if provider_targets is not None:
-                    poll_kwargs['targets'] = provider_targets
-                poll_meta = poll_limits(store, current_settings, **poll_kwargs) or {}
-                if fast_manual:
-                    # Interactive refresh: unblock the web UI as soon as local files and live quotas finish,
-                    # then run heavier cloud-session and Codex activity sync immediately after.
-                    with store.connect() as c:
-                        complete_refresh(store, c, request, requested_at, refresh_targets)
-                    manual_acked = True
-                    from .limits import poll_slow_sources
-
-                    poll_slow_sources(
-                        store,
-                        current_settings,
-                        claude_accounts=poll_meta.get('claude_accounts'),
-                        poll_codex_threads=bool(poll_meta.get('codex_thread_ready')),
-                    )
-                if provider_targets is None or 'codex' in provider_targets:
-                    from .codex_activity_collect import collect as collect_activity
-
-                    collect_activity(store, current_settings)
-                if provider_targets is None:
-                    # After the providers' polls, never in their way: never raises, both pages
-                    # at once with a 10 s limit, and its own 5-minute gate per page.
-                    poll_provider_status(store, current_settings)
+                manual_acked, polled_all = _run_limits_pass(
+                    store,
+                    settings,
+                    current_settings,
+                    once,
+                    manual,
+                    request,
+                    requested_at,
+                    refresh_targets,
+                    provider_targets,
+                )
+                if polled_all:
                     last_limits = time.time()
-                if current_settings.get('statusline_summary'):
-                    write_summaries(store, current_settings)
-                report_local_settings(store, settings)
-                check_hook_versions(store, current_settings)
-                if not once:
-                    from .pricing import load_pricing
-                    from .reconciliation import held
-
-                    current = time.time()
-                    local = with_local(settings)
-                    # Four steps that fail apart: a broken one is named and never keeps the
-                    # others, or collection, from running.
-                    try:
-                        from .signals import usage_spike
-
-                        with store.connect() as c:
-                            spike = usage_spike(c, current)
-                            sources = [dict(r) for r in c.execute('SELECT name,status,detail FROM sources')]
-                            month = store.project_month(
-                                c, current, load_pricing(local), project_aliases=local.get('project_aliases')
-                            )
-                        from .config import account_names, ended_routes
-
-                        notify_evaluate(
-                            store,
-                            local.get('notify'),
-                            current,
-                            store.limits(current, ended_routes(local), account_names(local)),
-                            spike,
-                            sources,
-                            month,
-                            local.get('project_budgets'),
-                        )
-                    except Exception as exc:
-                        log_exception('notify_evaluate', exc)
-                        notify_failure(store, exc)
-                    # The weekly, daily and monthly checks read the same supplements.
-                    with held():
-                        try:
-                            from .reports import ensure_report, summary as report_summary
-
-                            weekly = ensure_report(store, current, load_pricing(local))
-                            if weekly:
-                                from .notify import deliver
-
-                                deliver(
-                                    store,
-                                    local.get('notify'),
-                                    [
-                                        (
-                                            'report',
-                                            f"주간 리포트 {weekly['start']} ~ {weekly['end']}",
-                                            report_summary(weekly, local.get('residual_label'), account_names(local)),
-                                        )
-                                    ],
-                                    current,
-                                )
-                        except Exception as exc:
-                            log_exception('weekly report', exc)
-                            notify_failure(store, exc, '주간 리포트 생성')
-                        try:
-                            from .config import account_names
-                            from .daily import ensure_daily
-
-                            ensure_daily(
-                                store,
-                                local.get('notify'),
-                                current,
-                                load_pricing(local),
-                                local.get('project_aliases'),
-                                account_names(local),
-                            )
-                        except Exception as exc:
-                            log_exception('daily summary', exc)
-                            notify_failure(store, exc, '일일 요약 생성')
-                        try:
-                            from .monthly import ensure_months
-
-                            ensure_months(
-                                store,
-                                current,
-                                load_pricing(local),
-                                local.get('subscription_prices'),
-                                local.get('ended_subscriptions'),
-                                local.get('subscription_price_history'),
-                            )
-                        except Exception as exc:
-                            log_exception('monthly report', exc)
-                            notify_failure(store, exc, '월 정산 생성')
             sd_notify('WATCHDOG=1')
             if not once and due(last_backup, backup_ok, now):
                 from .backup import backup_now
@@ -799,57 +844,16 @@ def run(settings, once=False):
                 result = backup_now(settings['database'])
                 with store.connect() as c:
                     store.save_state(c, 'backup', result)
-                    # Refresh the planner's statistics once a day; cheap when nothing changed.
                     c.execute('PRAGMA optimize')
                 prune_stale_file_state(store, current_settings)
-                last_backup = time.time()
-                backup_ok = bool(result.get('ok'))
+                last_backup, backup_ok = time.time(), bool(result.get('ok'))
             sd_notify('WATCHDOG=1')
             if not once and due(last_verify, verify_ok, now):
-                from .reconcile_job import run_reconcile
-                from .verify import failed
-
-                try:
-                    # In a child process: its memory is returned when it ends and a hung
-                    # read is stopped, while this loop keeps the watchdog and heartbeat.
-                    result = run_reconcile(settings['database'], settings, ping=lambda: keep_alive(store))
-                    sections = {
-                        section: {k: v for k, v in counts.items() if k != 'mismatch_samples'}
-                        for section, counts in result.items()
-                    }
-                    # The hourly rollup must equal the events it summarises; rebuild it if not.
-                    rollup_ok = store.rollup_matches()
-                    if not rollup_ok:
-                        store.rebuild_rollup()
-                    outcome = dict(
-                        ts=time.time(),
-                        format=VERIFY_FORMAT,
-                        ok=not failed(result) and rollup_ok,
-                        rollup=dict(matches=rollup_ok),
-                        **sections,
-                    )
-                except Exception as e:
-                    from .backup import error_text
-                    from .reconcile_job import ReconcileFailed
-
-                    if isinstance(e, ReconcileFailed):
-                        # The child logged its own error; this says how it ended.
-                        LOGGER.warning('daily reconcile failed: %s', e)
-                        error = str(e)
-                    else:
-                        log_exception('daily reconcile', e)
-                        error = error_text(e)
-                    outcome = dict(ts=time.time(), format=VERIFY_FORMAT, ok=False, error=error)
-                with store.connect() as c:
-                    store.save_state(c, 'verify', outcome)
-                last_verify = time.time()
-                verify_ok = bool(outcome.get('ok'))
+                last_verify, verify_ok = _run_daily_verify(store, settings)
             with store.connect() as c:
-                # After a pass, and twice a minute while idle: not a write every two seconds.
                 if collecting or manual or time.time() - last_beat >= HEARTBEAT_SECONDS:
                     last_beat = time.time()
                     store.save_state(c, 'collector', dict(status='idle', checked=last_beat))
-                # A request arriving during these calls stays pending for the next loop.
                 if manual and not manual_acked:
                     complete_refresh(store, c, request, requested_at, refresh_targets)
                 store.prune_history(c)

@@ -55,6 +55,75 @@ def first_record(c):
     return first
 
 
+def _month_price_context(store, start, end, prices, ended, stored, history):
+    from .antigravity_accounts import FAMILY as AGY_FAMILY, registry as agy_registry
+    from .claude_accounts import FAMILY, registry
+    from .subscriptions import clean_history, segments
+
+    prices, gone = active_prices(start, prices, ended)
+    history = clean_history(history)
+    settled_prices = {
+        s['route']: s.get('list_usd', s['monthly_usd']) for s in (stored or {}).get('subscriptions') or []
+    }
+    with store.connect() as c:
+        secondary = {
+            row['route']: row['first_seen']
+            for family, rows in ((FAMILY, registry(c)), (AGY_FAMILY, agy_registry(c)))
+            for row in rows
+            if row['route'] != family
+        }
+    evidence_only = {r for r, first in secondary.items() if first >= end.timestamp()}
+    if stored is not None:
+        evidence_only.update(secondary.keys() - settled_prices.keys())
+        evidence_only.difference_update(settled_prices)
+    historic_prices = {
+        route: segments(prices.get(route), history[route], start.timestamp(), end.timestamp())[-1][2]
+        if history.get(route)
+        else None
+        for route in evidence_only
+    }
+    if stored is not None:
+        prices = settled_prices.copy()
+        history = {
+            **{r: h for r, h in history.items() if r in evidence_only},
+            **(stored.get('price_history') or {}),
+        }
+        gone = set()
+    prices.update(historic_prices)
+    gone.difference_update(historic_prices)
+    history = {r: h for r, h in history.items() if r in prices}
+    return prices, gone, history, evidence_only
+
+
+def _build_month_subs(usage, names, evidence_only, stored, prices):
+    subs = []
+    for s in usage.get('subscriptions') or []:
+        if not (s['monthly_usd'] is not None or s['period_tokens']):
+            continue
+        if s['route'] in evidence_only and not s['period_tokens']:
+            continue
+        if stored is not None and s['route'] not in prices:
+            continue
+        row = dict(
+            route=s['route'],
+            monthly_usd=s['effective_usd'],
+            list_usd=s['monthly_usd'],
+            value=s['period_cost'],
+            tokens=s['period_tokens'],
+            ratio=s['period_cost'] / s['effective_usd']
+            if s['effective_usd'] and s['period_cost'] is not None
+            else None,
+        )
+        if s.get('price_segments'):
+            row['price_segments'] = [
+                {k: p[k] for k in ('start', 'end', 'monthly_usd', 'cost')} for p in s['price_segments']
+            ]
+        if s['route'] in names:
+            row['label'] = names[s['route']]
+        subs.append(row)
+    return subs
+
+
 def build(store, start, now, pricing=None, prices=None, ended=None, stored=None, history=None):
     """One month's settlement. A rebuild (`stored`) keeps the monthly prices and price
     changes it was first built with, and its quota figures when less of the month's quota
@@ -62,51 +131,15 @@ def build(store, start, now, pricing=None, prices=None, ended=None, stored=None,
     `monthly_usd` is the month's time-weighted price, `list_usd` the price at its end."""
     from .insights import token_total
     from .reconciliation import RESIDUAL, held
-    from .antigravity_accounts import FAMILY as AGY_FAMILY, registry as agy_registry
-    from .claude_accounts import FAMILY, registry
     from .reports import _accounts, _names, _totals, quota_covered_from, quota_rows, residual_share
-
-    from .subscriptions import clean_history, segments
 
     end = shift(start, 1)
     day = lambda d: d.strftime('%Y-%m-%d')
-    prices, gone = active_prices(start, prices, ended)
-    history = clean_history(history)
-    settled_prices = {
-        s['route']: s.get('list_usd', s['monthly_usd']) for s in (stored or {}).get('subscriptions') or []
-    }
     span = dict(
         period='custom', start=day(start), end=day(end - timedelta(days=1)), pricing=pricing, now=now, origins=False
     )
     with held():
-        with store.connect() as c:
-            secondary = {
-                row['route']: row['first_seen']
-                for family, rows in ((FAMILY, registry(c)), (AGY_FAMILY, agy_registry(c)))
-                for row in rows
-                if row['route'] != family
-            }
-        # A later discovery or a new backfilled line proves use, but not the historic price.
-        evidence_only = {r for r, first in secondary.items() if first >= end.timestamp()}
-        if stored is not None:
-            evidence_only.update(secondary.keys() - settled_prices.keys())
-            evidence_only.difference_update(settled_prices)
-        historic_prices = {}
-        for route in evidence_only:
-            entries = history.get(route)
-            historic_prices[route] = (
-                segments(prices.get(route), entries, start.timestamp(), end.timestamp())[-1][2] if entries else None
-            )
-        if stored is not None:
-            prices = settled_prices.copy()
-            history = {
-                **{r: h for r, h in history.items() if r in evidence_only},
-                **(stored.get('price_history') or {}),
-            }
-            gone = set()
-        prices.update(historic_prices)
-        gone.difference_update(historic_prices)
-        history = {r: h for r, h in history.items() if r in prices}
+        prices, gone, history, evidence_only = _month_price_context(store, start, end, prices, ended, stored, history)
         usage = store.usage(
             group='route', sections='core', subscriptions=prices, ended=gone, price_history=history, **span
         )
@@ -116,8 +149,6 @@ def build(store, start, now, pricing=None, prices=None, ended=None, stored=None,
             first = first_record(c)
             accounts = _accounts(c, usage)
             residual = residual_share(c, start.timestamp(), end.timestamp())
-            # Quota history is kept for retention_days only: the month is summarized from
-            # what is left of it, and says from when.
             quota_from = quota_covered_from(store, c, start.timestamp())
             use = quota_rows(c, quota_from, end.timestamp()) if quota_from < end.timestamp() else None
             _, names = _names(c)
@@ -127,35 +158,7 @@ def build(store, start, now, pricing=None, prices=None, ended=None, stored=None,
         and (use is None or stored['quota_from'] < quota_from)
     ):
         use, quota_from = stored['quota_use'], stored['quota_from']
-    # A subscription with neither a price nor use in the month has nothing to settle. Claude
-    # accounts keep their plan name of the moment for when the page has no names yet.
-    subs = [
-        dict(
-            route=s['route'],
-            monthly_usd=s['effective_usd'],
-            list_usd=s['monthly_usd'],
-            value=s['period_cost'],
-            tokens=s['period_tokens'],
-            ratio=s['period_cost'] / s['effective_usd']
-            if s['effective_usd'] and s['period_cost'] is not None
-            else None,
-            **(
-                {
-                    'price_segments': [
-                        {k: p[k] for k in ('start', 'end', 'monthly_usd', 'cost')} for p in s['price_segments']
-                    ]
-                }
-                if s.get('price_segments')
-                else {}
-            ),
-            **({'label': names[s['route']]} if s['route'] in names else {}),
-        )
-        for s in usage.get('subscriptions') or []
-        if (s['monthly_usd'] is not None or s['period_tokens'])
-        and (s['route'] not in evidence_only or s['period_tokens'])
-        # Existing settlement lines retain their prices; secondary accounts can add evidenced use.
-        and (stored is None or s['route'] in prices)
-    ]
+    subs = _build_month_subs(usage, names, evidence_only, stored, prices)
     top = sorted((r for r in models['rows'] if r['model'] != RESIDUAL), key=lambda r: -token_total(r))[:5]
     projects = sorted(
         (p for p in insight.get('projects') or [] if p['project'] != RESIDUAL), key=lambda p: -token_total(p)

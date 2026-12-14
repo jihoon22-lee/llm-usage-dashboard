@@ -94,29 +94,8 @@ def validate_substitutions(items, model_re):
     return clean
 
 
-def simulate(
-    store,
-    *,
-    period='30d',
-    start=None,
-    end=None,
-    scope=None,
-    substitutions=(),
-    pricing=None,
-    subscriptions=None,
-    project_aliases=None,
-    now=None,
-):
-    """Compute baseline vs substituted API cost and compare against monthly subscriptions."""
-    aliases = safe_aliases(project_aliases)
-    now_dt = datetime.fromtimestamp(now or time.time(), KST)
+def _fetch_simulation_rows(store, period, start, end, scope_sql, scope_args, sub_prices, now_dt):
     sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
-    scope_sql, scope_args = _scope_clause(store, scope, aliases)
-    sub_prices = {
-        r: float(v)
-        for r, v in (subscriptions or {}).items()
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
-    }
     with store.connect() as c:
         c.execute('BEGIN')
         a, b = _period_bounds(store, c, period, start, end, now_dt)
@@ -146,25 +125,83 @@ def simulate(
                 (a.timestamp(), b.timestamp(), *scope_args),
             )
         ]
+    return a, b, rows
 
-    elapsed_days = (min(b, now_dt) - a).total_seconds() / 86400
-    if period != '1h':
-        elapsed_days = max(1.0, elapsed_days)
-    scale_to_month = MONTH_DAYS / elapsed_days
 
+def _compare_sub(api_monthly, sub_monthly):
+    if api_monthly is None or sub_monthly is None:
+        return dict(
+            api_monthly=round(api_monthly, 2) if api_monthly is not None else None,
+            subscription_monthly=round(sub_monthly, 2) if sub_monthly is not None else None,
+            delta_monthly=None,
+            ratio=None,
+            verdict='insufficient_data',
+        )
+    delta = api_monthly - sub_monthly
+    verdict = 'subscription_cheaper' if delta > 0.01 else 'api_cheaper' if delta < -0.01 else 'equal'
+    return dict(
+        api_monthly=round(api_monthly, 2),
+        subscription_monthly=round(sub_monthly, 2),
+        delta_monthly=round(delta, 2),
+        ratio=round(api_monthly / sub_monthly, 3) if sub_monthly > 0 else None,
+        verdict=verdict,
+    )
+
+
+def _apply_row_rules(row, tokens, base_cost, rules, pricing, rule_stats, unpriced_targets, unpriced_routes):
+    remaining_ratio = 1.0
+    row_sim_cost = 0.0
+    unpriced_shifted = 0.0
+    for rule in rules:
+        ratio = min(rule['ratio'], remaining_ratio)
+        remaining_ratio = max(0.0, remaining_ratio - ratio)
+        dst_rate = rate_for(rule['to_model'], pricing, row['day']) if pricing else None
+        stat = rule_stats[(rule['from_model'], rule['to_model'])]
+        stat['shifted_tokens'] += round(tokens * ratio)
+        if base_cost is None:
+            stat['source_priced'] = False
+        else:
+            stat['baseline_cost'] += base_cost * ratio
+        if dst_rate:
+            part_sim = estimate(row, dst_rate) * ratio
+            stat['simulated_cost'] += part_sim
+            row_sim_cost += part_sim
+        else:
+            unpriced_targets.add(rule['to_model'])
+            stat['target_priced'] = False
+            unpriced_routes.add(row['route'])
+            unpriced_shifted += tokens * ratio
+    if base_cost is not None:
+        row_sim_cost += base_cost * remaining_ratio
+    elif remaining_ratio > 1e-12:
+        unpriced_routes.add(row['route'])
+    return row_sim_cost, unpriced_shifted
+
+
+def _build_route_rows(by_route, sub_prices, unpriced_baseline_routes, unpriced_routes, scale_to_month):
+    route_rows = []
+    for route in sorted(set(by_route) | set(sub_prices)):
+        e = by_route.get(route) or dict(tokens=0, baseline_cost=0.0, simulated_cost=0.0, priced=False)
+        base_ok = e['priced'] and route not in unpriced_baseline_routes
+        sim_ok = bool(e['tokens']) and route not in unpriced_routes
+        route_rows.append(
+            dict(
+                route=route,
+                tokens=e['tokens'],
+                subscription_monthly=round(sub_prices[route], 2) if route in sub_prices else None,
+                baseline_api_period=round(e['baseline_cost'], 4) if base_ok else None,
+                simulated_api_period=round(e['simulated_cost'], 4) if sim_ok else None,
+                baseline_api_monthly=round(e['baseline_cost'] * scale_to_month, 2) if base_ok else None,
+                simulated_api_monthly=round(e['simulated_cost'] * scale_to_month, 2) if sim_ok else None,
+            )
+        )
+    return route_rows
+
+
+def _accumulate_simulation(rows, substitutions, pricing):
     by_src = {}
     for sub in substitutions:
         by_src.setdefault(sub['from_model'], []).append(sub)
-
-    baseline_total = 0.0
-    simulated_total = 0.0
-    priced_tokens = 0
-    total_tokens = 0
-    unpriced_targets = set()
-    unpriced_routes = set()
-    unpriced_baseline_routes = set()
-    unpriced_shifted_tokens = 0.0
-    by_route = {}
     rule_stats = {
         (s['from_model'], s['to_model']): dict(
             from_model=s['from_model'],
@@ -178,14 +215,17 @@ def simulate(
         )
         for s in substitutions
     }
-
+    baseline_total = simulated_total = unpriced_shifted = 0.0
+    priced_tokens = total_tokens = 0
+    unpriced_targets, unpriced_routes, unpriced_baseline_routes = set(), set(), set()
+    by_route = {}
     for row in rows:
         tokens = token_total(row)
         total_tokens += tokens
-        route_entry = by_route.setdefault(
+        re_entry = by_route.setdefault(
             row['route'], dict(route=row['route'], tokens=0, baseline_cost=0.0, simulated_cost=0.0, priced=False)
         )
-        route_entry['tokens'] += tokens
+        re_entry['tokens'] += tokens
         base_rate = rate_for(row['model'], pricing, row['day']) if pricing else None
         base_cost = estimate(row, base_rate) if base_rate else None
         if base_cost is None:
@@ -193,38 +233,67 @@ def simulate(
         else:
             baseline_total += base_cost
             priced_tokens += tokens
-            route_entry['baseline_cost'] += base_cost
-            route_entry['priced'] = True
-
-        rules = by_src.get(row['model'], ())
-        remaining_ratio = 1.0
-        row_sim_cost = 0.0
-        for rule in rules:
-            ratio = min(rule['ratio'], remaining_ratio)
-            remaining_ratio = max(0.0, remaining_ratio - ratio)
-            dst_rate = rate_for(rule['to_model'], pricing, row['day']) if pricing else None
-            stat = rule_stats[(rule['from_model'], rule['to_model'])]
-            stat['shifted_tokens'] += round(tokens * ratio)
-            if base_cost is None:
-                stat['source_priced'] = False
-            else:
-                stat['baseline_cost'] += base_cost * ratio
-            if dst_rate:
-                part_sim = estimate(row, dst_rate) * ratio
-                stat['simulated_cost'] += part_sim
-                row_sim_cost += part_sim
-            else:
-                unpriced_targets.add(rule['to_model'])
-                stat['target_priced'] = False
-                unpriced_routes.add(row['route'])
-                unpriced_shifted_tokens += tokens * ratio
-        if base_cost is not None:
-            row_sim_cost += base_cost * remaining_ratio
-        elif remaining_ratio > 1e-12:
-            unpriced_routes.add(row['route'])
+            re_entry['baseline_cost'] += base_cost
+            re_entry['priced'] = True
+        row_sim_cost, part_unpriced = _apply_row_rules(
+            row, tokens, base_cost, by_src.get(row['model'], ()), pricing, rule_stats, unpriced_targets, unpriced_routes
+        )
+        unpriced_shifted += part_unpriced
         simulated_total += row_sim_cost
-        route_entry['simulated_cost'] += row_sim_cost
+        re_entry['simulated_cost'] += row_sim_cost
+    return (
+        baseline_total,
+        simulated_total,
+        priced_tokens,
+        total_tokens,
+        unpriced_shifted,
+        unpriced_targets,
+        unpriced_routes,
+        unpriced_baseline_routes,
+        by_route,
+        rule_stats,
+    )
 
+
+def simulate(
+    store,
+    *,
+    period='30d',
+    start=None,
+    end=None,
+    scope=None,
+    substitutions=(),
+    pricing=None,
+    subscriptions=None,
+    project_aliases=None,
+    now=None,
+):
+    """Compute baseline vs substituted API cost and compare against monthly subscriptions."""
+    aliases = safe_aliases(project_aliases)
+    now_dt = datetime.fromtimestamp(now or time.time(), KST)
+    scope_sql, scope_args = _scope_clause(store, scope, aliases)
+    sub_prices = {
+        r: float(v)
+        for r, v in (subscriptions or {}).items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+    }
+    a, b, rows = _fetch_simulation_rows(store, period, start, end, scope_sql, scope_args, sub_prices, now_dt)
+    elapsed_days = (min(b, now_dt) - a).total_seconds() / 86400
+    if period != '1h':
+        elapsed_days = max(1.0, elapsed_days)
+    scale_to_month = MONTH_DAYS / elapsed_days
+    (
+        baseline_total,
+        simulated_total,
+        priced_tokens,
+        total_tokens,
+        unpriced_shifted_tokens,
+        unpriced_targets,
+        unpriced_routes,
+        unpriced_baseline_routes,
+        by_route,
+        rule_stats,
+    ) = _accumulate_simulation(rows, substitutions, pricing)
     baseline_known = bool(total_tokens) and not unpriced_baseline_routes
     baseline_monthly = baseline_total * scale_to_month if baseline_known else None
     simulation_known = bool(total_tokens) and not unpriced_routes
@@ -234,52 +303,8 @@ def simulate(
     savings_pct = (
         (savings_period / baseline_total * 100.0) if savings_period is not None and baseline_total > 0 else None
     )
-
     sub_monthly = sum(sub_prices.values()) if sub_prices else None
     sub_period = sub_monthly * (elapsed_days / MONTH_DAYS) if sub_monthly is not None else None
-
-    def _compare(api_monthly):
-        if api_monthly is None or sub_monthly is None:
-            return dict(
-                api_monthly=round(api_monthly, 2) if api_monthly is not None else None,
-                subscription_monthly=round(sub_monthly, 2) if sub_monthly is not None else None,
-                delta_monthly=None,
-                ratio=None,
-                verdict='insufficient_data',
-            )
-        delta = api_monthly - sub_monthly
-        verdict = 'subscription_cheaper' if delta > 0.01 else 'api_cheaper' if delta < -0.01 else 'equal'
-        return dict(
-            api_monthly=round(api_monthly, 2),
-            subscription_monthly=round(sub_monthly, 2),
-            delta_monthly=round(delta, 2),
-            ratio=round(api_monthly / sub_monthly, 3) if sub_monthly > 0 else None,
-            verdict=verdict,
-        )
-
-    route_rows = []
-    for route in sorted(set(by_route) | set(sub_prices)):
-        e = by_route.get(route) or dict(tokens=0, baseline_cost=0.0, simulated_cost=0.0, priced=False)
-        route_rows.append(
-            dict(
-                route=route,
-                tokens=e['tokens'],
-                subscription_monthly=round(sub_prices[route], 2) if route in sub_prices else None,
-                baseline_api_period=round(e['baseline_cost'], 4)
-                if e['priced'] and route not in unpriced_baseline_routes
-                else None,
-                simulated_api_period=round(e['simulated_cost'], 4)
-                if e['tokens'] and route not in unpriced_routes
-                else None,
-                baseline_api_monthly=round(e['baseline_cost'] * scale_to_month, 2)
-                if e['priced'] and route not in unpriced_baseline_routes
-                else None,
-                simulated_api_monthly=round(e['simulated_cost'] * scale_to_month, 2)
-                if e['tokens'] and route not in unpriced_routes
-                else None,
-            )
-        )
-
     breakdown = [
         dict(
             from_model=s['from_model'],
@@ -295,7 +320,6 @@ def simulate(
         )
         for s in rule_stats.values()
     ]
-
     return dict(
         period=period,
         start=a.isoformat(),
@@ -313,9 +337,9 @@ def simulate(
         savings_pct=round(savings_pct, 2) if savings_pct is not None else None,
         subscription_monthly=round(sub_monthly, 2) if sub_monthly is not None else None,
         subscription_period=round(sub_period, 4) if sub_period is not None else None,
-        baseline_vs_subscription=_compare(baseline_monthly),
-        simulated_vs_subscription=_compare(simulated_monthly),
-        by_route=route_rows,
+        baseline_vs_subscription=_compare_sub(baseline_monthly, sub_monthly),
+        simulated_vs_subscription=_compare_sub(simulated_monthly, sub_monthly),
+        by_route=_build_route_rows(by_route, sub_prices, unpriced_baseline_routes, unpriced_routes, scale_to_month),
         breakdown=breakdown,
         unpriced_targets=sorted(unpriced_targets),
         unpriced_target_percent=100 * unpriced_shifted_tokens / total_tokens if total_tokens else None,

@@ -244,6 +244,68 @@ class UsageMixin:
             while len(cache) > 12:
                 cache.popitem(last=False)
 
+    def _parse_scope(self, scope, aliases):
+        from ..aliases import raw_names_for
+
+        if not scope:
+            return '', ()
+        kind, _, value = scope.partition(':')
+        if kind not in self.SCOPE_KINDS or not value:
+            raise ValueError('범위가 올바르지 않습니다.')
+        if kind == 'project' and aliases:
+            raw_names = raw_names_for(value, aliases)
+            if not raw_names:
+                return ' AND 1=0', ()
+            placeholders = ','.join('?' for _ in raw_names)
+            return f' AND {self.SCOPE_KINDS[kind]} IN ({placeholders})', tuple(raw_names)
+        return ' AND ' + self.SCOPE_KINDS[kind] + '=?', (value,)
+
+    def _filter_usage_sections(self, data, sections):
+        if sections == 'all':
+            return data
+        insight_keys = {'insights', 'sessions', 'sessions_total', 'sessionless_requests', 'projects', 'calendar'}
+        if sections == 'core':
+            return {k: v for k, v in data.items() if k not in insight_keys}
+        shared = {
+            'reconciliation',
+            'period',
+            'start',
+            'end_exclusive',
+            'timezone',
+            'granularity',
+            'labels',
+            'series',
+            'subscriptions',
+            'sources',
+            'scope',
+            'collected_at',
+        }
+        return {k: v for k, v in data.items() if k in insight_keys | shared}
+
+    def _usage_cache_key(self, c, opts, lifetime, collected_at, midnight, cutoff):
+        return (
+            opts['period'],
+            opts['start'],
+            opts['end'],
+            opts['granularity'],
+            opts['group'],
+            opts['cumulative'],
+            opts['compare'],
+            opts['scope'],
+            opts['sections'],
+            opts['value_alert_usd'],
+            tuple(lifetime.values()),
+            collected_at,
+            self.state(c, 'data_version') or 0,
+            midnight.date().isoformat(),
+            cutoff,
+            json.dumps(opts['pricing'], sort_keys=True) if opts['pricing'] else None,
+            json.dumps(opts['subscriptions'], sort_keys=True) if opts['subscriptions'] else None,
+            tuple(sorted(opts['ended'] or ())),
+            json.dumps(opts['price_history'], sort_keys=True) if opts['price_history'] else None,
+            json.dumps(opts['aliases'], sort_keys=True) if opts['aliases'] else None,
+        )
+
     def usage(
         self,
         period='7d',
@@ -266,27 +328,16 @@ class UsageMixin:
         origins=True,
         project_aliases=None,
     ):
-        from ..aliases import raw_names_for, safe_aliases
+        from ..aliases import safe_aliases
+        from ..antigravity_accounts import describe as describe_antigravity
+        from ..claude_accounts import describe
+        from ..reconciliation import apply as reconcile_usage, held
+        from ..signals import usage_spike
 
         aliases = safe_aliases(project_aliases)
         if granularity not in BUCKET_SQL or group not in self.GROUPS or sections not in ('all', 'core', 'insights'):
             raise ValueError('집계 단위가 올바르지 않습니다.')
-        scope_sql, scope_args = '', ()
-        if scope:
-            kind, _, value = scope.partition(':')
-            if kind not in self.SCOPE_KINDS or not value:
-                raise ValueError('범위가 올바르지 않습니다.')
-            if kind == 'project' and aliases:
-                raw_names = raw_names_for(value, aliases)
-                if not raw_names:
-                    scope_sql, scope_args = ' AND 1=0', ()
-                else:
-                    placeholders = ','.join('?' for _ in raw_names)
-                    scope_sql = f' AND {self.SCOPE_KINDS[kind]} IN ({placeholders})'
-                    scope_args = tuple(raw_names)
-            else:
-                scope_sql = ' AND ' + self.SCOPE_KINDS[kind] + '=?'
-                scope_args = (value,)
+        scope_sql, scope_args = self._parse_scope(scope, aliases)
         now = datetime.fromtimestamp(now or time.time(), KST)
         if as_of is not None and (
             period != '1h'
@@ -296,16 +347,27 @@ class UsageMixin:
             or not 0 < as_of <= now.timestamp()
         ):
             raise ValueError('최근 1시간의 기준 시각이 올바르지 않습니다.')
-        # Pin the core and lazy detail requests to one second. Time passing must
-        # evict records from this rolling range even when the collector is idle.
         cutoff = int(as_of if as_of is not None else now.timestamp()) if period == '1h' else None
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
         sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
         count = 'COALESCE(SUM(requests),0) AS requests'
-        from ..reconciliation import held
-
-        # One read snapshot: the body, the overlay and the month all take the supplements
-        # worked out once in it (or in an enclosing block's).
+        opts = dict(
+            period=period,
+            start=start,
+            end=end,
+            granularity=granularity,
+            group=group,
+            cumulative=cumulative,
+            compare=compare,
+            scope=scope,
+            sections=sections,
+            value_alert_usd=value_alert_usd,
+            pricing=pricing,
+            subscriptions=subscriptions,
+            ended=set(ended or ()),
+            price_history=price_history,
+            aliases=aliases,
+        )
         with held(), self.connect() as c:
             c.execute('BEGIN')
             lifetime = dict(
@@ -314,59 +376,10 @@ class UsageMixin:
                 ).fetchone()
             )
             collected_at = self.state(c, 'last_local')
-            # Every term that changes the numbers or the response shape is in the
-            # key: event writes move lifetime, collection passes move last_local,
-            # sum-preserving relabels move data_version.
-            key = (
-                period,
-                start,
-                end,
-                granularity,
-                group,
-                cumulative,
-                compare,
-                scope,
-                sections,
-                value_alert_usd,
-                tuple(lifetime.values()),
-                collected_at,
-                self.state(c, 'data_version') or 0,
-                midnight.date().isoformat(),
-                cutoff,
-                json.dumps(pricing, sort_keys=True) if pricing else None,
-                json.dumps(subscriptions, sort_keys=True) if subscriptions else None,
-                tuple(sorted(ended or ())),
-                json.dumps(price_history, sort_keys=True) if price_history else None,
-                json.dumps(aliases, sort_keys=True) if aliases else None,
-            )
+            key = self._usage_cache_key(c, opts, lifetime, collected_at, midnight, cutoff)
             body = self._usage_get(key)
             if body is None:
-                body = self._usage_body(
-                    c,
-                    period,
-                    start,
-                    end,
-                    granularity,
-                    group,
-                    cumulative,
-                    now,
-                    midnight,
-                    pricing,
-                    subscriptions,
-                    compare,
-                    scope,
-                    scope_sql,
-                    scope_args,
-                    value_alert_usd,
-                    sections,
-                    sums,
-                    count,
-                    lifetime,
-                    cutoff,
-                    set(ended or ()),
-                    price_history,
-                    aliases,
-                )
+                body = self._usage_body(c, opts, now, midnight, scope_sql, scope_args, sums, count, lifetime, cutoff)
                 if len(body['series']) <= 5000:
                     self._usage_put(key, body)
             body = {
@@ -375,10 +388,6 @@ class UsageMixin:
                 if sections != 'insights'
                 else None,
             }
-            from ..reconciliation import apply as reconcile_usage
-
-            # `origins`: the usage tab's split of the records by origin. A caller that only
-            # takes figures from the response (the overview, reports) leaves it out.
             body = reconcile_usage(
                 c,
                 body,
@@ -391,13 +400,7 @@ class UsageMixin:
                 project_aliases=aliases,
             )
             sources, unavailable_routes = self._usage_live(c, body['rows'], now)
-            from ..antigravity_accounts import describe as describe_antigravity
-            from ..claude_accounts import describe
-
-            claude = describe(c, names)
-            antigravity = describe_antigravity(c, names)
-            from ..signals import usage_spike
-
+            claude, antigravity = describe(c, names), describe_antigravity(c, names)
             spike = usage_spike(c, now.timestamp()) if sections != 'insights' else None
             month = self.project_month(c, now, pricing, project_aliases=aliases) if sections != 'insights' else None
             gap = self.account_gap(c, 'codex', now.timestamp()) if sections != 'insights' else None
@@ -412,26 +415,7 @@ class UsageMixin:
             'claude_accounts': claude,
             'antigravity_accounts': antigravity,
         }
-        if sections == 'all':
-            return data
-        insight_keys = {'insights', 'sessions', 'sessions_total', 'sessionless_requests', 'projects', 'calendar'}
-        if sections == 'core':
-            return {k: v for k, v in data.items() if k not in insight_keys}
-        shared = {
-            'reconciliation',
-            'period',
-            'start',
-            'end_exclusive',
-            'timezone',
-            'granularity',
-            'labels',
-            'series',
-            'subscriptions',
-            'sources',
-            'scope',
-            'collected_at',
-        }
-        return {k: v for k, v in data.items() if k in insight_keys | shared}
+        return self._filter_usage_sections(data, sections)
 
     def project_month(self, c, now, pricing=None, project_aliases=None):
         """Month-to-date (KST calendar month) tokens and estimated cost per project."""
@@ -507,6 +491,41 @@ class UsageMixin:
                 e['cost'] = (e['cost'] or 0) + estimate(dict(r), rate)
         return result
 
+    def _prior_rows(self, c, lo, hi, scope_sql, scope_args, sums, count):
+        """Read whole hours from usage_hourly and only fractional edges from events."""
+        full_lo = math.ceil(lo / 3600) * 3600
+        full_hi = math.floor(hi / 3600) * 3600
+        if self.table != 'usage_hourly' or full_hi <= full_lo:
+            yield from c.execute(
+                "SELECT model,date(ts,'unixepoch','+9 hours') AS day,"
+                + sums
+                + ','
+                + count
+                + ' FROM events WHERE ts>=? AND ts<?'
+                + scope_sql
+                + ' GROUP BY model,day',
+                (lo, hi, *scope_args),
+            )
+            return
+        segments = [('usage_hourly', self.rcount, full_lo, full_hi)]
+        if lo < full_lo:
+            segments.append(('events', count, lo, full_lo))
+        if full_hi < hi:
+            segments.append(('events', count, full_hi, hi))
+        for table, rc, seg_lo, seg_hi in segments:
+            yield from c.execute(
+                "SELECT model,date(ts,'unixepoch','+9 hours') AS day,"
+                + sums
+                + ','
+                + rc
+                + ' FROM '
+                + table
+                + ' WHERE ts>=? AND ts<?'
+                + scope_sql
+                + ' GROUP BY model,day',
+                (seg_lo, seg_hi, *scope_args),
+            )
+
     def _prior(self, c, body, period, compare, now, pricing, scope_sql, scope_args, sums, count):
         """The card comparison: the window before (or the chosen comparison) cut at the same
         elapsed time. Worked out on every request, not cached with the body, so the cut
@@ -539,16 +558,7 @@ class UsageMixin:
             **dict.fromkeys(METRICS, 0),
         )
         spent = None
-        for r in c.execute(
-            'SELECT model,date(ts,\'unixepoch\',\'+9 hours\') AS day,'
-            + sums
-            + ','
-            + count
-            + ' FROM events WHERE ts>=? AND ts<?'
-            + scope_sql
-            + ' GROUP BY model,day',
-            (a2.timestamp(), stop.timestamp(), *scope_args),
-        ):
+        for r in self._prior_rows(c, a2.timestamp(), stop.timestamp(), scope_sql, scope_args, sums, count):
             for k in METRICS:
                 prior[k] += r[k]
             prior['requests'] += r['requests']
@@ -557,146 +567,89 @@ class UsageMixin:
                 spent = (spent or 0) + estimate(dict(r), rate)
         if spent is not None:
             prior['cost'] = round(spent, 4)
-        # Local records take part only when either side has some; then they must
-        # reach back to the earlier window (reconciliation checks its sources too).
         if (token_total(prior) or token_total(total)) and not (first is not None and first <= a2.timestamp()):
             prior['complete'] = False
         return prior
 
-    def _usage_body(
-        self,
-        c,
-        period,
-        start,
-        end,
-        granularity,
-        group,
-        cumulative,
-        now,
-        midnight,
-        pricing,
-        subscriptions,
-        compare,
-        scope,
-        scope_sql,
-        scope_args,
-        value_alert_usd,
-        sections,
-        sums,
-        count,
-        lifetime,
-        cutoff,
-        ended=frozenset(),
-        price_history=None,
-        project_aliases=None,
-    ):
-        from ..aliases import resolve_project
-
+    def _resolve_period_bounds(self, c, period, start, end, midnight, cutoff, scope, scope_sql, scope_args, aliases):
         first = c.execute('SELECT MIN(ts) FROM events WHERE 1=1' + scope_sql, scope_args).fetchone()[0]
         if period == 'all':
-            from ..reconciliation import supplements, matches
+            from ..reconciliation import matches, supplements
 
             extra, _ = supplements(c)
-            starts = [e['start'] for e in extra if matches(e, scope, project_aliases)]
+            starts = [e['start'] for e in extra if matches(e, scope, aliases)]
             if starts:
                 first = min([first] + starts) if first is not None else min(starts)
         if period == '1h':
             b = datetime.fromtimestamp(cutoff, KST)
-            a = b - timedelta(hours=1)
-        elif period == 'custom':
-            a = datetime.strptime(start, '%Y-%m-%d').replace(tzinfo=KST)
-            b = datetime.strptime(end, '%Y-%m-%d').replace(tzinfo=KST) + timedelta(days=1)
-        elif period in ('today', '7d', '30d', 'all'):
+            return first, b - timedelta(hours=1), b
+        if period == 'custom':
+            return (
+                first,
+                datetime.strptime(start, '%Y-%m-%d').replace(tzinfo=KST),
+                datetime.strptime(end, '%Y-%m-%d').replace(tzinfo=KST) + timedelta(days=1),
+            )
+        if period in ('today', '7d', '30d', 'all'):
             a = (
                 datetime.fromtimestamp(first, KST).replace(hour=0, minute=0, second=0, microsecond=0)
                 if first and period == 'all'
                 else midnight - timedelta(days={'today': 0, '7d': 6, '30d': 29, 'all': 0}[period])
             )
-            b = midnight + timedelta(days=1)
-        else:
-            raise ValueError('기간이 올바르지 않습니다.')
-        intervals = calendar_buckets(a, b, granularity)
-        # A rolling hour cuts through two hourly rollups. Read original events
-        # at both boundaries so charts, models, sessions and totals agree.
-        R, rcount = ('events', count) if period == '1h' else (self.table, self.rcount)
-        total = dict(
-            c.execute(
-                'SELECT ' + sums + ',' + rcount + ' FROM ' + R + ' WHERE ts>=? AND ts<?' + scope_sql,
-                (a.timestamp(), b.timestamp(), *scope_args),
-            ).fetchone()
-        )
-        rows = [
-            dict(r)
-            for r in c.execute(
-                'SELECT provider,route,model,'
-                + rcount
-                + ','
-                + sums
-                + ' FROM '
-                + R
-                + ' WHERE ts>=? AND ts<?'
-                + scope_sql
-                + ' GROUP BY provider,route,model ORDER BY SUM(uncached_input+cached_input+output+cache_creation) DESC,provider,route,model',
-                (a.timestamp(), b.timestamp(), *scope_args),
+            return first, a, midnight + timedelta(days=1)
+        raise ValueError('기간이 올바르지 않습니다.')
+
+    def _query_heatmap(self, c, R, rcount, sums, a, b, scope_sql, scope_args, pricing):
+        from ..pricing import estimate, rate_for
+
+        cells = {}
+        for r in c.execute(
+            "SELECT CAST(strftime('%w',ts,'unixepoch','+9 hours') AS INTEGER) AS dow,"
+            "CAST(strftime('%H',ts,'unixepoch','+9 hours') AS INTEGER) AS hour,"
+            "model,date(ts,'unixepoch','+9 hours') AS day,"
+            + sums
+            + ','
+            + rcount
+            + ' FROM '
+            + R
+            + ' WHERE ts>=? AND ts<?'
+            + scope_sql
+            + ' GROUP BY dow,hour,model,day',
+            (a.timestamp(), b.timestamp(), *scope_args),
+        ):
+            e = cells.setdefault(
+                (r['dow'], r['hour']),
+                dict(dow=r['dow'], hour=r['hour'], tokens=0, requests=0, cost=0.0, rated=False),
             )
+            e['tokens'] += r['uncached_input'] + r['cached_input'] + r['output'] + r['cache_creation']
+            e['requests'] += r['requests']
+            if pricing:
+                rate = rate_for(r['model'], pricing, r['day'])
+                if rate:
+                    e['cost'] += estimate(dict(r), rate)
+                    e['rated'] = True
+        return [
+            dict(
+                dow=e['dow'],
+                hour=e['hour'],
+                tokens=e['tokens'],
+                requests=e['requests'],
+                cost=round(e['cost'], 4) if e['rated'] else None,
+            )
+            for _, e in sorted(cells.items())
         ]
-        from ..pricing import estimate, rate_for
 
-        # Chart-only aggregates are dropped from insights responses; skip the scan.
-        heatmap = []
-        if sections != 'insights':
-            cells = {}
-            for r in c.execute(
-                '''SELECT CAST(strftime('%w',ts,'unixepoch','+9 hours') AS INTEGER) AS dow,
-                CAST(strftime('%H',ts,'unixepoch','+9 hours') AS INTEGER) AS hour,
-                model,date(ts,'unixepoch','+9 hours') AS day,'''
-                + sums
-                + ','
-                + rcount
-                + '''
-                FROM '''
-                + R
-                + ''' WHERE ts>=? AND ts<?'''
-                + scope_sql
-                + ' GROUP BY dow,hour,model,day',
-                (a.timestamp(), b.timestamp(), *scope_args),
-            ):
-                e = cells.setdefault(
-                    (r['dow'], r['hour']),
-                    dict(dow=r['dow'], hour=r['hour'], tokens=0, requests=0, cost=0.0, rated=False),
-                )
-                e['tokens'] += r['uncached_input'] + r['cached_input'] + r['output'] + r['cache_creation']
-                e['requests'] += r['requests']
-                if pricing:
-                    rate = rate_for(r['model'], pricing, r['day'])
-                    if rate:
-                        e['cost'] += estimate(dict(r), rate)
-                        e['rated'] = True
-            heatmap = [
-                dict(
-                    dow=e['dow'],
-                    hour=e['hour'],
-                    tokens=e['tokens'],
-                    requests=e['requests'],
-                    cost=round(e['cost'], 4) if e['rated'] else None,
-                )
-                for _, e in sorted(cells.items())
-            ]
-        # Calendar weeks start Monday; calendar months are not fixed day counts.
-        # Model-level rows let each bucket also carry request counts and a
-        # cost estimate (rates are keyed by model, so group by model first).
-        from ..pricing import estimate, rate_for
-
-        label_expr = self.GROUPS[group]
-        buckets = {}
+    def _query_buckets(self, c, R, rcount, sums, granularity, group, a, b, scope_sql, scope_args, pricing, aliases):
+        from ..aliases import resolve_project
         from ..insights import token_total
+        from ..pricing import estimate, rate_for
 
+        buckets = {}
         for r in c.execute(
             'SELECT '
             + BUCKET_SQL[granularity]
             + ' AS bucket,'
-            + label_expr
-            + ' AS label,model,date(ts,\'unixepoch\',\'+9 hours\') AS day,'
+            + self.GROUPS[group]
+            + " AS label,model,date(ts,'unixepoch','+9 hours') AS day,"
             + sums
             + ','
             + rcount
@@ -707,9 +660,7 @@ class UsageMixin:
             + ' GROUP BY bucket,label,model,day',
             (a.timestamp(), b.timestamp(), *scope_args),
         ):
-            blabel = (
-                resolve_project(r['label'], project_aliases) if group == 'project' and project_aliases else r['label']
-            )
+            blabel = resolve_project(r['label'], aliases) if group == 'project' and aliases else r['label']
             e = buckets.setdefault(
                 (r['bucket'], blabel), dict(requests=0, cost=0.0, unpriced=0, **dict.fromkeys(METRICS, 0))
             )
@@ -718,206 +669,203 @@ class UsageMixin:
             e['requests'] += r['requests']
             if pricing:
                 rate = rate_for(r['model'], pricing, r['day'])
-                # Tokens without a rate are counted so the cost view can say "미산정", not $0.
                 if rate:
                     e['cost'] += estimate(dict(r), rate)
                 else:
                     e['unpriced'] += token_total(dict(r))
-        buckets = [dict(bucket=k[0], label=k[1], **v) for k, v in buckets.items()]
-        compare_data = None
-        if sections != 'insights' and compare in ('previous', 'week', 'month'):
-            shift = self.COMPARE_SHIFTS.get(compare)
-            a2, b2 = (a - timedelta(days=shift), b - timedelta(days=shift)) if shift else (a - (b - a), a)
-            # Bucket shifted timestamps onto the current window's grid so
-            # the ghost series always matches the main series 1:1 — weekly
-            # and monthly buckets otherwise drift in count and alignment.
-            delta = int((a - a2).total_seconds())
-            shifted_sql = re.sub(r'\bts\b', f'(ts+{delta})', BUCKET_SQL[granularity])
-            cmp_buckets = {}
-            for r in c.execute(
-                'SELECT '
-                + shifted_sql
-                + ' AS bucket,'
-                + label_expr
-                + ' AS label,model,date(ts,\'unixepoch\',\'+9 hours\') AS day,'
-                + sums
-                + ','
-                + rcount
-                + ' FROM '
-                + R
-                + ' WHERE ts>=? AND ts<?'
-                + scope_sql
-                + ' GROUP BY bucket,label,model,day',
-                (a2.timestamp(), b2.timestamp(), *scope_args),
-            ):
-                clabel = (
-                    resolve_project(r['label'], project_aliases)
-                    if group == 'project' and project_aliases
-                    else r['label']
-                )
-                e = cmp_buckets.setdefault(
-                    (r['bucket'], clabel), dict(requests=0, cost=0.0, **dict.fromkeys(METRICS, 0))
-                )
-                for k in METRICS:
-                    e[k] += r[k]
-                e['requests'] += r['requests']
-                if pricing:
-                    rate = rate_for(r['model'], pricing, r['day'])
-                    if rate:
-                        e['cost'] += estimate(dict(r), rate)
-            cmp_series = []
-            cmp_labels = {r['label'] for r in buckets} | {k[1] for k in cmp_buckets}
-            for begin, _finish in calendar_buckets(a, b, granularity):
-                t = int(begin.timestamp())
-                cmp_series.append(
-                    dict(
-                        time=begin.isoformat(),
-                        compared_time=(begin - timedelta(seconds=delta)).isoformat(),
-                        values={label: cmp_buckets.get((t, label), {}) for label in cmp_labels},
-                    )
-                )
-            # The running period has only reached now; compare its total with the same
-            # elapsed span of the earlier window, not the whole of it.
-            effective = min(b, now)
-            elapsed = None
-            if effective > a:
-                stop = a2 + (effective - a)
-                elapsed = dict(
-                    c.execute(
-                        'SELECT ' + sums + ',' + count + ' FROM events WHERE ts>=? AND ts<?' + scope_sql,
-                        (a2.timestamp(), stop.timestamp(), *scope_args),
-                    ).fetchone()
-                )
-                elapsed.update(start=a2.isoformat(), end_exclusive=stop.isoformat())
-            compare_data = dict(
-                mode=compare,
-                label=self.COMPARE_LABELS[compare],
-                start=a2.isoformat(),
-                end_exclusive=b2.isoformat(),
-                series=cmp_series,
-                elapsed=elapsed,
-            )
-        # The period cards always compare with the window before (or the chosen comparison)
-        # cut at the same elapsed time. A window that starts before the first record is
-        # not complete, so no change is computed from it.
-        session_list = []
-        sessionless = 0
-        project_list = []
-        sessions_total = 0
-        if sections != 'core':
-            sessions = self.session_rows(
-                c, a.timestamp(), b.timestamp(), pricing, scope, project_aliases=project_aliases
-            )
-            sessions_total = len(sessions)
-            session_list = sorted(
-                sessions.values(),
-                key=lambda s: -(s['uncached_input'] + s['cached_input'] + s['output'] + s['cache_creation']),
-            )[:100]
-            sessionless = c.execute(
-                'SELECT COALESCE(SUM(requests),0) FROM events WHERE ts>=? AND ts<? AND session IS NULL' + scope_sql,
-                (a.timestamp(), b.timestamp(), *scope_args),
-            ).fetchone()[0]
-            projects = {}
-            if project_aliases:
-                session_sets = {}
-                for raw_proj, sid in c.execute(
-                    "SELECT COALESCE(NULLIF(project,''),'미분류'), session FROM events "
-                    'WHERE ts>=? AND ts<? AND session IS NOT NULL' + scope_sql + ' GROUP BY 1, 2',
-                    (a.timestamp(), b.timestamp(), *scope_args),
-                ):
-                    session_sets.setdefault(resolve_project(raw_proj, project_aliases), set()).add(sid)
-                project_sessions = {k: len(v) for k, v in session_sets.items()}
-            else:
-                project_sessions = dict(
-                    c.execute(
-                        "SELECT COALESCE(NULLIF(project,''),'미분류'),COUNT(DISTINCT session) FROM events WHERE ts>=? AND ts<?"
-                        + scope_sql
-                        + " GROUP BY COALESCE(NULLIF(project,''),'미분류')",
-                        (a.timestamp(), b.timestamp(), *scope_args),
-                    )
-                )
-            for r in c.execute(
-                '''SELECT project,model,date(ts,'unixepoch','+9 hours') AS day,MAX(ts) AS last_ts,'''
-                + count
-                + ','
-                + sums
-                + '''
-                FROM events WHERE ts>=? AND ts<?'''
-                + scope_sql
-                + ' GROUP BY project,model,day'
-                '',
-                (a.timestamp(), b.timestamp(), *scope_args),
-            ):
-                label = resolve_project(r['project'], project_aliases)
-                e = projects.setdefault(
-                    label,
-                    dict(
-                        project=label,
-                        sessions=project_sessions.get(label, 0),
-                        last_ts=r['last_ts'],
-                        requests=0,
-                        cost=0.0,
-                        rated=False,
-                        **dict.fromkeys(METRICS, 0),
-                    ),
-                )
-                e['last_ts'] = max(e['last_ts'], r['last_ts'])
-                e['requests'] += r['requests']
-                for k in METRICS:
-                    e[k] += r[k]
-                if pricing:
-                    rate = rate_for(r['model'], pricing, r['day'])
-                    if rate:
-                        e['cost'] += estimate(dict(r), rate)
-                        e['rated'] = True
-            project_list = sorted(
-                projects.values(),
-                key=lambda p: -(p['uncached_input'] + p['cached_input'] + p['output'] + p['cache_creation']),
-            )
-            for p in project_list:
-                p['cost'] = round(p['cost'], 2) if p.pop('rated') else None
-        calendar, lifetime_cost, lifetime_priced, month = self._period_free(
-            c, lifetime, midnight, pricing, sums, scope_sql, scope_args
-        )
-        if month is not None:
-            month['alert_usd'] = value_alert_usd
-        scope_options = {}
-        if sections != 'insights':
-            # The lists span the whole history, whatever the period or scope, so the
-            # rolling hour's events-only range does not matter: the rollup holds every
-            # scope column and the same per-group request sums.
-            scope_options = {
-                kind: [
-                    r[0]
-                    for r in c.execute(
-                        'SELECT '
-                        + expr
-                        + ' AS v,'
-                        + self.rcount.replace(' AS requests', '')
-                        + ' AS n FROM '
-                        + self.table
-                        + ' GROUP BY v ORDER BY n DESC,v LIMIT 50'
-                    )
-                ]
-                for kind, expr in self.SCOPE_KINDS.items()
-            }
-            if project_aliases and 'project' in scope_options:
-                scope_options['project'] = list(
-                    dict.fromkeys(resolve_project(v, project_aliases) for v in scope_options['project'])
-                )
-            claude_opts = [v for v in scope_options['account'] if is_claude(v)]
-            agy_opts = [v for v in scope_options['account'] if is_antigravity(v)]
-            acct_opts = [*(claude_opts if len(claude_opts) >= 2 else []), *(agy_opts if len(agy_opts) >= 2 else [])]
-            if acct_opts:
-                scope_options['account'] = acct_opts
-            else:
-                scope_options.pop('account')
-        from ..insights import usage_insights, token_total
+        return [dict(bucket=k[0], label=k[1], **v) for k, v in buckets.items()]
 
-        insights = None
-        if sections != 'core':
-            insights = usage_insights(c, a, b, now, period, first, total, rows, buckets, scope_sql, scope_args)
-            insights['month'] = month
+    def _query_compare(
+        self,
+        c,
+        R,
+        rcount,
+        sums,
+        count,
+        granularity,
+        group,
+        compare,
+        a,
+        b,
+        now,
+        scope_sql,
+        scope_args,
+        pricing,
+        aliases,
+        buckets,
+    ):
+        from ..aliases import resolve_project
+        from ..pricing import estimate, rate_for
+
+        shift = self.COMPARE_SHIFTS.get(compare)
+        a2, b2 = (a - timedelta(days=shift), b - timedelta(days=shift)) if shift else (a - (b - a), a)
+        delta = int((a - a2).total_seconds())
+        shifted_sql = re.sub(r'\bts\b', f'(ts+{delta})', BUCKET_SQL[granularity])
+        cmp_buckets = {}
+        for r in c.execute(
+            'SELECT '
+            + shifted_sql
+            + ' AS bucket,'
+            + self.GROUPS[group]
+            + " AS label,model,date(ts,'unixepoch','+9 hours') AS day,"
+            + sums
+            + ','
+            + rcount
+            + ' FROM '
+            + R
+            + ' WHERE ts>=? AND ts<?'
+            + scope_sql
+            + ' GROUP BY bucket,label,model,day',
+            (a2.timestamp(), b2.timestamp(), *scope_args),
+        ):
+            clabel = resolve_project(r['label'], aliases) if group == 'project' and aliases else r['label']
+            e = cmp_buckets.setdefault((r['bucket'], clabel), dict(requests=0, cost=0.0, **dict.fromkeys(METRICS, 0)))
+            for k in METRICS:
+                e[k] += r[k]
+            e['requests'] += r['requests']
+            if pricing:
+                rate = rate_for(r['model'], pricing, r['day'])
+                if rate:
+                    e['cost'] += estimate(dict(r), rate)
+        cmp_labels = {r['label'] for r in buckets} | {k[1] for k in cmp_buckets}
+        cmp_series = [
+            dict(
+                time=begin.isoformat(),
+                compared_time=(begin - timedelta(seconds=delta)).isoformat(),
+                values={label: cmp_buckets.get((int(begin.timestamp()), label), {}) for label in cmp_labels},
+            )
+            for begin, _finish in calendar_buckets(a, b, granularity)
+        ]
+        effective = min(b, now)
+        elapsed = None
+        if effective > a:
+            stop = a2 + (effective - a)
+            elapsed = dict(
+                c.execute(
+                    'SELECT ' + sums + ',' + count + ' FROM events WHERE ts>=? AND ts<?' + scope_sql,
+                    (a2.timestamp(), stop.timestamp(), *scope_args),
+                ).fetchone()
+            )
+            elapsed.update(start=a2.isoformat(), end_exclusive=stop.isoformat())
+        return dict(
+            mode=compare,
+            label=self.COMPARE_LABELS[compare],
+            start=a2.isoformat(),
+            end_exclusive=b2.isoformat(),
+            series=cmp_series,
+            elapsed=elapsed,
+        )
+
+    def _query_sessions_and_projects(self, c, a, b, pricing, scope, scope_sql, scope_args, sums, count, aliases):
+        from ..aliases import resolve_project
+        from ..pricing import estimate, rate_for
+
+        sessions = self.session_rows(c, a.timestamp(), b.timestamp(), pricing, scope, project_aliases=aliases)
+        sessions_total = len(sessions)
+        session_list = sorted(
+            sessions.values(),
+            key=lambda s: -(s['uncached_input'] + s['cached_input'] + s['output'] + s['cache_creation']),
+        )[:100]
+        sessionless = c.execute(
+            'SELECT COALESCE(SUM(requests),0) FROM events WHERE ts>=? AND ts<? AND session IS NULL' + scope_sql,
+            (a.timestamp(), b.timestamp(), *scope_args),
+        ).fetchone()[0]
+        if aliases:
+            session_sets = {}
+            for raw_proj, sid in c.execute(
+                "SELECT COALESCE(NULLIF(project,''),'미분류'), session FROM events "
+                'WHERE ts>=? AND ts<? AND session IS NOT NULL' + scope_sql + ' GROUP BY 1, 2',
+                (a.timestamp(), b.timestamp(), *scope_args),
+            ):
+                session_sets.setdefault(resolve_project(raw_proj, aliases), set()).add(sid)
+            project_sessions = {k: len(v) for k, v in session_sets.items()}
+        else:
+            project_sessions = dict(
+                c.execute(
+                    "SELECT COALESCE(NULLIF(project,''),'미분류'),COUNT(DISTINCT session) FROM events WHERE ts>=? AND ts<?"
+                    + scope_sql
+                    + " GROUP BY COALESCE(NULLIF(project,''),'미분류')",
+                    (a.timestamp(), b.timestamp(), *scope_args),
+                )
+            )
+        projects = {}
+        for r in c.execute(
+            "SELECT project,model,date(ts,'unixepoch','+9 hours') AS day,MAX(ts) AS last_ts,"
+            + count
+            + ','
+            + sums
+            + ' FROM events WHERE ts>=? AND ts<?'
+            + scope_sql
+            + ' GROUP BY project,model,day',
+            (a.timestamp(), b.timestamp(), *scope_args),
+        ):
+            label = resolve_project(r['project'], aliases)
+            e = projects.setdefault(
+                label,
+                dict(
+                    project=label,
+                    sessions=project_sessions.get(label, 0),
+                    last_ts=r['last_ts'],
+                    requests=0,
+                    cost=0.0,
+                    rated=False,
+                    **dict.fromkeys(METRICS, 0),
+                ),
+            )
+            e['last_ts'] = max(e['last_ts'], r['last_ts'])
+            e['requests'] += r['requests']
+            for k in METRICS:
+                e[k] += r[k]
+            if pricing:
+                rate = rate_for(r['model'], pricing, r['day'])
+                if rate:
+                    e['cost'] += estimate(dict(r), rate)
+                    e['rated'] = True
+        project_list = sorted(
+            projects.values(),
+            key=lambda p: -(p['uncached_input'] + p['cached_input'] + p['output'] + p['cache_creation']),
+        )
+        for p in project_list:
+            p['cost'] = round(p['cost'], 2) if p.pop('rated') else None
+        return session_list, sessions_total, sessionless, project_list
+
+    def _query_scope_options(self, c, aliases):
+        from ..aliases import resolve_project
+
+        scope_options = {
+            kind: [
+                r[0]
+                for r in c.execute(
+                    'SELECT '
+                    + expr
+                    + ' AS v,'
+                    + self.rcount.replace(' AS requests', '')
+                    + ' AS n FROM '
+                    + self.table
+                    + ' GROUP BY v ORDER BY n DESC,v LIMIT 50'
+                )
+            ]
+            for kind, expr in self.SCOPE_KINDS.items()
+        }
+        if aliases and 'project' in scope_options:
+            scope_options['project'] = list(
+                dict.fromkeys(resolve_project(v, aliases) for v in scope_options['project'])
+            )
+        claude_opts = [v for v in scope_options['account'] if is_claude(v)]
+        agy_opts = [v for v in scope_options['account'] if is_antigravity(v)]
+        acct_opts = [*(claude_opts if len(claude_opts) >= 2 else []), *(agy_opts if len(agy_opts) >= 2 else [])]
+        if acct_opts:
+            scope_options['account'] = acct_opts
+        else:
+            scope_options.pop('account')
+        return scope_options
+
+    def _compute_cost_summary(
+        self, c, R, sums, a, b, scope_sql, scope_args, pricing, rows, total, lifetime, lifetime_cost, lifetime_priced
+    ):
+        from ..insights import token_total
+        from ..pricing import COST_PARTS, cache_estimated_tokens, estimate, estimate_parts, rate_for
+
         cost = {
             'period': None,
             'lifetime': None,
@@ -927,67 +875,61 @@ class UsageMixin:
             'cache_estimated_tokens': 0,
             'by_type': None,
         }
-        if pricing:
-            from ..pricing import COST_PARTS, cache_estimated_tokens, estimate_parts
+        if not pricing:
+            return cost
+        priced = 0
+        savings = 0.0
+        by_type = dict.fromkeys(COST_PARTS, 0.0)
+        cost_by_row = {}
+        for r in c.execute(
+            "SELECT provider,route,model,date(ts,'unixepoch','+9 hours') AS day,"
+            + sums
+            + ' FROM '
+            + R
+            + ' WHERE ts>=? AND ts<?'
+            + scope_sql
+            + ' GROUP BY provider,route,model,day',
+            (a.timestamp(), b.timestamp(), *scope_args),
+        ):
+            rate = rate_for(r['model'], pricing, r['day'])
+            if rate:
+                priced += token_total(dict(r))
+                cost['cache_estimated_tokens'] += cache_estimated_tokens(dict(r), rate)
+                key = (r['provider'], r['route'], r['model'])
+                cost_by_row[key] = cost_by_row.get(key, 0) + estimate(dict(r), rate)
+                for part, value in estimate_parts(dict(r), rate).items():
+                    by_type[part] += value
+                savings += r['cached_input'] * (rate['input'] - rate.get('cached', rate['input'])) / 1e6
+        for row in rows:
+            row['est_cost'] = cost_by_row.get((row['provider'], row['route'], row['model']))
+        if priced:
+            cost['period'] = sum(cost_by_row.values())
+            cost['cache_savings'] = round(savings, 4)
+            cost['by_type'] = {part: round(value, 4) for part, value in by_type.items()}
+        if token_total(total):
+            cost['coverage'] = priced / token_total(total) * 100
+        if lifetime_priced:
+            cost['lifetime'] = lifetime_cost
+            if token_total(lifetime):
+                cost['lifetime_coverage'] = lifetime_priced / token_total(lifetime) * 100
+        return cost
 
-            priced = 0
-            savings = 0.0
-            by_type = dict.fromkeys(COST_PARTS, 0.0)
-            # Rows are (provider, route, model): a model used through two routes
-            # must not show the other route's spend on each row.
-            cost_by_row = {}
-            for r in c.execute(
-                'SELECT provider,route,model,date(ts,\'unixepoch\',\'+9 hours\') AS day,'
-                + sums
-                + ' FROM '
-                + R
-                + ' WHERE ts>=? AND ts<?'
-                + scope_sql
-                + ' GROUP BY provider,route,model,day',
-                (a.timestamp(), b.timestamp(), *scope_args),
-            ):
-                rate = rate_for(r['model'], pricing, r['day'])
-                if rate:
-                    priced += token_total(dict(r))
-                    cost['cache_estimated_tokens'] += cache_estimated_tokens(dict(r), rate)
-                    key = (r['provider'], r['route'], r['model'])
-                    cost_by_row[key] = cost_by_row.get(key, 0) + estimate(dict(r), rate)
-                    for part, value in estimate_parts(dict(r), rate).items():
-                        by_type[part] += value
-                    # What the cache reads would have cost as uncached input at the same list rate.
-                    savings += r['cached_input'] * (rate['input'] - rate.get('cached', rate['input'])) / 1e6
-            for row in rows:
-                row['est_cost'] = cost_by_row.get((row['provider'], row['route'], row['model']))
-            if priced:
-                cost['period'] = sum(cost_by_row.values())
-                cost['cache_savings'] = round(savings, 4)
-                # Where the estimate comes from: the token mix and the cost mix differ widely.
-                cost['by_type'] = {part: round(value, 4) for part, value in by_type.items()}
-            if token_total(total):
-                cost['coverage'] = priced / token_total(total) * 100
-            if lifetime_priced:
-                cost['lifetime'] = lifetime_cost
-                if token_total(lifetime):
-                    cost['lifetime_coverage'] = lifetime_priced / token_total(lifetime) * 100
-        # The same use by reasoning effort. A token costs the same at any effort; what differs
-        # is how many a request uses, so each level reports its volume per request.
+    def _query_efforts(self, c, R, rcount, sums, a, b, scope_sql, scope_args, pricing):
+        from ..insights import token_total
+        from ..pricing import estimate, rate_for
+
         efforts = {}
-        # The insights sections do not show it: their request skips the scan.
-        for r in (
-            c.execute(
-                'SELECT route,model,effort,date(ts,\'unixepoch\',\'+9 hours\') AS day,'
-                + sums
-                + ','
-                + rcount
-                + ' FROM '
-                + R
-                + ' WHERE ts>=? AND ts<?'
-                + scope_sql
-                + ' GROUP BY route,model,effort,day',
-                (a.timestamp(), b.timestamp(), *scope_args),
-            )
-            if sections != 'insights'
-            else ()
+        for r in c.execute(
+            "SELECT route,model,effort,date(ts,'unixepoch','+9 hours') AS day,"
+            + sums
+            + ','
+            + rcount
+            + ' FROM '
+            + R
+            + ' WHERE ts>=? AND ts<?'
+            + scope_sql
+            + ' GROUP BY route,model,effort,day',
+            (a.timestamp(), b.timestamp(), *scope_args),
         ):
             row = dict(r)
             name = _EFFORT_SUFFIX.sub('', row['model']) if row['route'] in NAMED_EFFORT_ROUTES else row['model']
@@ -1012,95 +954,117 @@ class UsageMixin:
             rate = rate_for(row['model'], pricing, row['day']) if pricing else None
             if rate:
                 e['cost'] = (e['cost'] or 0) + estimate(row, rate)
-        efforts = sorted(efforts.values(), key=lambda e: (-e['tokens'], e['route'], e['model'], e['effort'] or ''))
-        subs = []
+        return sorted(efforts.values(), key=lambda e: (-e['tokens'], e['route'], e['model'], e['effort'] or ''))
+
+    def _query_account_split(self, c, R, rcount, sums, base_route, a, b, scope_sql, scope_args, pricing):
+        from ..insights import token_total
+        from ..pricing import estimate, rate_for
+
+        split = {}
+        for r in c.execute(
+            'SELECT '
+            + self.ACCOUNT_SQL
+            + " AS account,model,date(ts,'unixepoch','+9 hours') AS day,"
+            + sums
+            + ','
+            + rcount
+            + ' FROM '
+            + R
+            + ' WHERE route=? AND ts>=? AND ts<?'
+            + scope_sql
+            + ' GROUP BY 1,2,3',
+            (base_route, a.timestamp(), b.timestamp(), *scope_args),
+        ):
+            e = split.setdefault(r['account'], dict(account=r['account'], tokens=0, requests=0, cost=None))
+            e['tokens'] += token_total(dict(r))
+            e['requests'] += r['requests']
+            rate = rate_for(r['model'], pricing, r['day']) if pricing else None
+            if rate:
+                e['cost'] = (e['cost'] or 0) + estimate(dict(r), rate)
+        return sorted(split.values(), key=lambda e: (-e['tokens'], e['account']))
+
+    def _compute_subscriptions(
+        self,
+        c,
+        R,
+        rcount,
+        sums,
+        period,
+        a,
+        b,
+        now,
+        scope_sql,
+        scope_args,
+        pricing,
+        subscriptions,
+        ended,
+        price_history,
+        rows,
+    ):
+        from ..insights import token_total
+        from ..subscriptions import MONTH_DAYS, clean_history, segments, weighted
+
         claude_routes = [r[0] for r in c.execute('SELECT route FROM claude_accounts')]
         agy_routes = [r[0] for r in c.execute('SELECT route FROM antigravity_accounts')]
-        # A sole identified non-default home still has its own subscription route.
         separate_claude = any(route != 'claude-code' for route in claude_routes)
         separate_agy = any(route != 'antigravity' for route in agy_routes)
-
-        def _account_split(base_route):
-            split = {}
-            for r in c.execute(
-                'SELECT '
-                + self.ACCOUNT_SQL
-                + ' AS account,model,date(ts,\'unixepoch\',\'+9 hours\') AS day,'
-                + sums
-                + ','
-                + rcount
-                + ' FROM '
-                + R
-                + ' WHERE route=? AND ts>=? AND ts<?'
-                + scope_sql
-                + ' GROUP BY 1,2,3',
-                (base_route, a.timestamp(), b.timestamp(), *scope_args),
-            ):
-                e = split.setdefault(r['account'], dict(account=r['account'], tokens=0, requests=0, cost=None))
-                e['tokens'] += token_total(dict(r))
-                e['requests'] += r['requests']
-                rate = rate_for(r['model'], pricing, r['day']) if pricing else None
-                if rate:
-                    e['cost'] = (e['cost'] or 0) + estimate(dict(r), rate)
-            return sorted(split.values(), key=lambda e: (-e['tokens'], e['account']))
-
-        # Several Claude/Antigravity accounts: each service total split by account
-        # so the parts add up to the service (reconciliation adds supplements for Claude).
-        claude_split = _account_split('claude-code') if separate_claude and period != '1h' else None
-        antigravity_split = _account_split('antigravity') if separate_agy and period != '1h' else None
-        if (subscriptions or separate_claude or separate_agy) and period != '1h':
-            by_route = {}
-            tokens_by_route = {}
-            for row in rows:
-                tokens_by_route[row['route']] = tokens_by_route.get(row['route'], 0) + token_total(row)
-                if row.get('est_cost') is not None:
-                    by_route[row['route']] = by_route.get(row['route'], 0) + row['est_cost']
-            for base_route, acct_split in (('claude-code', claude_split), ('antigravity', antigravity_split)):
-                if acct_split is not None:
-                    # Each subscription account is valued with its own requests.
-                    by_route = {k: v for k, v in by_route.items() if k != base_route}
-                    tokens_by_route.pop(base_route, None)
-                    for e in acct_split:
-                        tokens_by_route[e['account']] = e['tokens']
-                        if e['cost'] is not None:
-                            by_route[e['account']] = e['cost']
-            # Scale by the elapsed part of the period: a running week is not seven days yet.
-            days = max(1, (min(b, now) - a).total_seconds() / 86400)
-            prices = dict(subscriptions or {})
-            # Several Claude/Antigravity accounts: list each one, priced or not, so a missing price is visible.
-            if separate_claude:
-                for route in claude_routes:
+        claude_split = (
+            self._query_account_split(c, R, rcount, sums, 'claude-code', a, b, scope_sql, scope_args, pricing)
+            if separate_claude and period != '1h'
+            else None
+        )
+        antigravity_split = (
+            self._query_account_split(c, R, rcount, sums, 'antigravity', a, b, scope_sql, scope_args, pricing)
+            if separate_agy and period != '1h'
+            else None
+        )
+        subs = []
+        if not ((subscriptions or separate_claude or separate_agy) and period != '1h'):
+            return subs, claude_split, antigravity_split
+        by_route, tokens_by_route = {}, {}
+        for row in rows:
+            tokens_by_route[row['route']] = tokens_by_route.get(row['route'], 0) + token_total(row)
+            if row.get('est_cost') is not None:
+                by_route[row['route']] = by_route.get(row['route'], 0) + row['est_cost']
+        for base_route, acct_split in (('claude-code', claude_split), ('antigravity', antigravity_split)):
+            if acct_split is not None:
+                by_route.pop(base_route, None)
+                tokens_by_route.pop(base_route, None)
+                for e in acct_split:
+                    tokens_by_route[e['account']] = e['tokens']
+                    if e['cost'] is not None:
+                        by_route[e['account']] = e['cost']
+        days = max(1, (min(b, now) - a).total_seconds() / 86400)
+        prices = dict(subscriptions or {})
+        for sep, route_list in ((separate_claude, claude_routes), (separate_agy, agy_routes)):
+            if sep:
+                for route in route_list:
                     if route not in ended:
                         prices.setdefault(route, None)
-            if separate_agy:
-                for route in agy_routes:
-                    if route not in ended:
-                        prices.setdefault(route, None)
-            from ..subscriptions import MONTH_DAYS, clean_history, segments, weighted
-
-            history = clean_history(price_history)
-            lo, hi = a.timestamp(), min(b, now).timestamp()
-            for route, monthly in prices.items():
-                if monthly is not None and (not isinstance(monthly, (int, float)) or monthly < 0):
-                    continue
-                est = by_route.get(route)
-                # The value is set against the prices of the same span: a price changed
-                # later does not re-value earlier use.
-                parts = segments(monthly, history.get(route), lo, hi) if monthly is not None else []
-                # No tokens in the period is not the same as tokens without a list price.
-                subs.append(
-                    dict(
-                        route=route,
-                        monthly_usd=monthly,
-                        period_cost=est,
-                        period_tokens=tokens_by_route.get(route, 0),
-                        monthly_equiv=est * MONTH_DAYS / days if est is not None else None,
-                        effective_usd=weighted(parts) if parts else monthly,
-                        price_segments=self._price_segments(c, R, route, parts, pricing, scope_sql, scope_args)
-                        if len(parts) > 1
-                        else None,
-                    )
+        history = clean_history(price_history)
+        lo, hi = a.timestamp(), min(b, now).timestamp()
+        for route, monthly in prices.items():
+            if monthly is not None and (not isinstance(monthly, (int, float)) or monthly < 0):
+                continue
+            est = by_route.get(route)
+            parts = segments(monthly, history.get(route), lo, hi) if monthly is not None else []
+            subs.append(
+                dict(
+                    route=route,
+                    monthly_usd=monthly,
+                    period_cost=est,
+                    period_tokens=tokens_by_route.get(route, 0),
+                    monthly_equiv=est * MONTH_DAYS / days if est is not None else None,
+                    effective_usd=weighted(parts) if parts else monthly,
+                    price_segments=self._price_segments(c, R, route, parts, pricing, scope_sql, scope_args)
+                    if len(parts) > 1
+                    else None,
                 )
+            )
+        return subs, claude_split, antigravity_split
+
+    @staticmethod
+    def _build_series(buckets, intervals, a, b, cumulative):
         labels = sorted({r['label'] for r in buckets})
         lookup = {(r['bucket'], r['label']): r for r in buckets}
         running = {label: dict(requests=0, cost=0.0, unpriced=0, **dict.fromkeys(METRICS, 0)) for label in labels}
@@ -1122,6 +1086,129 @@ class UsageMixin:
                     partial=begin < a or finish > b,
                 )
             )
+        return labels, series
+
+    COVERAGE_NOTE = (
+        '로컬·클라우드 요청 기록과 서버 누계를 중복 없이 대조합니다. KST 기준으로 배분 가능한 토큰은 차트에 포함하고, '
+        '일자를 확정할 수 없는 계정·세션 누계는 미배분으로 표시합니다. 계정 차이를 dot 사용량으로 단정하지 않습니다. '
+        '다른 PC의 사용량은 미수집입니다. Antigravity는 로컬 대화 DB, Devin은 로컬 sessions.db의 요청별 사용량을 집계합니다. '
+        '삭제된 기록과 원본 모델명이 없는 요청은 완전히 복구할 수 없습니다. 직접 API 과금은 분석하지 않습니다.'
+    )
+    TOKEN_NOTE = (
+        '출력은 추론을 포함하며, 추론 미제공과 실제 0을 수신 건수로 구분합니다. '
+        '캐시 생성의 5분·1시간·미확인 값은 생성 합계의 세부 항목입니다. '
+        'Advisor 토큰은 포함하고 내부 호출 수는 API 요청 수와 따로 표시합니다. '
+        '보존 시간이나 해당 단가가 없으면 캐시 생성 기본 단가로 추정합니다.'
+    )
+
+    def _query_total_and_rows(self, c, R, rcount, sums, a, b, scope_sql, scope_args):
+        total = dict(
+            c.execute(
+                'SELECT ' + sums + ',' + rcount + ' FROM ' + R + ' WHERE ts>=? AND ts<?' + scope_sql,
+                (a.timestamp(), b.timestamp(), *scope_args),
+            ).fetchone()
+        )
+        rows = [
+            dict(r)
+            for r in c.execute(
+                'SELECT provider,route,model,'
+                + rcount
+                + ','
+                + sums
+                + ' FROM '
+                + R
+                + ' WHERE ts>=? AND ts<?'
+                + scope_sql
+                + ' GROUP BY provider,route,model ORDER BY SUM(uncached_input+cached_input+output+cache_creation) DESC,provider,route,model',
+                (a.timestamp(), b.timestamp(), *scope_args),
+            )
+        ]
+        return total, rows
+
+    def _usage_body(self, c, opts, now, midnight, scope_sql, scope_args, sums, count, lifetime, cutoff):
+        from ..insights import usage_insights
+
+        period, granularity, group = opts['period'], opts['granularity'], opts['group']
+        sections, pricing, aliases = opts['sections'], opts['pricing'], opts['aliases']
+        first, a, b = self._resolve_period_bounds(
+            c, period, opts['start'], opts['end'], midnight, cutoff, opts['scope'], scope_sql, scope_args, aliases
+        )
+        intervals = calendar_buckets(a, b, granularity)
+        R, rcount = ('events', count) if period == '1h' else (self.table, self.rcount)
+        total, rows = self._query_total_and_rows(c, R, rcount, sums, a, b, scope_sql, scope_args)
+        heatmap = (
+            self._query_heatmap(c, R, rcount, sums, a, b, scope_sql, scope_args, pricing)
+            if sections != 'insights'
+            else []
+        )
+        buckets = self._query_buckets(
+            c, R, rcount, sums, granularity, group, a, b, scope_sql, scope_args, pricing, aliases
+        )
+        compare_data = (
+            self._query_compare(
+                c,
+                R,
+                rcount,
+                sums,
+                count,
+                granularity,
+                group,
+                opts['compare'],
+                a,
+                b,
+                now,
+                scope_sql,
+                scope_args,
+                pricing,
+                aliases,
+                buckets,
+            )
+            if sections != 'insights' and opts['compare'] in ('previous', 'week', 'month')
+            else None
+        )
+        if sections != 'core':
+            session_list, sessions_total, sessionless, project_list = self._query_sessions_and_projects(
+                c, a, b, pricing, opts['scope'], scope_sql, scope_args, sums, count, aliases
+            )
+        else:
+            session_list, sessions_total, sessionless, project_list = [], 0, 0, []
+        calendar, lifetime_cost, lifetime_priced, month = self._period_free(
+            c, lifetime, midnight, pricing, sums, scope_sql, scope_args
+        )
+        if month is not None:
+            month['alert_usd'] = opts['value_alert_usd']
+        scope_options = self._query_scope_options(c, aliases) if sections != 'insights' else {}
+        insights = (
+            {**usage_insights(c, a, b, now, period, first, total, rows, buckets, scope_sql, scope_args), 'month': month}
+            if sections != 'core'
+            else None
+        )
+        cost = self._compute_cost_summary(
+            c, R, sums, a, b, scope_sql, scope_args, pricing, rows, total, lifetime, lifetime_cost, lifetime_priced
+        )
+        efforts = (
+            self._query_efforts(c, R, rcount, sums, a, b, scope_sql, scope_args, pricing)
+            if sections != 'insights'
+            else []
+        )
+        subs, claude_split, antigravity_split = self._compute_subscriptions(
+            c,
+            R,
+            rcount,
+            sums,
+            period,
+            a,
+            b,
+            now,
+            scope_sql,
+            scope_args,
+            pricing,
+            opts['subscriptions'],
+            opts['ended'],
+            opts['price_history'],
+            rows,
+        )
+        labels, series = self._build_series(buckets, intervals, a, b, opts['cumulative'])
         return dict(
             period=period,
             start=a.isoformat(),
@@ -1147,10 +1234,10 @@ class UsageMixin:
             sessionless_requests=sessionless,
             projects=project_list,
             compare=compare_data,
-            scope=scope,
+            scope=opts['scope'],
             scope_options=scope_options,
-            coverage='로컬·클라우드 요청 기록과 서버 누계를 중복 없이 대조합니다. KST 기준으로 배분 가능한 토큰은 차트에 포함하고, 일자를 확정할 수 없는 계정·세션 누계는 미배분으로 표시합니다. 계정 차이를 dot 사용량으로 단정하지 않습니다. 다른 PC의 사용량은 미수집입니다. Antigravity는 로컬 대화 DB, Devin은 로컬 sessions.db의 요청별 사용량을 집계합니다. 삭제된 기록과 원본 모델명이 없는 요청은 완전히 복구할 수 없습니다. 직접 API 과금은 분석하지 않습니다.',
-            token_note='출력은 추론을 포함하며, 추론 미제공과 실제 0을 수신 건수로 구분합니다. 캐시 생성의 5분·1시간·미확인 값은 생성 합계의 세부 항목입니다. Advisor 토큰은 포함하고 내부 호출 수는 API 요청 수와 따로 표시합니다. 보존 시간이나 해당 단가가 없으면 캐시 생성 기본 단가로 추정합니다.',
+            coverage=self.COVERAGE_NOTE,
+            token_note=self.TOKEN_NOTE,
         )
 
     def storage_row(self, checked=None):

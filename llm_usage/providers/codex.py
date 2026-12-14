@@ -33,8 +33,48 @@ def _codex_account_metadata(data, profile):
     return ((ident, workspace) if isinstance(ident, str) and ident else None), revision
 
 
+def _record_codex_account(store, c, data, checked, account_profile):
+    from ..codex_usage import bind_account
+    from ..resources import account, codex_resources, observe_account
+
+    ident, revision = _codex_account_metadata(data, account_profile)
+    groups_for_policy = data.get('rateLimitsByLimitId') or {'codex': data.get('rateLimits') or {}}
+    plans = sorted(
+        {str(row['planType']) for row in groups_for_policy.values() if isinstance(row, dict) and row.get('planType')}
+    )
+    owner = observe_account(
+        c,
+        'codex',
+        ident,
+        checked,
+        plan_revision=plans or None,
+        credential_revision=revision
+        if account_profile is not None
+        else (account(c, 'codex') or {}).get('credential_revision'),
+        retain_matching_identity=account_profile is not None,
+    )
+    if owner and owner['checked'] > checked:
+        return None
+    bind_account(store, c, ident, owner['account_key'] if owner else None, checked)
+    resource_count = codex_resources(c, data, checked)
+    store.save_state(
+        c,
+        'quota_policy:codex',
+        dict(
+            checked=checked,
+            ordinary_allowed=data.get('ordinaryUsageAllowed')
+            if isinstance(data.get('ordinaryUsageAllowed'), bool)
+            else None,
+            spending_blocked=any(
+                row.get('spendControlReached') is True for row in groups_for_policy.values() if isinstance(row, dict)
+            ),
+        ),
+    )
+    return resource_count
+
+
 def codex_limits(store, c, data, checked, source='codex', account_profile=None):
-    from ..resources import observe_account, account, codex_resources, SKEW, timestamp
+    from ..resources import SKEW, timestamp
 
     if not isinstance(data, dict):
         raise ValueError('한도 응답 형식')
@@ -42,47 +82,9 @@ def codex_limits(store, c, data, checked, source='codex', account_profile=None):
         return 0
     resource_count = 0
     if source == 'codex':
-        ident, revision = _codex_account_metadata(data, account_profile)
-        groups_for_policy = data.get('rateLimitsByLimitId') or {'codex': data.get('rateLimits') or {}}
-        plans = sorted(
-            {
-                str(row['planType'])
-                for row in groups_for_policy.values()
-                if isinstance(row, dict) and row.get('planType')
-            }
-        )
-        owner = observe_account(
-            c,
-            'codex',
-            ident,
-            checked,
-            plan_revision=plans or None,
-            credential_revision=revision
-            if account_profile is not None
-            else (account(c, 'codex') or {}).get('credential_revision'),
-            retain_matching_identity=account_profile is not None,
-        )
-        if owner and owner['checked'] > checked:
+        resource_count = _record_codex_account(store, c, data, checked, account_profile)
+        if resource_count is None:
             return 0
-        from ..codex_usage import bind_account
-
-        bind_account(store, c, ident, owner['account_key'] if owner else None, checked)
-        resource_count = codex_resources(c, data, checked)
-        store.save_state(
-            c,
-            'quota_policy:codex',
-            dict(
-                checked=checked,
-                ordinary_allowed=data.get('ordinaryUsageAllowed')
-                if isinstance(data.get('ordinaryUsageAllowed'), bool)
-                else None,
-                spending_blocked=any(
-                    row.get('spendControlReached') is True
-                    for row in groups_for_policy.values()
-                    if isinstance(row, dict)
-                ),
-            ),
-        )
     groups = data.get('rateLimitsByLimitId')
     if not groups:
         row = data.get('rateLimits', data)

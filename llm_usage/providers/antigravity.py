@@ -253,33 +253,10 @@ def zerosub_bucket(window_id):
     return slug if AGY_QUOTA_BUCKET.fullmatch(slug) else None
 
 
-def agy_zerosub_limits(store, c, route, entry, now, account_key=None):
-    """Import one account's quota entry from Paseo zerosub/usage.json.
-
-    Uses the original fetchedAt timestamp so stale cache entries are never
-    presented as fresh. Unused windows (100% remaining with epoch-0 reset) keep
-    reset=0 matching the status-line convention."""
-    from ..antigravity_accounts import account_source
-    from ..resources import SKEW, observe_account
-
-    source_name = account_source(route)
-    if not isinstance(entry, dict):
-        return 0
-    try:
-        checked = stamp(entry.get('fetchedAt')) if entry.get('fetchedAt') else None
-    except (TypeError, ValueError, AttributeError):
-        checked = None
-    if not number(checked) or checked <= 0 or checked > now + SKEW:
-        checked = None
-    if entry.get('error'):
-        store.source(c, source_name, 'error', 'Paseo zerosub 한도 조회 오류', checked or now)
-        return 0
-    if checked is None:
-        store.source(c, source_name, 'unavailable', 'Paseo zerosub 응답에 확인 시각이 없습니다.', now)
-        return 0
+def _parse_zerosub_windows(windows):
     parsed_rows = []
     skipped = 0
-    for row in entry.get('windows') or []:
+    for row in windows or []:
         if not isinstance(row, dict):
             skipped += 1
             continue
@@ -298,6 +275,30 @@ def agy_zerosub_limits(store, c, route, entry, now, account_key=None):
         if reset is not None and reset <= 0:
             reset = 0.0 if remaining >= 100.0 else None
         parsed_rows.append((bucket, remaining, reset))
+    return parsed_rows, skipped
+
+
+def agy_zerosub_limits(store, c, route, entry, now, account_key=None):
+    """Import one account's quota entry from Paseo zerosub/usage.json."""
+    from ..antigravity_accounts import account_source
+    from ..resources import SKEW, observe_account
+
+    source_name = account_source(route)
+    if not isinstance(entry, dict):
+        return 0
+    try:
+        checked = stamp(entry.get('fetchedAt')) if entry.get('fetchedAt') else None
+    except (TypeError, ValueError, AttributeError):
+        checked = None
+    if not number(checked) or checked <= 0 or checked > now + SKEW:
+        checked = None
+    if entry.get('error'):
+        store.source(c, source_name, 'error', 'Paseo zerosub 한도 조회 오류', checked or now)
+        return 0
+    if checked is None:
+        store.source(c, source_name, 'unavailable', 'Paseo zerosub 응답에 확인 시각이 없습니다.', now)
+        return 0
+    parsed_rows, skipped = _parse_zerosub_windows(entry.get('windows'))
     if parsed_rows and account_key:
         observe_account(c, route, account_key, checked, retain_matching_identity=True)
     written = set()
@@ -311,9 +312,7 @@ def agy_zerosub_limits(store, c, route, entry, now, account_key=None):
         if not number(prev_checked) or prev_checked <= checked:
             store.save_state(c, snap_key, dict(checked=checked, source=source_name, buckets=sorted(written)))
         if skipped == 0:
-            for bucket, row_checked in c.execute(
-                'SELECT bucket,checked FROM limits WHERE route=?', (route,)
-            ).fetchall():
+            for bucket, row_checked in c.execute('SELECT bucket,checked FROM limits WHERE route=?', (route,)):
                 if (
                     bucket not in written
                     and AGY_POOL_BUCKET.fullmatch(bucket)
@@ -747,17 +746,42 @@ def poll_antigravity_cli(store, settings, contexts=None, now=None):
         return False
 
 
+def _agy_cli_windows_current(store, route, source, now):
+    from ..antigravity_accounts import FAMILY
+    from ..db.schema import QUOTA_PARENTS
+
+    with store.connect() as c:
+        rows = c.execute('SELECT bucket,checked,source,remaining,resets FROM limits WHERE route=?', (route,)).fetchall()
+    seen = {row[0]: row for row in rows}
+    wait = max(60, store.thresholds['stale_seconds'] - 300)
+
+    def read_recently(bucket):
+        row = seen.get(bucket)
+        return bool(row and number(row[1]) and now - row[1] < wait)
+
+    def applies(bucket):
+        parent = QUOTA_PARENTS.get((FAMILY, bucket))
+        if not parent or not read_recently(parent):
+            return True
+        _, _, _, remaining, resets = seen[parent]
+        return not (number(remaining) and remaining <= 0 and (not number(resets) or resets > now))
+
+    if all(read_recently(bucket) for bucket in AGY_BASE_BUCKETS if applies(bucket)):
+        if not any(row[2] == source for row in rows if row[0] in AGY_BASE_BUCKETS):
+            _agy_cli_waiting(store, AGY_CLI_IDLE, only=source)
+        return True
+    return False
+
+
 def _poll_antigravity_cli(store, settings, contexts, now):
     from .. import limits as _limits
-    from ..antigravity_accounts import AUTH_RELATIVE, FAMILY, accounts as discover_accounts, identity_of, suffix
+    from ..antigravity_accounts import AUTH_RELATIVE, accounts as discover_accounts, identity_of, suffix
     from ..config import ended_routes
-    from ..db.schema import QUOTA_PARENTS
     from .http import account_poll
 
     if contexts is None:
         ended = ended_routes(settings)
         contexts = [ctx for ctx in discover_accounts(store, settings, now=now) if ctx['route'] not in ended]
-    # The CLI reads the login of the home it runs in, so only that home's account is asked.
     own_auth = os.path.realpath(Path.home() / AUTH_RELATIVE)
     found = None
     for ctx in contexts:
@@ -774,36 +798,11 @@ def _poll_antigravity_cli(store, settings, contexts, now):
     ctx, home = found
     route = ctx['route']
     source = 'antigravity-cli' + suffix(route)
-    # After a login change the earlier account's row would otherwise keep its last state.
     _agy_cli_waiting(store, '이 홈의 로그인이 다른 계정으로 바뀌어 대기 중', other_than=source)
     if identity_of(home['auth_file'])[0] != ctx['key']:
-        # The login file does not name this account itself: an answer could not be accepted.
         _agy_cli_waiting(store, '이 홈의 로그인 계정을 확인하지 못해 대기 중', only=source)
         return False
-    with store.connect() as c:
-        rows = c.execute('SELECT bucket,checked,source,remaining,resets FROM limits WHERE route=?', (route,)).fetchall()
-    seen = {row[0]: row for row in rows}
-    wait = max(60, store.thresholds['stale_seconds'] - 300)
-
-    def read_recently(bucket):
-        row = seen.get(bucket)
-        return bool(row and number(row[1]) and now - row[1] < wait)
-
-    def applies(bucket):
-        # While a weekly window is exhausted the provider does not apply its 5-hour window,
-        # and the Paseo cache then leaves that window out. Asking the CLI for it every cycle
-        # would only repeat "not applied"; it is asked again once the weekly window is not 0.
-        parent = QUOTA_PARENTS.get((FAMILY, bucket))
-        if not parent or not read_recently(parent):
-            return True
-        _, _, _, remaining, resets = seen[parent]
-        return not (number(remaining) and remaining <= 0 and (not number(resets) or resets > now))
-
-    current = all(read_recently(bucket) for bucket in AGY_BASE_BUCKETS if applies(bucket))
-    if current:
-        # Its own values are still current: nothing to say. Another path's are: it is waiting.
-        if not any(row[2] == source for row in rows if row[0] in AGY_BASE_BUCKETS):
-            _agy_cli_waiting(store, AGY_CLI_IDLE, only=source)
+    if _agy_cli_windows_current(store, route, source, now):
         return False
     binary = settings.get('antigravity_binary') or _limits.shutil.which('agy')
     if not binary:
@@ -832,10 +831,8 @@ def _poll_antigravity_cli(store, settings, contexts, now):
     with store.connect() as c:
         state = store.state(c, state_key, {})
         if state.get('failures', 0) >= AGY_CLI_QUIET_AFTER and state.get('credential_mtime') != credential:
-            # A new login is worth asking at once.
             store.save_state(c, state_key, {})
-    attempted = []
-    received = []
+    attempted, received = [], []
 
     def read():
         attempted.append(True)
@@ -845,7 +842,6 @@ def _poll_antigravity_cli(store, settings, contexts, now):
             with store.connect() as c:
                 store.save_state(c, AGY_CLI_BINARY_STATE, dict(build, supported=False, answered=False))
             raise
-        # The answer belongs to whoever is logged in when the CLI ran.
         if identity_of(auth_file)[0] != ctx['key']:
             raise AgyCliFailed('login changed')
         return data
@@ -871,10 +867,9 @@ def _poll_antigravity_cli(store, settings, contexts, now):
     if not received:
         with store.connect() as c:
             state = store.state(c, state_key, {})
-            answered_before = c.execute('SELECT 1 FROM source_health WHERE name=?', (source,)).fetchone()
-            if not answered_before and state.get('failures', 0) >= AGY_CLI_QUIET_AFTER:
-                # Also between attempts, so a waiting text from a moment when another
-                # path was current does not stay over windows that are old again.
+            if not c.execute('SELECT 1 FROM source_health WHERE name=?', (source,)).fetchone() and (
+                state.get('failures', 0) >= AGY_CLI_QUIET_AFTER
+            ):
                 store.source_changed(c, source, 'unavailable', AGY_CLI_QUIET)
                 if attempted:
                     store.save_state(c, state_key, dict(state, next_attempt=time.time() + AGY_CLI_QUIET_RETRY))

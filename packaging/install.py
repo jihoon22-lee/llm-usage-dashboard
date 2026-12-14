@@ -54,6 +54,94 @@ def build_frontend(owner):
     subprocess.run([*npm, 'run', 'build'], cwd=frontend, check=True)
 
 
+def _render_units(owner_name, gid, home, config_path, data_dir):
+    env = (
+        f'Environment=LLM_USAGE_CONFIG={config_path}\n'
+        f'Environment=HOME={home}\n'
+        f'Environment=PATH={home}/.local/bin:/usr/local/bin:/usr/bin:/bin\n'
+    )
+    common = f'''Type=simple
+User={owner_name}
+Group={gid}
+WorkingDirectory={PROJECT}
+{env}RestartSec=5
+TimeoutStopSec=20
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+TasksMax=96
+'''
+    web = f'''[Unit]
+Description=LLM Usage
+Wants=llm-usage-collector.service
+After=network.target
+[Service]
+{common}Restart=on-failure
+ExecStart={PROJECT}/.venv/bin/gunicorn --no-control-socket --workers 1 --threads 4 --timeout 120 --umask 0077 --bind 127.0.0.1:8766 --bind unix:/run/llm-usage/http.sock llm_usage.webapp:create_app()
+RuntimeDirectory=llm-usage
+RuntimeDirectoryMode=0700
+ReadWritePaths={data_dir}
+MemoryHigh=192M
+MemoryMax=384M
+[Install]
+WantedBy=multi-user.target
+'''
+    collector = f'''[Unit]
+Description=LLM Usage background collector
+PartOf=llm-usage.service
+After=network-online.target
+[Service]
+{common}# A signal from outside systemd (e.g. a stray kill) must not leave collection stopped;
+# systemctl stop and the web unit's PartOf stop still stop it.
+Restart=always
+# The collector pings the watchdog every loop; a hung loop is restarted too.
+WatchdogSec=1800
+NotifyAccess=main
+ExecStart={PROJECT}/.venv/bin/llm-usage collect
+ReadWritePaths={data_dir} -{home}/.codex
+# The page cache of a DB that grows past 1 GB counts here too; below this the collector
+# is reclaimed and slowed instead of stopped (MemoryMax).
+MemoryHigh=768M
+MemoryMax=1024M
+Nice=10
+'''
+    return web, collector
+
+
+def _register_resource_guard(origin):
+    dest = Path('/opt/wsl-resource-guard')
+    if not (dest / 'wsl_resource_guard/service_control.py').exists():
+        raise RuntimeError('Resource Guard 서비스 관리 설치가 필요합니다.')
+    sys.path.insert(0, str(dest))
+    from wsl_resource_guard.services import ServiceError, request_control
+
+    for _ in range(60):
+        try:
+            registered = request_control({'op': 'list'})
+            break
+        except ServiceError:
+            time.sleep(0.25)
+    else:
+        raise RuntimeError('Resource Guard 서비스 관리자 준비 실패')
+    if not any(row['id'] == 'llm-usage' for row in registered['services']):
+        request_control(
+            {
+                'op': 'register',
+                'key': 'systemd:llm-usage.service',
+                'name': 'LLM Usage',
+                'url': origin + '/',
+            }
+        )
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--owner', help='Non-root service owner (defaults to SUDO_USER)')
@@ -109,60 +197,7 @@ def main():
     backup = BACKUPS / time.strftime('%Y%m%d-%H%M%S')
     backup.mkdir(parents=True, mode=0o700)
     (backup / 'tailscale-serve.json').write_text(json.dumps(serve))
-    env = f'Environment=LLM_USAGE_CONFIG={config_path}\nEnvironment=HOME={home}\nEnvironment=PATH={home}/.local/bin:/usr/local/bin:/usr/bin:/bin\n'
-    common = f'''Type=simple
-User={args.owner}
-Group={owner.pw_gid}
-WorkingDirectory={PROJECT}
-{env}RestartSec=5
-TimeoutStopSec=20
-NoNewPrivileges=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectSystem=strict
-ProtectHome=read-only
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-CapabilityBoundingSet=
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-UMask=0077
-TasksMax=96
-'''
-    web = f'''[Unit]
-Description=LLM Usage
-Wants=llm-usage-collector.service
-After=network.target
-[Service]
-{common}Restart=on-failure
-ExecStart={PROJECT}/.venv/bin/gunicorn --no-control-socket --workers 1 --threads 4 --timeout 120 --umask 0077 --bind 127.0.0.1:8766 --bind unix:/run/llm-usage/http.sock llm_usage.webapp:create_app()
-RuntimeDirectory=llm-usage
-RuntimeDirectoryMode=0700
-ReadWritePaths={data_dir}
-MemoryHigh=192M
-MemoryMax=384M
-[Install]
-WantedBy=multi-user.target
-'''
-    collector = f'''[Unit]
-Description=LLM Usage background collector
-PartOf=llm-usage.service
-After=network-online.target
-[Service]
-{common}# A signal from outside systemd (e.g. a stray kill) must not leave collection stopped;
-# systemctl stop and the web unit's PartOf stop still stop it.
-Restart=always
-# The collector pings the watchdog every loop; a hung loop is restarted too.
-WatchdogSec=1800
-NotifyAccess=main
-ExecStart={PROJECT}/.venv/bin/llm-usage collect
-ReadWritePaths={data_dir} -{home}/.codex
-# The page cache of a DB that grows past 1 GB counts here too; below this the collector
-# is reclaimed and slowed instead of stopped (MemoryMax).
-MemoryHigh=768M
-MemoryMax=1024M
-Nice=10
-'''
+    web, collector = _render_units(args.owner, owner.pw_gid, home, config_path, data_dir)
     build_frontend(owner)
     for name, content in [('llm-usage.service', web), ('llm-usage-collector.service', collector)]:
         dest = UNITS / name
@@ -177,29 +212,7 @@ Nice=10
         raise RuntimeError('LLM Usage 서버 상태 점검 실패')
     run('tailscale', 'serve', '--bg', '--https=9444', 'unix:/run/llm-usage/http.sock')
     if args.resource_guard:
-        dest = Path('/opt/wsl-resource-guard')
-        if not (dest / 'wsl_resource_guard/service_control.py').exists():
-            raise RuntimeError('Resource Guard 서비스 관리 설치가 필요합니다.')
-        sys.path.insert(0, str(dest))
-        from wsl_resource_guard.services import request_control, ServiceError
-
-        for attempt in range(60):
-            try:
-                registered = request_control({'op': 'list'})
-                break
-            except ServiceError:
-                time.sleep(0.25)
-        else:
-            raise RuntimeError('Resource Guard 서비스 관리자 준비 실패')
-        if not any(row['id'] == 'llm-usage' for row in registered['services']):
-            request_control(
-                {
-                    'op': 'register',
-                    'key': 'systemd:llm-usage.service',
-                    'name': 'LLM Usage',
-                    'url': config['origin'] + '/',
-                }
-            )
+        _register_resource_guard(config['origin'])
     print('Installed: ' + config['origin'] + '/')
     print('Backup: ' + str(backup))
 
