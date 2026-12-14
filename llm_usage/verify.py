@@ -6,11 +6,12 @@ also verify legacy history and its overlap with native requests.
 """
 
 import hashlib
+from itertools import pairwise
 import json
 import shutil
 import sqlite3
 import tempfile
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 from .devin import checkpoint_of as _checkpoint_of, model_name as _model_name
@@ -135,7 +136,7 @@ def _verify_codex_session(c, session, native, counts, failures):
             native_bad = native_bad or actual is None or tuple(actual) != tuple(json.loads(row['usage']))
         elif actual is not None:
             native_bad = True
-    if any(a[0] == b[0] and a[1] != b[1] for a, b in zip(observations, observations[1:])):
+    if any(a[0] == b[0] and a[1] != b[1] for a, b in pairwise(observations)):
         counts['ambiguous_timestamp_sessions'] += 1
         if native_bad:
             failures.append({'session': session[:8], 'native_mismatch': True})
@@ -420,10 +421,8 @@ def _devin_db(path):
     dst = tmp / 'sessions.db'
     try:
         shutil.copyfile(path, dst)
-        try:
+        with suppress(OSError):
             shutil.copyfile(str(path) + '-wal', str(dst) + '-wal')
-        except OSError:
-            pass
         return sqlite3.connect(dst), tmp
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)

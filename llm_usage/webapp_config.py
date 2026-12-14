@@ -178,7 +178,7 @@ def _validate_notify_channels(body: dict[str, Any], current: dict[str, Any], tok
 
 def _parse_pricing_rates(body: dict[str, Any]) -> tuple[dict[str, float | int], set[str]]:
     rates: dict[str, float | int] = {}
-    cleared = {
+    cleared: set[str] = {
         key
         for key in ('cached', 'cache_write', 'cache_write_5m', 'cache_write_1h')
         if key in body and body[key] is None
@@ -248,6 +248,7 @@ def _read_pricing_overrides(config: dict[str, Any]) -> dict[str, Any]:
         return {}
     except (OSError, ValueError):
         abort(500, description='단가 파일을 읽을 수 없어 백업을 만들지 못했습니다.')
+        return {}
 
 
 def _validate_ended_map(ended: Any, route_re: Any) -> dict[str, dict[str, float]]:

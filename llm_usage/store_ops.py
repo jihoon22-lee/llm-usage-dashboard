@@ -1,10 +1,12 @@
 """Detail queries and live operational status helpers extracted from Store."""
 
+from typing import Any
+
 from datetime import datetime, timedelta
 from pathlib import Path
 
 
-def project_month(store, c, now, pricing=None, project_aliases=None):
+def project_month(store: Any, c: Any, now: Any, pricing: Any = None, project_aliases: Any = None) -> dict[str, Any]:
     """Month-to-date (KST calendar month) tokens and estimated cost per project.
 
     cost is None when no token of the project has a rate; priced_share tells how
@@ -54,7 +56,18 @@ def project_month(store, c, now, pricing=None, project_aliases=None):
     return dict(month=start.strftime('%Y-%m'), projects=out, residual_tokens=residual)
 
 
-def _apply_project_supplements(extra, project, aliases, now, start, month_start, month, models, daily, sessions):
+def _apply_project_supplements(
+    extra: Any,
+    project: Any,
+    aliases: Any,
+    now: Any,
+    start: Any,
+    month_start: Any,
+    month: Any,
+    models: Any,
+    daily: Any,
+    sessions: Any,
+) -> Any:
     from .aliases import resolve_project
     from .store import KST
 
@@ -101,7 +114,15 @@ def _apply_project_supplements(extra, project, aliases, now, start, month_start,
     return unallocated
 
 
-def project_detail(store, project, now, pricing=None, days=30, budget=None, project_aliases=None):
+def project_detail(
+    store: Any,
+    project: Any,
+    now: Any,
+    pricing: Any = None,
+    days: int = 30,
+    budget: Any = None,
+    project_aliases: Any = None,
+) -> dict[str, Any]:
     """One project over the last `days` KST days: models, daily use, busiest sessions,
     and this month so far with a straight-line month-end projection (and the budget
     share when a budget is given). '미분류' is the bucket of records with no project."""
@@ -210,7 +231,16 @@ def project_detail(store, project, now, pricing=None, days=30, budget=None, proj
     )
 
 
-def session_rows(cls, c, start, end, pricing=None, scope=None, ids=None, project_aliases=None):
+def session_rows(
+    cls,
+    c: Any,
+    start: Any,
+    end: Any,
+    pricing: Any = None,
+    scope: Any = None,
+    ids: Any = None,
+    project_aliases: Any = None,
+) -> Any:
     """Request-only session rows in the selected range, optionally for a bounded ID batch.
 
     Reconciliation uses the same aggregation to recover local detail for a
@@ -286,7 +316,7 @@ def session_rows(cls, c, start, end, pricing=None, scope=None, ids=None, project
     return sessions
 
 
-def _session_models(c, session, sums, pricing):
+def _session_models(c: Any, session: Any, sums: Any, pricing: Any) -> tuple[Any, Any, Any]:
     from .pricing import estimate, rate_for
     from .store import METRICS
 
@@ -325,7 +355,7 @@ def _session_models(c, session, sums, pricing):
     return models, cost, rated
 
 
-def _session_hours_and_efforts(c, session, sums, pricing):
+def _session_hours_and_efforts(c: Any, session: Any, sums: Any, pricing: Any) -> tuple[Any, Any, Any]:
     from .insights import token_total
     from .pricing import estimate, rate_for
 
@@ -393,7 +423,7 @@ def _session_hours_and_efforts(c, session, sums, pricing):
     return hours, cache_hours, efforts
 
 
-def _session_call_tree(c, session):
+def _session_call_tree(c: Any, session: Any) -> list[Any]:
     raw_events = [
         dict(r)
         for r in c.execute(
@@ -419,7 +449,7 @@ def _session_call_tree(c, session):
             (ev['uncached_input'] or 0) + (ev['cached_input'] or 0) + (ev['output'] or 0) + (ev['cache_creation'] or 0)
         )
 
-    def _finish(node, kids=()):
+    def _finish(node: Any, kids: Any = ()) -> dict[str, Any]:
         inp = node['uncached_input'] + node['cached_input'] + node['cache_creation']
         return dict(
             kind=node['kind'],
@@ -446,7 +476,7 @@ def _session_call_tree(c, session):
     ]
 
 
-def session_detail(store, session, pricing=None):
+def session_detail(store: Any, session: Any, pricing: Any = None) -> Any:
     """One session's models, hourly activity and cache share; no message content exists here."""
     from .insights import token_total
     from .reconciliation import add, supplements
@@ -530,10 +560,10 @@ def session_detail(store, session, pricing=None):
     return data
 
 
-def storage_row(store, checked=None):
+def storage_row(store: Any, checked: Any = None) -> dict[str, Any]:
     """Database, WAL and backup sizes, so growth is visible before it is a problem."""
 
-    def size(path):
+    def size(path: Any) -> Any:
         try:
             return Path(path).stat().st_size
         except OSError:
@@ -551,7 +581,7 @@ def storage_row(store, checked=None):
     )
 
 
-def _verify_source_row(verify, now_ts, stale):
+def _verify_source_row(verify: Any, now_ts: Any, stale: Any) -> dict[str, Any]:
     if not verify:
         return dict(name='원본 대조', checked=None, status='unavailable', detail='아직 실행되지 않음')
     from .verify import partial
@@ -590,7 +620,7 @@ def _verify_source_row(verify, now_ts, stale):
     return dict(name='원본 대조', checked=verify.get('ts'), status=status, detail=detail)
 
 
-def live_sources(store, c, now_ts):
+def live_sources(store: Any, c: Any, now_ts: Any) -> Any:
     """Source freshness and availability change with wall time, so they are
     computed on every call instead of being cached with the body."""
     from .store import ONE_TIME_SOURCES, STATUS_LINE_SOURCES
@@ -660,7 +690,7 @@ def live_sources(store, c, now_ts):
     return sources
 
 
-def usage_live(store, c, rows, now):
+def usage_live(store: Any, c: Any, rows: Any, now: Any) -> tuple[Any, Any]:
     now_ts = now.timestamp()
     sources = live_sources(store, c, now_ts)
     unavailable_routes = [

@@ -21,6 +21,7 @@ import json
 import math
 import os
 from pathlib import Path
+from typing import Any
 import re
 import sqlite3
 import time
@@ -84,7 +85,7 @@ def _finite(value):
 
 
 # Points this process already stored: the registry repeats them every few seconds.
-_stored = set()
+_stored: set[Any] = set()
 
 
 def add_evidence(c, points):
@@ -453,7 +454,7 @@ def summarize(store, c, accounts):
     store.source_changed(c, 'claude-accounts', 'partial' if recent or not hooks[0] else 'ok', detail)
 
 
-_summarized = {}
+_summarized: dict[Any, Any] = {}
 
 
 def refresh(store, settings, *, evidence=True):

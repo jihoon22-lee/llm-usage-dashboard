@@ -14,8 +14,10 @@ import json
 import math
 import os
 from pathlib import Path
+from typing import Any
 import re
 import time
+import contextlib
 
 FAMILY = 'claude-code'
 UNKNOWN = 'claude-code:unknown'
@@ -100,10 +102,8 @@ def home_candidates(settings, observed=()):
     folders = [(Path(p), 'configured') for p in settings.get('claude_homes') or [] if isinstance(p, str)]
     if settings.get('claude_discover_homes', True):
         base = Path(settings.get('paseo_home') or Path.home() / '.paseo') / 'zerosub' / 'homes'
-        try:
+        with contextlib.suppress(OSError):
             folders += [(p, 'zerosub') for p in sorted(base.glob('claude-*'))]
-        except OSError:
-            pass
     # Homes reported by the hook are accepted only inside this user's home.
     folders += [(Path(p), 'observed') for p in observed if isinstance(p, str) and Path(p).is_relative_to(Path.home())]
     for folder, kind in folders:
@@ -176,7 +176,7 @@ def transcript_sources(settings, observed=()):
     return sources
 
 
-_identities = {}
+_identities: dict[str, Any] = {}
 
 
 def identity_of(account_file):

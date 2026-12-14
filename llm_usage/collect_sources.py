@@ -1,5 +1,8 @@
 """Secondary local collectors: OpenCode SQLite, Antigravity tokens, status inboxes, hook checks, and summaries."""
 
+from typing import Any
+
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -14,13 +17,13 @@ from .store import identity, project_label
 from .util import prefix_bounds
 
 
-def _collect():
+def _collect() -> Any:
     from . import collect
 
     return collect
 
 
-def collect_opencode(store, path):
+def collect_opencode(store: Any, path: Any) -> Any:
     src = open_readonly(path)
     try:
         with store.connect() as c:
@@ -44,8 +47,8 @@ def collect_opencode(store, path):
                 + ',NULL,NULL FROM message'
             )
 
-            def ingest(row):
-                mid, created, updated, raw, sid, directory, parent_id = row
+            def ingest(row: Any) -> None:
+                mid, created, _updated, raw, sid, directory, parent_id = row
                 try:
                     d = json.loads(raw)
                     if d.get('role') == 'assistant' and d.get('tokens'):
@@ -107,7 +110,7 @@ def collect_opencode(store, path):
         src.close()
 
 
-def collect_antigravity_tokens(store, settings):
+def collect_antigravity_tokens(store: Any, settings: Any) -> None:
     from .statusline import validate_observation, observation_key
 
     errors = 0
@@ -178,7 +181,7 @@ def collect_antigravity_tokens(store, settings):
             )
 
 
-def status_files(folder):
+def status_files(folder: Any) -> list[Any]:
     """(path, base route) of every status-line file; alternate Claude and Antigravity
     homes write <route>@<home tag>.json."""
     folder = Path(folder)
@@ -199,7 +202,7 @@ def status_files(folder):
     return [(p, route) for p, route in found if p.exists()]
 
 
-def status_route(store, c, path, route, data):
+def status_route(store: Any, c: Any, path: Any, route: Any, data: Any) -> Any:
     """The quota route a status line reports for; None when its account is unknown."""
     if route not in ('claude-code', 'antigravity'):
         return route
@@ -233,7 +236,7 @@ def status_route(store, c, path, route, data):
     return route if path.name == default_name else None
 
 
-def collect_status(store, settings):
+def collect_status(store: Any, settings: Any) -> None:
     from .config import ended_routes
     from .store import USER_ENDED_DETAIL
 
@@ -291,7 +294,7 @@ def collect_status(store, settings):
                         store.source(c, route, 'error', '상태줄 이벤트를 읽지 못했습니다.')
 
 
-def prune_stale_file_state(store, settings):
+def prune_stale_file_state(store: Any, settings: Any) -> Any:
     """Drop state checkpoints for deleted files under currently mounted roots."""
     roots = []
     for source in _collect().local_sources(store, settings):
@@ -327,7 +330,7 @@ def prune_stale_file_state(store, settings):
     return removed
 
 
-def check_hook_versions(store, settings):
+def check_hook_versions(store: Any, settings: Any) -> None:
     """Report a non-blocking hint if copied hook/statusline scripts drift behind the running code."""
     from .claudehook import HOOK_VERSION as CLAUDE_HOOK_VERSION
     from .statusline import HOOK_VERSION as STATUSLINE_VERSION
@@ -377,7 +380,7 @@ def check_hook_versions(store, settings):
 SNAPSHOT_FILE = 'limits-snapshot.v1.json'
 
 
-def write_summaries(store, settings):
+def write_summaries(store: Any, settings: Any) -> None:
     """Opt-in (statusline_summary: true): the one-line quota summary the status-line
     wrapper appends below the tool's own line. Inboxes the service cannot write
     (Windows homes under the read-only sandbox) are skipped."""
@@ -395,11 +398,9 @@ def write_summaries(store, settings):
             try:
                 tmp = path / (name + '.tmp')
                 tmp.write_text(text)
-                try:
-                    os.chmod(tmp, 0o600)
-                except OSError:
+                with contextlib.suppress(OSError):
                     # A mount without Unix modes still gets the file, as summary.txt always did.
-                    pass
+                    os.chmod(tmp, 0o600)
                 os.replace(tmp, path / name)
             except OSError:
                 pass
@@ -413,7 +414,7 @@ HEARTBEAT_SECONDS = 30
 LOCAL_SETTINGS_SOURCE = '웹 설정'
 
 
-def report_local_settings(store, settings):
+def report_local_settings(store: Any, settings: Any) -> None:
     """Say so when local.json cannot be read: the collector then runs on the base settings."""
     problem = local_problem(settings)
     with store.connect() as c:

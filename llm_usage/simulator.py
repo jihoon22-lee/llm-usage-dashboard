@@ -1,5 +1,7 @@
 """Cost & subscription what-if simulator: partial model substitution and sub vs API comparison."""
 
+from typing import Any
+
 from datetime import datetime, timedelta
 import math
 import time
@@ -15,7 +17,7 @@ from .subscriptions import MONTH_DAYS
 MAX_SUBSTITUTIONS = 20
 
 
-def _period_bounds(store, c, period, start, end, now):
+def _period_bounds(store: Any, c: Any, period: Any, start: Any, end: Any, now: Any) -> tuple[Any, Any]:
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     if period == '1h':
         cutoff = int(now.timestamp())
@@ -42,7 +44,7 @@ def _period_bounds(store, c, period, start, end, now):
     raise ValueError('기간이 올바르지 않습니다.')
 
 
-def _scope_clause(store, scope, aliases):
+def _scope_clause(store: Any, scope: Any, aliases: Any) -> tuple[Any, Any]:
     if not scope:
         return '', ()
     kind, _, value = scope.partition(':')
@@ -57,7 +59,7 @@ def _scope_clause(store, scope, aliases):
     return ' AND ' + store.SCOPE_KINDS[kind] + '=?', (value,)
 
 
-def validate_substitutions(items, model_re):
+def validate_substitutions(items: Any, model_re: Any) -> Any:
     """Validate [{from_model, to_model, ratio}] list with per-source total ratio <= 1.0."""
     if items is None:
         return []
@@ -94,7 +96,9 @@ def validate_substitutions(items, model_re):
     return clean
 
 
-def _fetch_simulation_rows(store, period, start, end, scope_sql, scope_args, sub_prices, now_dt):
+def _fetch_simulation_rows(
+    store: Any, period: Any, start: Any, end: Any, scope_sql: Any, scope_args: Any, sub_prices: Any, now_dt: Any
+) -> tuple[Any, Any, Any]:
     sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
     with store.connect() as c:
         c.execute('BEGIN')
@@ -128,7 +132,7 @@ def _fetch_simulation_rows(store, period, start, end, scope_sql, scope_args, sub
     return a, b, rows
 
 
-def _compare_sub(api_monthly, sub_monthly):
+def _compare_sub(api_monthly: Any, sub_monthly: Any) -> dict[str, Any]:
     if api_monthly is None or sub_monthly is None:
         return dict(
             api_monthly=round(api_monthly, 2) if api_monthly is not None else None,
@@ -148,7 +152,16 @@ def _compare_sub(api_monthly, sub_monthly):
     )
 
 
-def _apply_row_rules(row, tokens, base_cost, rules, pricing, rule_stats, unpriced_targets, unpriced_routes):
+def _apply_row_rules(
+    row: Any,
+    tokens: Any,
+    base_cost: Any,
+    rules: Any,
+    pricing: Any,
+    rule_stats: Any,
+    unpriced_targets: Any,
+    unpriced_routes: Any,
+) -> tuple[Any, Any]:
     remaining_ratio = 1.0
     row_sim_cost = 0.0
     unpriced_shifted = 0.0
@@ -178,7 +191,9 @@ def _apply_row_rules(row, tokens, base_cost, rules, pricing, rule_stats, unprice
     return row_sim_cost, unpriced_shifted
 
 
-def _build_route_rows(by_route, sub_prices, unpriced_baseline_routes, unpriced_routes, scale_to_month):
+def _build_route_rows(
+    by_route: Any, sub_prices: Any, unpriced_baseline_routes: Any, unpriced_routes: Any, scale_to_month: Any
+) -> Any:
     route_rows = []
     for route in sorted(set(by_route) | set(sub_prices)):
         e = by_route.get(route) or dict(tokens=0, baseline_cost=0.0, simulated_cost=0.0, priced=False)
@@ -198,7 +213,9 @@ def _build_route_rows(by_route, sub_prices, unpriced_baseline_routes, unpriced_r
     return route_rows
 
 
-def _accumulate_simulation(rows, substitutions, pricing):
+def _accumulate_simulation(
+    rows: Any, substitutions: Any, pricing: Any
+) -> tuple[Any, Any, Any, Any, Any, Any, Any, Any, Any, Any]:
     by_src = {}
     for sub in substitutions:
         by_src.setdefault(sub['from_model'], []).append(sub)
@@ -256,18 +273,18 @@ def _accumulate_simulation(rows, substitutions, pricing):
 
 
 def simulate(
-    store,
+    store: Any,
     *,
-    period='30d',
-    start=None,
-    end=None,
-    scope=None,
-    substitutions=(),
-    pricing=None,
-    subscriptions=None,
-    project_aliases=None,
-    now=None,
-):
+    period: str = '30d',
+    start: Any = None,
+    end: Any = None,
+    scope: Any = None,
+    substitutions: Any = (),
+    pricing: Any = None,
+    subscriptions: Any = None,
+    project_aliases: Any = None,
+    now: Any = None,
+) -> dict[str, Any]:
     """Compute baseline vs substituted API cost and compare against monthly subscriptions."""
     aliases = safe_aliases(project_aliases)
     now_dt = datetime.fromtimestamp(now or time.time(), KST)
@@ -299,7 +316,11 @@ def simulate(
     simulation_known = bool(total_tokens) and not unpriced_routes
     simulated_monthly = simulated_total * scale_to_month if simulation_known else None
     savings_period = (baseline_total - simulated_total) if simulation_known and baseline_known else None
-    savings_monthly = (baseline_monthly - simulated_monthly) if simulation_known and baseline_known else None
+    savings_monthly = (
+        (baseline_monthly - simulated_monthly)
+        if baseline_monthly is not None and simulated_monthly is not None
+        else None
+    )
     savings_pct = (
         (savings_period / baseline_total * 100.0) if savings_period is not None and baseline_total > 0 else None
     )

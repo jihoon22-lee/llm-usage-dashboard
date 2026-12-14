@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+from typing import Any
 import re
 import signal
 import socket
@@ -16,6 +17,7 @@ import urllib.request
 from ..store import stamp
 from ..util import is_finite_number as number, log_exception
 from .http import NoRedirect
+import contextlib
 
 
 # A 5h window resets at most five hours after any observation; allow for clock skew.
@@ -93,7 +95,7 @@ def agy_app_limits(store, c, data, checked):
 
 
 # Last endpoint that answered GetUserStatus, per language-server pid.
-_agy_endpoints = {}
+_agy_endpoints: dict[Any, Any] = {}
 _LOOPBACK = {
     'tcp': {'0100007F': '127.0.0.1', '00000000': '127.0.0.1'},
     'tcp6': {'00000000000000000000000001000000': '::1', '00000000000000000000000000000000': '::1'},
@@ -305,7 +307,7 @@ def agy_zerosub_limits(store, c, route, entry, now, account_key=None):
     for bucket, remaining, reset in parsed_rows:
         store.limit(c, route, bucket, remaining, reset, checked, source_name)
         written.add(bucket)
-    if AGY_BASE_BUCKETS <= written:
+    if written >= AGY_BASE_BUCKETS:
         snap_key = 'quota_snapshot:' + route
         prev = store.state(c, snap_key)
         prev_checked = prev.get('checked', 0) if isinstance(prev, dict) else 0
@@ -573,10 +575,8 @@ def _wait_then_end_group(process, timeout):
         if time.monotonic() >= deadline:
             break
         time.sleep(0.05)
-    try:
+    with contextlib.suppress(OSError):
         os.killpg(process.pid, signal.SIGKILL)
-    except OSError:
-        pass
     process.wait()
     return finished
 
@@ -673,7 +673,7 @@ def agy_cli_limits(store, c, route, data, checked, account_key=None, source='ant
     for bucket, remaining, reset, scope in parsed:
         store.limit(c, route, bucket, remaining, reset, checked, source, metadata=scope)
         written.add(bucket)
-    if AGY_BASE_BUCKETS <= written:
+    if written >= AGY_BASE_BUCKETS:
         snap_key = 'quota_snapshot:' + route
         prev = store.state(c, snap_key)
         prev_checked = prev.get('checked', 0) if isinstance(prev, dict) else 0

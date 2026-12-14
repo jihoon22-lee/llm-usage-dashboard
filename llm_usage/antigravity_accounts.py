@@ -14,8 +14,10 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+from typing import Any
 import re
 import time
+import contextlib
 
 FAMILY = 'antigravity'
 SAFE_NAME = re.compile(r'^[A-Za-z0-9._-]{1,80}$')
@@ -79,9 +81,11 @@ def paseo_dirs(settings):
     if isinstance(settings.get('paseo_home'), str) and settings['paseo_home']:
         raw.append(Path(settings['paseo_home']))
     else:
-        for value in settings.get('homes') or []:
-            if isinstance(value, str) and Path(value).is_absolute() and not _is_windows_path(value):
-                raw.append(Path(value) / '.paseo')
+        raw.extend(
+            Path(value) / '.paseo'
+            for value in settings.get('homes') or []
+            if isinstance(value, str) and Path(value).is_absolute() and not _is_windows_path(value)
+        )
     seen = set()
     result = []
     for path in raw:
@@ -214,10 +218,8 @@ def _discover_paseo_dir(paseo_dir, settings, found, allowed_roots, errors):
         if entry['kind'] == 'main' and not entry['home']:
             main_entry = entry
         elif entry['home']:
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 by_real[os.path.realpath(entry['home'])] = entry
-            except (OSError, ValueError):
-                pass
     main_home = next((h for h in found if os.path.realpath(Path(h['path']) / '.paseo') == paseo_real), None)
     if main_home is None and settings.get('paseo_home'):
         main_home = next((h for h in found if h['kind'] == 'default'), None)
@@ -303,7 +305,7 @@ def home_candidates(settings, errors=None):
     return _dedupe_homes(found)
 
 
-_identities = {}
+_identities: dict[str, Any] = {}
 
 
 def identity_of(auth_file):
@@ -449,7 +451,7 @@ def accounts(store, settings, now=None):
                 ),
             )
             zerosub_ids = list(dict.fromkeys(h['zerosub_id'] for h in members if h.get('zerosub_id')))
-            auth_method = next((h['auth_method'] for h in ([best] + members) if h.get('auth_method')), None)
+            auth_method = next((h['auth_method'] for h in ([best, *members]) if h.get('auth_method')), None)
             contexts.append(
                 dict(
                     route=route,
@@ -492,10 +494,8 @@ def home_routes(store, settings, now=None):
     mapping = {}
     for ctx in ctxs:
         for h in ctx['homes']:
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 mapping[os.path.realpath(h['path'])] = ctx['route']
-            except (OSError, ValueError):
-                pass
     return mapping, ctxs
 
 

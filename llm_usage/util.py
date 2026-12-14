@@ -1,5 +1,7 @@
 """Shared validation, query-bound and privacy-safe diagnostic helpers."""
 
+from typing import Any
+
 import ipaddress
 import logging
 import math
@@ -13,22 +15,22 @@ LOGGER = logging.getLogger('llm_usage')
 _PRIVATE_HOST_SUFFIXES = ('.localhost', '.local', '.internal', '.home.arpa')
 
 
-def is_finite_number(value):
+def is_finite_number(value: Any) -> Any:
     """Finite int/float, excluding bool."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def is_nonnegative_int(value, *, limit=2**63 - 1):
+def is_nonnegative_int(value: Any, *, limit: Any = 2**63 - 1) -> Any:
     """Exact int in [0, limit], excluding bool."""
     return type(value) is int and 0 <= value <= limit
 
 
-def prefix_bounds(prefix):
+def prefix_bounds(prefix: Any) -> tuple[Any, Any]:
     """(lo, hi) for an indexed SQLite range scan `col >= lo AND col < hi`."""
     return prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)
 
 
-def is_public_ip(value):
+def is_public_ip(value: Any) -> Any:
     """True only for globally routable IP addresses (never loopback, private, link-local or CGNAT)."""
     ip = ipaddress.ip_address(value) if isinstance(value, str) else value
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
@@ -45,9 +47,9 @@ def is_public_ip(value):
 
 
 def validate_https_url(
-    value, *, reject_private=False, error_message='유효한 HTTPS 주소가 아닙니다.', splitter=urlsplit
-):
-    """Parse an HTTPS URL without credentials; optionally reject non-public hosts."""
+    value: Any, *, reject_private: bool = False, error_message: str = '유효한 HTTPS 주소가 아닙니다.', splitter=urlsplit
+) -> Any:
+    """: AnyParse an HTTPS URL without credentials; optionally reject non-public hosts."""
     try:
         if (
             not isinstance(value, str)
@@ -78,19 +80,19 @@ def validate_https_url(
                 raise ValueError
             if reject_private:
                 try:
-                    ip = ipaddress.ip_address(ascii_host)
+                    parsed_ip = ipaddress.ip_address(ascii_host)
                 except ValueError:
                     if ascii_host == 'localhost' or ascii_host.endswith(_PRIVATE_HOST_SUFFIXES):
                         raise ValueError from None
                 else:
-                    if not is_public_ip(ip):
+                    if not is_public_ip(parsed_ip):
                         raise ValueError
         return parts
     except (ValueError, UnicodeError):
         raise ValueError(error_message) from None
 
 
-def check_public_host(host, port=443):
+def check_public_host(host: Any, port: int = 443) -> Any:
     """Verify every DNS answer for `host` is a globally routable IP address and return resolved IPs."""
     try:
         ip = ipaddress.ip_address(host)
@@ -112,7 +114,7 @@ def check_public_host(host, port=443):
         return [str(ip)]
 
 
-def error_kind(exc):
+def error_kind(exc: Any) -> Any:
     """The exception type with what tells failures of that type apart, without its message:
     an HTTP status ('HTTPError 429'), a URL error's cause ('URLError(TimeoutError)') or an
     OS error name ('PermissionError(EACCES)'). Messages can carry URLs, paths or secrets."""
@@ -129,7 +131,7 @@ def error_kind(exc):
     return name
 
 
-def log_exception(context, exc, *, logger=LOGGER):
+def log_exception(context: Any, exc: Any, *, logger: Any = LOGGER) -> None:
     """Log what failed and where (error_kind and source location) — never the message, URLs or secrets."""
     tb = traceback.extract_tb(exc.__traceback__)
     if tb:

@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .store import EFFORT_LEVELS, identity, project_label
+import contextlib
 
 DB_RELS = ('.local/share/devin/cli/sessions.db', 'AppData/Roaming/devin/cli/sessions.db')
 
@@ -49,10 +50,8 @@ def open_db(path):
     try:
         target = tmp / 'sessions.db'
         shutil.copyfile(path, target)
-        try:
+        with contextlib.suppress(OSError):
             shutil.copyfile(str(path) + '-wal', str(target) + '-wal')
-        except OSError:
-            pass
         con = sqlite3.connect(target)
         con.row_factory = sqlite3.Row
     except BaseException:
@@ -169,12 +168,13 @@ def collect_database(store, path, provider_for):
 
 
 def roots(settings):
-    found = []
+    found = [
+        (source['name'], Path(source['path']))
+        for source in settings.get('sources', [])
+        if source.get('kind') == 'devin'
+    ]
     seen = set()
     platforms = defaultdict(int)
-    for source in settings.get('sources', []):
-        if source.get('kind') == 'devin':
-            found.append((source['name'], Path(source['path'])))
     for home in settings.get('homes', []):
         for rel in DB_RELS:
             path = Path(home) / rel

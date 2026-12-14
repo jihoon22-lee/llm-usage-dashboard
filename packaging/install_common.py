@@ -4,6 +4,8 @@ Fail before service changes rather than interpolate unsupported values into syst
 or sudoers. None of these helpers reads provider credentials or usage records.
 """
 
+from typing import Any
+
 import os
 from pathlib import Path
 import pwd
@@ -11,14 +13,14 @@ import re
 import stat
 
 
-def service_path(value):
+def service_path(value: Any) -> Any:
     text = str(value)
     if not re.fullmatch(r'/[A-Za-z0-9_./-]+', text) or '..' in Path(text).parts:
         raise ValueError('설치 경로는 공백·특수 문자 없는 절대 경로여야 합니다.')
     return Path(text)
 
 
-def resolve_owner(value, project):
+def resolve_owner(value: Any, project: Any) -> Any:
     name = value or os.environ.get('SUDO_USER')
     if not name or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*', name):
         raise ValueError('--owner 또는 일반 사용자 SUDO_USER가 필요합니다.')
@@ -35,7 +37,7 @@ def resolve_owner(value, project):
     return owner
 
 
-def prepare_data_directory(path, owner):
+def prepare_data_directory(path: Any, owner: Any) -> None:
     """Create owner-writable private directories; never traverse symlinks as root."""
     path = service_path(path)
     missing = []

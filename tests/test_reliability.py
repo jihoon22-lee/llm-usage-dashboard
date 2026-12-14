@@ -237,7 +237,7 @@ class ReliabilityTests(unittest.TestCase):
             patch('llm_usage.collect.time.sleep', side_effect=sleep),
         ):
             with self.assertRaises(StopIteration):
-                run({'database': self.store.path})
+                run({'database': self.store.path, 'provider_status': False})
         self.assertEqual(requests, [1, 2])
         self.assertEqual(completed, [1, 2])
 
@@ -269,7 +269,7 @@ class ReliabilityTests(unittest.TestCase):
             patch('llm_usage.collect.time.sleep', side_effect=sleep),
         ):
             with self.assertRaises(StopIteration):
-                run({'database': self.store.path, 'sources': []})
+                run({'database': self.store.path, 'sources': [], 'provider_status': False})
         self.assertEqual(calls, [(1000, None), (1240, ['codex']), (1300, None), (1540, ['codex']), (1600, None)])
 
     def test_five_minute_collection_and_manual_request_before_next_interval(self):
@@ -297,7 +297,7 @@ class ReliabilityTests(unittest.TestCase):
             patch('llm_usage.collect.time.sleep', side_effect=sleep),
         ):
             with self.assertRaises(StopIteration):
-                run({'database': self.store.path})
+                run({'database': self.store.path, 'provider_status': False})
         self.assertEqual(collected, [1000.0, 1300.0, 1310.0])
         self.assertEqual(poll.call_count, 3)
         with self.store.connect() as c:
@@ -346,7 +346,7 @@ class ReliabilityTests(unittest.TestCase):
             patch('llm_usage.collect.time.sleep', side_effect=sleep),
         ):
             with self.assertRaises(StopIteration):
-                run({'database': self.store.path})
+                run({'database': self.store.path, 'provider_status': False})
         # A failure is retried an hour later (203,700), not a day later; 201,000 is too soon.
         self.assertEqual(backups, [200000.0, 203700.0])
         self.assertEqual(verifies, [200000.0, 203700.0])

@@ -158,8 +158,8 @@ def read_codex(binary, timeout=35, extra=None, extra_grace=10, extra_params=None
     try:
         send(dict(id=1, method='initialize', params=dict(clientInfo=dict(name='llm_usage', version='0.1.0'))))
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if not selector.select(timeout=1):
+        while (remaining := deadline - time.monotonic()) > 0:
+            if not selector.select(timeout=min(1.0, remaining)):
                 continue
             # Raw reads: a buffered readline() can keep complete lines in Python's
             # buffer, where select() never reports them again.
@@ -273,7 +273,7 @@ def record_codex_account(store, usage):
             c,
             'codex-account-usage',
             'partial' if skipped else 'ok',
-            '계정 집계 범위 KST 09:00–다음 날 09:00 · 기간 합계와 날짜 미배분량 대조'
+            '계정 집계 범위 KST 09:00–다음 날 09:00 · 기간 합계와 날짜 미배분량 대조'  # noqa: RUF001
             + (f' · 잘못된 일별 구간 {skipped}개 제외' if skipped else ''),
         )
 

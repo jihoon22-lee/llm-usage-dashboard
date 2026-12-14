@@ -175,13 +175,12 @@ class _WebAppContext:
             session.clear()
             session.update(login=login, csrf=secrets.token_urlsafe(32))
             session.permanent = True
-        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
-            if (
-                request.headers.get('Origin') != self.origin
-                or not request.is_json
-                or not hmac.compare_digest(request.headers.get('X-CSRF-Token', '').encode(), session['csrf'].encode())
-            ):
-                abort(403)
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and (
+            request.headers.get('Origin') != self.origin
+            or not request.is_json
+            or not hmac.compare_digest(request.headers.get('X-CSRF-Token', '').encode(), session['csrf'].encode())
+        ):
+            abort(403)
 
     def headers(self, response: Response) -> Response:
         # Content-hashed Vite assets and matching ?v=<version> URLs are immutable; everything else is no-store.

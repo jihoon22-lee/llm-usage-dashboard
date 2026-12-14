@@ -8,7 +8,7 @@ import json
 import math
 import re
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
@@ -711,7 +711,7 @@ def consumption(store, days=7, now=None):
         raise ValueError('invalid consumption period')
     now = time.time() if now is None else now
     # These are provider date labels. Do not reinterpret midnight as KST.
-    high = datetime.fromtimestamp(now, timezone.utc).date()
+    high = datetime.fromtimestamp(now, UTC).date()
     low = high - timedelta(days=days - 1)
     with store.connect() as c:
         context = _context(store, c, now)

@@ -6,7 +6,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 from . import codex_activity as data
@@ -36,7 +36,7 @@ class Client:
             raise BudgetExhausted()
         if not path.startswith(('tasks/', 'usage/')) or '://' in path or path.startswith('/'):
             raise ValueError('invalid read path')
-        request = urllib.request.Request(
+        request = urllib.request.Request(  # noqa: S310 — BASE is hardcoded https://chatgpt.com/backend-api/
             BASE + path,
             headers={**self.headers, 'Accept': 'application/json', 'Content-Type': 'application/json'},
             data=json.dumps(body).encode() if body is not None else None,
@@ -281,7 +281,7 @@ def _threads(store, account, fetch, now):
 
 
 def _daily(store, account, fetch, now, signature):
-    day = datetime.fromtimestamp(now, timezone.utc).date()
+    day = datetime.fromtimestamp(now, UTC).date()
     query = urllib.parse.urlencode(
         dict(start_date=(day - timedelta(days=29)).isoformat(), end_date=day.isoformat(), group_by='day')
     )
@@ -413,7 +413,7 @@ def _lists_and_details(store, account, fetch, signature, now, page_limit, detail
         except BudgetExhausted:
             raise
         except Exception as exc:
-            reset = isinstance(exc, ValueError) or isinstance(exc, urllib.error.HTTPError) and exc.code == 400
+            reset = isinstance(exc, ValueError) or (isinstance(exc, urllib.error.HTTPError) and exc.code == 400)
             reason = _failed(store, gate, signature, exc, now)
             key = 'codex_activity:scan:' + account + ':' + kind
             with store.connect() as c:

@@ -7,6 +7,8 @@ first built, the month's quota use from the quota history still kept, and the mo
 top models, projects and Claude accounts. Nothing is announced.
 """
 
+from typing import Any
+
 from datetime import datetime, timedelta
 import json
 
@@ -18,18 +20,18 @@ KEEP = 12
 MONTH_FORMAT = 5
 
 
-def month_start(now):
+def month_start(now: Any) -> Any:
     """KST 1st 00:00 of the month holding `now`."""
     return datetime.fromtimestamp(now, KST).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
-def shift(start, months):
+def shift(start: Any, months: Any) -> Any:
     """The 1st of the month `months` away from the month starting at `start`."""
     index = start.year * 12 + start.month - 1 + months
     return start.replace(year=index // 12, month=index % 12 + 1)
 
 
-def active_prices(start, prices, ended):
+def active_prices(start: Any, prices: Any, ended: Any) -> tuple[Any, Any]:
     """(monthly prices, routes ended before the month began): a subscription ended during
     or after the month is still settled for it."""
     gone = {
@@ -42,7 +44,7 @@ def active_prices(start, prices, ended):
     return {route: value for route, value in (prices or {}).items() if route not in gone}, gone
 
 
-def first_record(c):
+def first_record(c: Any) -> Any:
     """When the records begin: the first request record or received aggregate."""
     from .reconciliation import supplements
 
@@ -51,11 +53,13 @@ def first_record(c):
     supplements(c, received)
     starts = [r['start'] for r in received]
     if starts:
-        first = min([first] + starts) if first is not None else min(starts)
+        first = min([first, *starts]) if first is not None else min(starts)
     return first
 
 
-def _month_price_context(store, start, end, prices, ended, stored, history):
+def _month_price_context(
+    store: Any, start: Any, end: Any, prices: Any, ended: Any, stored: Any, history: Any
+) -> tuple[Any, Any, Any, Any]:
     from .antigravity_accounts import FAMILY as AGY_FAMILY, registry as agy_registry
     from .claude_accounts import FAMILY, registry
     from .subscriptions import clean_history, segments
@@ -95,7 +99,7 @@ def _month_price_context(store, start, end, prices, ended, stored, history):
     return prices, gone, history, evidence_only
 
 
-def _build_month_subs(usage, names, evidence_only, stored, prices):
+def _build_month_subs(usage: Any, names: Any, evidence_only: Any, stored: Any, prices: Any) -> Any:
     subs = []
     for s in usage.get('subscriptions') or []:
         if not (s['monthly_usd'] is not None or s['period_tokens']):
@@ -124,7 +128,16 @@ def _build_month_subs(usage, names, evidence_only, stored, prices):
     return subs
 
 
-def build(store, start, now, pricing=None, prices=None, ended=None, stored=None, history=None):
+def build(
+    store: Any,
+    start: Any,
+    now: Any,
+    pricing: Any = None,
+    prices: Any = None,
+    ended: Any = None,
+    stored: Any = None,
+    history: Any = None,
+) -> dict[str, Any]:
     """One month's settlement. A rebuild (`stored`) keeps the monthly prices and price
     changes it was first built with, and its quota figures when less of the month's quota
     history is kept now. A price changed during the month counts for the part it applied:
@@ -192,7 +205,9 @@ def build(store, start, now, pricing=None, prices=None, ended=None, stored=None,
     )
 
 
-def ensure_months(store, now, pricing=None, prices=None, ended=None, history=None):
+def ensure_months(
+    store: Any, now: Any, pricing: Any = None, prices: Any = None, ended: Any = None, history: Any = None
+) -> list[Any]:
     """Settle the finished months that have none yet, oldest first, within the kept count
     and never before the first record. Late records, received aggregates or rates of the
     last two finished months rebuild those two; a format change rebuilds every month kept.
@@ -251,7 +266,7 @@ def ensure_months(store, now, pricing=None, prices=None, ended=None, history=Non
     return [m.strftime('%Y-%m') for m in reversed(due)]
 
 
-def recent(store, limit=KEEP):
+def recent(store: Any, limit: Any = KEEP) -> Any:
     with store.connect() as c:
         return [
             store.state(c, r[0])

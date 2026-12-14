@@ -4,6 +4,8 @@ Only an interval wholly inside a selected range contributes to its total. It
 enters a chart bucket only when the whole interval fits there as well.
 """
 
+from typing import Any
+
 from bisect import bisect_left
 from contextlib import contextmanager
 import copy
@@ -12,7 +14,7 @@ import math
 import re
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 from .db.schema import account_sql, is_account_route
 from .store import TOKENS, KST, identity, stamp
@@ -36,7 +38,7 @@ ALIAS_TABLE = """(
 DIGEST = re.compile(r'[0-9a-f]{64}')
 
 
-def initialize(c):
+def initialize(c: Any) -> None:
     c.executescript(f'''
         CREATE TABLE IF NOT EXISTS usage_evidence (
           id TEXT PRIMARY KEY, source TEXT NOT NULL, scope_id TEXT NOT NULL,
@@ -60,23 +62,23 @@ def initialize(c):
 
 
 def snapshot(
-    store,
-    c,
+    store: Any,
+    c: Any,
     *,
-    source,
-    scope_id,
-    route,
-    provider,
-    model,
-    start,
-    end,
-    tokens,
-    parts=None,
-    session=None,
-    project=None,
-    account_key=None,
-    checked=None,
-):
+    source: Any,
+    scope_id: Any,
+    route: Any,
+    provider: Any,
+    model: Any,
+    start: Any,
+    end: Any,
+    tokens: Any,
+    parts: Any = None,
+    session: Any = None,
+    project: Any = None,
+    account_key: Any = None,
+    checked: Any = None,
+) -> None:
     if (
         not number(tokens)
         or not all(isinstance(v, (float, int)) and math.isfinite(v) for v in (start, end))
@@ -110,31 +112,31 @@ def snapshot(
     if previous is not None and previous['tokens'] == tokens and previous['parts'] == values[-1]:
         # Preserve the earliest receipt proving this unchanged count. Merely
         # polling after KST midnight must not erase an already known day bound.
-        values = values[:11] + (min(previous['checked'], values[11]),) + values[12:]
+        values = (*values[:11], min(previous['checked'], values[11]), *values[12:])
     c.execute('INSERT OR REPLACE INTO usage_evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', values)
     if previous is None or tuple(previous)[:11] + tuple(previous)[12:] != values[:11] + values[12:]:
         store.bump_data_version(c)
         store.save_state(c, 'usage_evidence_version', (store.state(c, 'usage_evidence_version') or 0) + 1)
 
 
-def link(c, scope, event_id, source, quality='final'):
+def link(c: Any, scope: Any, event_id: Any, source: Any, quality: str = 'final') -> None:
     c.execute('INSERT OR IGNORE INTO usage_links VALUES (?,?)', (scope, event_id))
     c.execute('INSERT OR REPLACE INTO usage_origins VALUES (?,?,?)', (event_id, source, quality))
 
 
-def digest(value):
+def digest(value: Any) -> Any:
     """An identity() digest as its 32 bytes; any other value unchanged."""
     return bytes.fromhex(value) if isinstance(value, str) and DIGEST.fullmatch(value) else value
 
 
-def aliases(c, route, event_id, *values):
+def aliases(c: Any, route: Any, event_id: Any, *values: Any) -> None:
     event = digest(event_id)
     for v in values:
         if isinstance(v, str) and 0 < len(v) <= 200:
             c.execute('INSERT OR IGNORE INTO usage_aliases VALUES (?,?,?)', (route, digest(identity(v)), event))
 
 
-def find_alias(c, route, alias):
+def find_alias(c: Any, route: Any, alias: Any) -> Any:
     """The event id recorded for an alias digest (hex, as identity() gives it), or None.
 
     A release from before schema 6 writes hex text into the compact table. After a
@@ -147,18 +149,18 @@ def find_alias(c, route, alias):
     return found[0].hex() if isinstance(found[0], bytes) else found[0]
 
 
-def _unhex(value):
+def _unhex(value: Any) -> Any:
     return bytes.fromhex(value) if isinstance(value, str) and re.fullmatch(r'(?:[0-9a-fA-F]{2})*', value) else None
 
 
-def compact_aliases(c):
+def compact_aliases(c: Any) -> None:
     """Schema 6. The table held both digests as 64-character text in a rowid table, with the
     key a second time in its index; as 32-byte BLOBs keyed in place it takes about a third
     of the space. The table's shape, not the version, says whether this is still to do: a
     new database's table already has the new shape. Rows that are not digests could never
     be looked up (every reader looks up an identity()) and are left out."""
 
-    def shape():
+    def shape() -> Any:
         return {row[1]: row[2] for row in c.execute('PRAGMA table_info(usage_aliases)')}.get('alias')
 
     if shape() != 'TEXT':
@@ -190,7 +192,7 @@ def compact_aliases(c):
         raise
 
 
-def _raw(c, row, begin, end):
+def _raw(c: Any, row: Any, begin: Any, end: Any) -> dict[str, Any]:
     """Local records under a Codex account day: the route's records of that account."""
     # Unknown old records remain explicitly unverified. A proven different
     # native creator must never subtract from this account's server total.
@@ -210,7 +212,7 @@ def _raw(c, row, begin, end):
     )
 
 
-def _linked(c, scope_id):
+def _linked(c: Any, scope_id: Any) -> tuple[Any, Any]:
     """A scope's linked local records in time order (times, rows), read once for all of
     the scope's snapshots."""
     rows = c.execute(
@@ -221,7 +223,7 @@ def _linked(c, scope_id):
     return [r[0] for r in rows], rows
 
 
-def _window(linked, begin, end, model):
+def _window(linked: Any, begin: Any, end: Any, model: Any) -> Any:
     """The linked records' tokens in [begin, end), of `model` only when one is given."""
     times, rows = linked
     out = dict.fromkeys(TOKENS, 0)
@@ -233,7 +235,7 @@ def _window(linked, begin, end, model):
     return out
 
 
-def _evidence(c):
+def _evidence(c: Any) -> Any:
     """Aggregates to reconcile: other sources as stored; Codex account days of the current
     account, the latest revision of each (UTC) day, plus older account buckets."""
     rows = [dict(r) for r in c.execute('SELECT * FROM usage_evidence ORDER BY source,scope_id,model,end')]
@@ -253,9 +255,7 @@ def _evidence(c):
     rows = [r for r in rows if r['source'] != 'codex-account'] + list(daily.values())
     # Upgrade old account buckets without rewriting or attributing their history.
     existing = {
-        datetime.fromtimestamp(r['start'], timezone.utc).strftime('%Y-%m-%d')
-        for r in rows
-        if r['source'] == 'codex-account'
+        datetime.fromtimestamp(r['start'], UTC).strftime('%Y-%m-%d') for r in rows if r['source'] == 'codex-account'
     }
     for r in c.execute('SELECT * FROM account_token_buckets WHERE route=? AND namespace=?', ('codex', namespace)):
         scope = 'codex-day:' + r['day']
@@ -283,8 +283,8 @@ def _evidence(c):
     return rows
 
 
-def account_days(c):
-    """The Codex account's day totals (09:00–09:00 KST days), as reconciled."""
+def account_days(c: Any) -> list[Any]:
+    """The Codex account's day totals (09:00-09:00 KST days), as reconciled."""
     return [r for r in _evidence(c) if r['source'] == 'codex-account']
 
 
@@ -292,7 +292,7 @@ _held = threading.local()
 
 
 @contextmanager
-def held():
+def held() -> Any:
     """Within the block (this thread), supplements() is worked out once per database and
     handed back as copies. Only for reading work during which nothing it reads changes,
     such as building the weekly reports; a later block works it out again."""
@@ -304,7 +304,7 @@ def held():
         _held.memo = outer
 
 
-def supplements(c, received=None):
+def supplements(c: Any, received: Any = None) -> Any:
     """(supplement entries, conflicts). `received`, when given, is extended with every
     aggregate received (its source, start and the fields a scope matches), whether or not
     it left anything beyond the local records."""
@@ -321,7 +321,7 @@ def supplements(c, received=None):
     return copy.deepcopy(entries), copy.deepcopy(conflicts)
 
 
-def _conflict_row(r, begin, reason, **extra):
+def _conflict_row(r: Any, begin: Any, reason: Any, **extra: Any) -> dict[str, Any]:
     return dict(
         source=r['source'],
         scope_id=r['scope_id'],
@@ -337,7 +337,7 @@ def _conflict_row(r, begin, reason, **extra):
     )
 
 
-def _eval_snapshot_group(c, group, linked, out, conflicts):
+def _eval_snapshot_group(c: Any, group: Any, linked: Any, out: Any, conflicts: Any) -> None:
     previous = None
     for r in sorted(group, key=lambda x: x['end']):
         whole = r['end']
@@ -393,7 +393,7 @@ def _eval_snapshot_group(c, group, linked, out, conflicts):
         previous = r
 
 
-def _supplements(c, received=None):
+def _supplements(c: Any, received: Any = None) -> tuple[Any, Any]:
     rows = _evidence(c)
     if received is not None:
         received.extend(
@@ -427,7 +427,7 @@ def _supplements(c, received=None):
     return out, conflicts
 
 
-def _account(c, row):
+def _account(c: Any, row: Any) -> Any:
     """Subscription account of an aggregate: the Claude or Antigravity account that owns it."""
     if row['route'] == 'antigravity':
         key = row['account_key']
@@ -442,7 +442,7 @@ def _account(c, row):
     return json.loads(found[0]) if found else 'claude-code'
 
 
-def matches(row, scope, project_aliases=None):
+def matches(row: Any, scope: Any, project_aliases: Any = None) -> bool:
     if not scope:
         return True
     kind, _, value = scope.partition(':')
@@ -456,11 +456,11 @@ def matches(row, scope, project_aliases=None):
     return (row.get(kind) or ('unknown' if kind == 'model' else None)) == value
 
 
-def total(row):
+def total(row: Any) -> Any:
     return row.get('total_tokens', sum(row.get(k, 0) or 0 for k in PARTS))
 
 
-def add(row, evidence):
+def add(row: Any, evidence: Any) -> None:
     before = total(row)
     row.setdefault('recorded_tokens', before)
     row['supplemental_tokens'] = row.get('supplemental_tokens', 0) + evidence['tokens']
@@ -475,11 +475,11 @@ def add(row, evidence):
         row['residual_tokens'] = row.get('residual_tokens', 0) + evidence['tokens']
 
 
-def residual(e):
+def residual(e: Any) -> bool:
     return e['source'] == 'codex-account'
 
 
-def series_label(e, group, project_aliases=None):
+def series_label(e: Any, group: Any, project_aliases: Any = None) -> Any:
     if residual(e) and group in ('model', 'project'):
         return RESIDUAL
     if group == 'agent':
@@ -491,7 +491,7 @@ def series_label(e, group, project_aliases=None):
     return e.get(group) or ('unknown' if group == 'model' else '미귀속')
 
 
-def _recover_missing_sessions(c, data, entries, a, b, pricing, scope):
+def _recover_missing_sessions(c: Any, data: Any, entries: Any, a: Any, b: Any, pricing: Any, scope: Any) -> None:
     if data.get('sessions_total', 0) <= len(data.get('sessions') or []):
         return
     from .store import Store
@@ -502,7 +502,7 @@ def _recover_missing_sessions(c, data, entries, a, b, pricing, scope):
         data['sessions'].extend(Store.session_rows(c, a, b, pricing, scope, missing[offset : offset + 500]).values())
 
 
-def _public_interval(e):
+def _public_interval(e: Any) -> Any:
     public = {
         **e,
         'start': datetime.fromtimestamp(e['start'], KST).isoformat(),
@@ -514,7 +514,9 @@ def _public_interval(e):
     return public
 
 
-def _apply_row_and_collections(data, e, aliases, row_map, session_map, project_map):
+def _apply_row_and_collections(
+    data: Any, e: Any, aliases: Any, row_map: Any, session_map: Any, project_map: Any
+) -> None:
     split = data.get('claude_split')
     if split is not None and e['route'] == 'claude-code':
         account = e.get('account') or 'claude-code'
@@ -566,7 +568,7 @@ def _apply_row_and_collections(data, e, aliases, row_map, session_map, project_m
                 target['accounts'] = sorted(set(target.get('accounts') or []) | {e.get('account') or 'claude-code'})
 
 
-def _add_scope_options(data, e, aliases):
+def _add_scope_options(data: Any, e: Any, aliases: Any) -> None:
     from .aliases import resolve_project
 
     scope_opts = data.get('scope_options') or {}
@@ -584,7 +586,7 @@ def _add_scope_options(data, e, aliases):
             options.append(value)
 
 
-def _apply_series_cumulative_deltas(series, cumulative_deltas):
+def _apply_series_cumulative_deltas(series: Any, cumulative_deltas: Any) -> None:
     """Apply buffered supplement deltas across all later buckets in O(|series|) per label."""
     for label, by_idx in cumulative_deltas.items():
         running = []
@@ -597,7 +599,9 @@ def _apply_series_cumulative_deltas(series, cumulative_deltas):
                     add(cell, ev)
 
 
-def _apply_prior_and_calendar(data, entries, accepted_ids, a, first_seen, calendar_start):
+def _apply_prior_and_calendar(
+    data: Any, entries: Any, accepted_ids: Any, a: Any, first_seen: Any, calendar_start: Any
+) -> None:
     prior = data.get('prior')
     if prior:
         pa, pb, cut = stamp(prior['start']), stamp(prior['end_exclusive']), stamp(prior['current_end'])
@@ -638,7 +642,7 @@ def _apply_prior_and_calendar(data, entries, accepted_ids, a, first_seen, calend
         data['calendar'].sort(key=lambda x: x['day'])
 
 
-def _query_origin_tokens(c, a, b, scope, aliases):
+def _query_origin_tokens(c: Any, a: Any, b: Any, scope: Any, aliases: Any) -> dict[str, Any]:
     where = 'e.ts>=? AND e.ts<?'
     args = [a, b]
     if scope:
@@ -675,7 +679,7 @@ def _query_origin_tokens(c, a, b, scope, aliases):
     return {r['origin']: r['tokens'] for r in rows}
 
 
-def _apply_compare_entries(data, entries, group, aliases, a, series_bounds):
+def _apply_compare_entries(data: Any, entries: Any, group: Any, aliases: Any, a: Any, series_bounds: Any) -> None:
     comparison = data.get('compare')
     if not comparison:
         return
@@ -704,7 +708,9 @@ def _apply_compare_entries(data, entries, group, aliases, a, series_bounds):
             comparison['unallocated_tokens'] += e['tokens']
 
 
-def _overlay_period_entries(data, entries, a, b, group, cumulative, aliases, series_bounds):
+def _overlay_period_entries(
+    data: Any, entries: Any, a: Any, b: Any, group: Any, cumulative: Any, aliases: Any, series_bounds: Any
+) -> tuple[Any, Any, Any]:
     sub_by_route = {s['route']: s for s in data.get('subscriptions') or []}
     recorded = {route: s.get('period_tokens') for route, s in sub_by_route.items()}
     row_map = {(r['route'], r['model']): r for r in data['rows']}
@@ -757,17 +763,17 @@ def _overlay_period_entries(data, entries, a, b, group, cumulative, aliases, ser
 
 
 def apply(
-    c,
-    body,
-    group='route',
-    cumulative=False,
-    scope=None,
+    c: Any,
+    body: Any,
+    group: str = 'route',
+    cumulative: bool = False,
+    scope: Any = None,
     *,
-    calendar_start,
-    pricing=None,
-    origins=True,
-    project_aliases=None,
-):
+    calendar_start: Any,
+    pricing: Any = None,
+    origins: bool = True,
+    project_aliases: Any = None,
+) -> Any:
     """Overlay a COPY of the cached request-only response; never mutate the cache."""
     from .aliases import safe_aliases
 

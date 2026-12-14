@@ -1,6 +1,9 @@
 """Derived observations, never account-wide coverage or inferred quota resets."""
 
+from typing import Any
+
 from datetime import datetime
+from itertools import pairwise
 
 from .store import KST, TOKENS
 
@@ -8,16 +11,28 @@ from .store import KST, TOKENS
 TOTAL_SQL = 'uncached_input+cached_input+output+cache_creation'
 
 
-def token_total(values):
+def token_total(values: Any) -> Any:
     return values.get('total_tokens', sum(values.get(key, 0) for key in TOKENS if key != 'reasoning'))
 
 
-def cache_rate(values):
+def cache_rate(values: Any) -> Any:
     denominator = sum(values.get(key, 0) for key in ('uncached_input', 'cached_input', 'cache_creation'))
     return 100 * values.get('cached_input', 0) / denominator if denominator else None
 
 
-def usage_insights(c, a, b, now, period, first, totals, rows, buckets, scope_sql='', scope_args=()):
+def usage_insights(
+    c: Any,
+    a: Any,
+    b: Any,
+    now: Any,
+    period: Any,
+    first: Any,
+    totals: Any,
+    rows: Any,
+    buckets: Any,
+    scope_sql: str = '',
+    scope_args: Any = (),
+) -> dict[str, Any]:
     quality = dict(
         c.execute('''SELECT COUNT(*) AS sessions,
       COALESCE(SUM(resets>0),0) AS reset_sessions,COALESCE(SUM(partial),0) AS partial_sessions,
@@ -46,13 +61,13 @@ def usage_insights(c, a, b, now, period, first, totals, rows, buckets, scope_sql
         ],
     )
 
-    comparison = dict(status='unavailable', reason='전체 기간에는 이전 비교 기간을 정의하지 않습니다.')
+    comparison: dict[str, Any] = dict(status='unavailable', reason='전체 기간에는 이전 비교 기간을 정의하지 않습니다.')
     effective_end = min(b, now)
     if period != 'all' and effective_end > a:
         previous_start = a - (b - a)
         previous_end = previous_start + (effective_end - a)
 
-        def grouped(start, end):
+        def grouped(start: Any, end: Any) -> dict[Any, Any]:
             return {
                 (r['provider'], r['route'], r['model']): r['tokens']
                 for r in c.execute(
@@ -103,7 +118,9 @@ def usage_insights(c, a, b, now, period, first, totals, rows, buckets, scope_sql
     return dict(quality=quality, cache=cache, comparison=comparison)
 
 
-def quota_history(c, now, window=86400, selected_sources=None, since_by_route=None):
+def quota_history(
+    c: Any, now: Any, window: int = 86400, selected_sources: Any = None, since_by_route: Any = None
+) -> Any:
     # At most one original observation per five-minute/source/reset group.
     # SQLite's single MAX selects the other columns from that original row.
     # The UI draws 24 hours; trends (1h), decreases (12h) and pace fit inside it.
@@ -138,7 +155,7 @@ def quota_history(c, now, window=86400, selected_sources=None, since_by_route=No
     return result
 
 
-def segment(observations, interruptions=(), gap=600):
+def segment(observations: Any, interruptions: Any = (), gap: int = 600) -> Any:
     """One source stream's observations (ordered by time) with break_before/break_reason.
 
     A break starts a new epoch: the first point ('start'), a gap over `gap` seconds (10
@@ -189,7 +206,7 @@ def segment(observations, interruptions=(), gap=600):
 WINDOW_SECONDS = {'five_hour': 18000, 'rolling': 18000, 'daily': 86400, 'weekly': 604800, 'monthly': 2592000}
 
 
-def window_seconds(bucket):
+def window_seconds(bucket: Any) -> Any:
     """Length of the provider's quota window, parsed only from the original bucket name."""
     name = (bucket or '').lower()
     if ' · ' in name:
@@ -209,7 +226,7 @@ def window_seconds(bucket):
 EVEN_USE_SLACK = 300
 
 
-def even_use(row):
+def even_use(row: Any) -> dict[str, Any] | None:
     """Where a window longer than a day stands against even use: the share of the window
     that had passed at the reading and the share of the quota used by then. Arithmetic on
     the provider's own values at the reading (never on the time since), so it is neither a
@@ -242,7 +259,7 @@ def even_use(row):
 OBSERVATION_FLAGS = ('identity_unverified', 'locked', 'reset_unparsed', 'provider_disabled')
 
 
-def scope_for(row):
+def scope_for(row: Any) -> Any:
     from .claude_accounts import is_claude
 
     meta = row.get('scope') or {}
@@ -276,14 +293,14 @@ def scope_for(row):
     return dict(role='common', group='common', label='공통 한도')
 
 
-def attach_scopes(rows):
+def attach_scopes(rows: Any) -> None:
     """Attach derived window scopes while preserving observation flags."""
     for row in rows:
         observed = row.get('scope') or {}
         row['scope'] = {**{k: observed[k] for k in OBSERVATION_FLAGS if k in observed}, **scope_for(row)}
 
 
-def quota_trends(history, now, status):
+def quota_trends(history: Any, now: Any, status: Any) -> Any:
     result = []
     segment = []
     for point in history:
@@ -322,13 +339,13 @@ def quota_trends(history, now, status):
     return result
 
 
-def quota_decreases(history, now):
+def quota_decreases(history: Any, now: Any) -> Any:
     end_hour = int(now // 3600) * 3600
-    hours = {
+    hours: dict[int, dict[str, Any]] = {
         t: dict(time=t, decrease_pp=None, observed_minutes=0, intervals=0)
         for t in range(end_hour - 11 * 3600, end_hour + 1, 3600)
     }
-    for before, after in zip(history, history[1:]):
+    for before, after in pairwise(history):
         t = int(after['checked'] // 3600) * 3600
         if t not in hours or after.get('break_before') or after['checked'] > now:
             continue

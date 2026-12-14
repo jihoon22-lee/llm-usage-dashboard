@@ -1,5 +1,7 @@
 """Quota limit storage, source status tracking, and limit snapshot queries."""
 
+from typing import Any, TYPE_CHECKING
+
 from datetime import datetime
 import json
 import re
@@ -25,14 +27,20 @@ from .schema import (
 
 
 class LimitsMixin:
-    def state(self, c, key, default=None):
+    if TYPE_CHECKING:
+        thresholds: dict[str, Any]
+
+        def connect(self) -> Any: ...
+        def bump_data_version(self, c: Any) -> Any: ...
+
+    def state(self, c: Any, key: Any, default: Any = None) -> Any:
         row = c.execute('SELECT data FROM state WHERE key=?', (key,)).fetchone()
         return json.loads(row[0]) if row else default
 
-    def save_state(self, c, key, data):
+    def save_state(self, c: Any, key: Any, data: Any) -> None:
         c.execute('INSERT OR REPLACE INTO state VALUES (?,?)', (key, json.dumps(data)))
 
-    def source(self, c, name, status, detail='', checked=None):
+    def source(self, c: Any, name: Any, status: Any, detail: str = '', checked: Any = None) -> None:
         c.execute(
             'INSERT INTO sources VALUES (?,?,?,?) ON CONFLICT(name) DO UPDATE SET '
             'checked=excluded.checked,status=excluded.status,detail=excluded.detail '
@@ -70,7 +78,7 @@ class LimitsMixin:
                 'INSERT OR REPLACE INTO quota_interruptions VALUES (?,?,?)', (name, checked or time.time(), status)
             )
 
-    def _repeated_unavailable(self, c, name, status):
+    def _repeated_unavailable(self, c: Any, name: Any, status: Any) -> bool:
         """An interruption marks a failed poll between two readings of a source, so that interval
         is not counted as observed. A source that stays unavailable (a desktop app that is not
         running) already has its mark until it gives a reading again; repeating it every poll
@@ -86,7 +94,7 @@ class LimitsMixin:
             'SELECT 1 FROM limit_history WHERE checked>=? AND source=? LIMIT 1', (last[0], name)
         ).fetchone()
 
-    def source_changed(self, c, name, status, detail='', checked=None):
+    def source_changed(self, c: Any, name: Any, status: Any, detail: str = '', checked: Any = None) -> None:
         """source() for frequent callers: skip the write when nothing would change.
 
         Without an explicit time only a status or text change is written; the stored
@@ -101,7 +109,7 @@ class LimitsMixin:
             return
         self.source(c, name, status, detail, checked)
 
-    def prune_history(self, c):
+    def prune_history(self, c: Any) -> None:
         now = time.time()
         if now - self.state(c, 'history_pruned', 0) >= 86400:
             retention = now - self.thresholds['retention_days'] * 86400
@@ -112,7 +120,17 @@ class LimitsMixin:
             # What is older than any prune's cutoff is gone, even if retention_days grows later.
             self.save_state(c, 'history_cutoff', max(retention, self.state(c, 'history_cutoff', 0)))
 
-    def limit(self, c, route, bucket, remaining, resets, checked, source, metadata=None):
+    def limit(
+        self,
+        c: Any,
+        route: Any,
+        bucket: Any,
+        remaining: Any,
+        resets: Any,
+        checked: Any,
+        source: Any,
+        metadata: Any = None,
+    ) -> Any:
         from ..resources import account, number, quota_context, SKEW
 
         received = time.time()
@@ -159,7 +177,7 @@ class LimitsMixin:
         self.prune_history(c)
         return changed
 
-    def _resolve_limit_source(self, row, sources, ended):
+    def _resolve_limit_source(self, row: Any, sources: Any, ended: Any) -> tuple[Any, Any]:
         src = sources.get(row['source'], {})
         account_src = (
             sources.get(account_source(row['route']), {})
@@ -186,7 +204,18 @@ class LimitsMixin:
             }
         return src, user_ended
 
-    def _enrich_limit_row(self, row, now, sources, accounts, contexts, snapshots, labels, history, ended):
+    def _enrich_limit_row(
+        self,
+        row: Any,
+        now: Any,
+        sources: Any,
+        accounts: Any,
+        contexts: Any,
+        snapshots: Any,
+        labels: Any,
+        history: Any,
+        ended: Any,
+    ) -> None:
         from ..insights import quota_decreases, quota_trends, window_seconds
         from ..resources import SKEW
 
@@ -256,7 +285,7 @@ class LimitsMixin:
         row['history'] = [{k: p[k] for k in HISTORY_FIELDS} for p in row_hist]
 
     @staticmethod
-    def _limit_note(row, agy, other):
+    def _limit_note(row: Any, agy: Any, other: Any) -> str | None:
         if row.get('user_ended'):
             return '설정에서 구독 종료로 표시했습니다. 한도·초기화 조회를 멈췄고 사용 기록은 계속 집계합니다.'
         if other and row['status'] != 'fresh' and other['status'] == 'fresh' and other['source'] == 'antigravity-app':
@@ -277,7 +306,7 @@ class LimitsMixin:
         return None
 
     @classmethod
-    def _attach_blocking_and_notes(cls, rows):
+    def _attach_blocking_and_notes(cls, rows: Any) -> None:
         from ..insights import even_use
 
         by_key = {(r['route'], r['bucket']): r for r in rows}
@@ -289,14 +318,18 @@ class LimitsMixin:
             blocked = (
                 parent and parent['status'] == 'fresh' and parent['remaining'] is not None and parent['remaining'] <= 0
             )
-            row['blocked_by'] = {k: parent[k] for k in ('bucket', 'resets', 'seconds_to_reset')} if blocked else None
+            row['blocked_by'] = (
+                {k: parent[k] for k in ('bucket', 'resets', 'seconds_to_reset')}
+                if blocked and parent is not None
+                else None
+            )
             agy = re.fullmatch(r'(gemini|3p)-(5h|weekly)', row['bucket']) if is_antigravity(row['route']) else None
             other = agy and by_key.get((row['route'], f"{agy[1]}-{'weekly' if agy[2] == '5h' else '5h'}"))
             row['note'] = cls._limit_note(row, agy, other)
             row['baseline'] = even_use(row)
 
     @staticmethod
-    def _attach_window_usage(c, rows, now, accounts):
+    def _attach_window_usage(c: Any, rows: Any, now: Any, accounts: Any) -> None:
         from ..insights import token_total, window_seconds
         from ..signals import quota_events
 
@@ -330,7 +363,7 @@ class LimitsMixin:
                 else None
             )
 
-    def limits(self, now=None, ended=None, names=None):
+    def limits(self, now: Any = None, ended: Any = None, names: Any = None) -> dict[str, Any]:
         """Quota rows; `ended` holds the subscriptions the user marked as ended and
         `names` the user's names for Claude accounts."""
         from ..insights import attach_scopes, quota_history
@@ -375,11 +408,11 @@ class LimitsMixin:
             if any(a['route'] != 'antigravity' for a in antigravity):
                 labels.update({a['route']: a['label'] for a in antigravity})
             present_routes = {r['route'] for r in rows}
-            for route in routes:
-                if route not in present_routes:
-                    rows.append(
-                        dict(route=route, bucket='미제공', remaining=None, resets=None, checked=None, source=route)
-                    )
+            rows.extend(
+                dict(route=route, bucket='미제공', remaining=None, resets=None, checked=None, source=route)
+                for route in routes
+                if route not in present_routes
+            )
             for row in rows:
                 self._enrich_limit_row(row, now, sources, accounts, contexts, snapshots, labels, history, ended)
             self._attach_blocking_and_notes(rows)

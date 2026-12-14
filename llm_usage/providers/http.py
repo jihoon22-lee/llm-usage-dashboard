@@ -63,7 +63,7 @@ def status_limits(store, c, route, data, checked):
                 if store.limit(c, route, key, max(0, min(100, remaining * 100)), reset, checked, route):
                     written.add(key)
                 count += 1
-        if AGY_BASE_BUCKETS <= written:
+        if written >= AGY_BASE_BUCKETS:
             snap_key = 'quota_snapshot:' + route
             prev = store.state(c, snap_key)
             prev_checked = prev.get('checked', 0) if isinstance(prev, dict) else 0

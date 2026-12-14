@@ -195,7 +195,7 @@ def step_request(raw, models, model_aliases, enum_models):
 
 
 def _select_best_antigravity_snapshot(previous, record, conflict):
-    candidates = previous + [record]
+    candidates = [*previous, record]
 
     def rank(row):
         return (
@@ -389,9 +389,8 @@ def _account_for_path(path, home_routes):
         return None
     best = None
     for root, route in home_routes.items():
-        if real == root or real.startswith(root + os.sep):
-            if best is None or len(root) > len(best[0]):
-                best = (root, route)
+        if (real == root or real.startswith(root + os.sep)) and (best is None or len(root) > len(best[0])):
+            best = (root, route)
     return best[1] if best else None
 
 

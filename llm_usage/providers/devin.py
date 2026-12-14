@@ -81,10 +81,10 @@ def poll_devin(store, settings):
         creds = tomllib.loads(path.read_text())
         key = creds.get('windsurf_api_key')
         base = (creds.get('api_server_url') or '').rstrip('/')
-        if not key or not base:
+        if not key or not base or not str(base).startswith('https://'):
             raise PermissionError('native authentication required')
         body = json.dumps({'metadata': dict(api_key=key, **devin_ide(str(path)))}).encode()
-        request = urllib.request.Request(
+        request = urllib.request.Request(  # noqa: S310 — https:// base validated above
             base + '/exa.seat_management_pb.SeatManagementService/GetUserStatus',
             data=body,
             headers={'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': 'llm-usage/0.1'},

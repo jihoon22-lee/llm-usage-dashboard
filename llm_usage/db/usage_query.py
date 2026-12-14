@@ -1,6 +1,8 @@
 """Usage aggregation, period comparison, reconciliation overlay, and cache management."""
 
-from datetime import datetime, timedelta, timezone
+from typing import Any, TYPE_CHECKING, ClassVar
+
+from datetime import datetime, timedelta, UTC
 import json
 import math
 import re
@@ -24,9 +26,21 @@ from .schema import (
 
 
 class UsageMixin:
+    if TYPE_CHECKING:
+        table: str
+        rcount: str
+        _memo: Any
+        _usage_lock: Any
+        _usage_cache: Any
+
+        def connect(self) -> Any: ...
+        def state(self, c: Any, key: Any, default: Any = None) -> Any: ...
+        def save_state(self, c: Any, key: Any, value: Any) -> Any: ...
+        def data_version(self, c: Any) -> Any: ...
+
     # Subscription accounts: one per route, Claude Code and Antigravity split by account (pending = original).
-    ACCOUNT_SQL = ACCOUNT_SQL
-    GROUPS = {
+    ACCOUNT_SQL: ClassVar[str] = ACCOUNT_SQL
+    GROUPS: ClassVar[dict[str, str]] = {
         'provider': 'provider',
         'route': 'route',
         'model': 'model',
@@ -35,17 +49,23 @@ class UsageMixin:
         'account': ACCOUNT_SQL,
         'effort': "COALESCE(effort,'미기록')",
     }
-    SCOPE_KINDS = {
+    SCOPE_KINDS: ClassVar[dict[str, str]] = {
         'route': 'route',
         'provider': 'provider',
         'model': 'model',
         'project': "COALESCE(project,'미분류')",
         'account': ACCOUNT_SQL,
     }
-    COMPARE_SHIFTS = {'week': 7, 'month': 28}
-    COMPARE_LABELS = {'previous': '직전 동일 기간', 'week': '7일 전 동일 구간', 'month': '28일 전 동일 구간'}
+    COMPARE_SHIFTS: ClassVar[dict[str, int]] = {'week': 7, 'month': 28}
+    COMPARE_LABELS: ClassVar[dict[str, str]] = {
+        'previous': '직전 동일 기간',
+        'week': '7일 전 동일 구간',
+        'month': '28일 전 동일 구간',
+    }
 
-    def _period_free(self, c, lifetime, midnight, pricing, sums, scope_sql='', scope_args=()):
+    def _period_free(
+        self, c: Any, lifetime: Any, midnight: Any, pricing: Any, sums: Any, scope_sql: str = '', scope_args: Any = ()
+    ) -> tuple[Any, Any, Any, Any]:
         """Lifetime cost and the 26-week calendar ignore the selected period.
 
         Reuse them until the data changes: any event write moves the lifetime
@@ -151,7 +171,7 @@ class UsageMixin:
             memo['month'] and dict(memo['month']),
         )
 
-    def account_tokens(self, c, route, buckets, checked):
+    def account_tokens(self, c: Any, route: Any, buckets: Any, checked: Any) -> None:
         """Store the account's daily totals; a running day's bucket keeps growing."""
         namespace = self.account_namespace(c, route)
         changed = False
@@ -186,17 +206,17 @@ class UsageMixin:
         self.save_state(c, 'account_tokens_checked:' + route + ':' + namespace, checked)
 
     @staticmethod
-    def account_namespace(c, route):
+    def account_namespace(c: Any, route: Any) -> Any:
         from ..resources import account
 
         owner = account(c, route)
         return (owner['account_key'] or 'epoch:' + owner['epoch']) if owner else ''
 
-    def account_gap(self, c, route, now, days=14):
+    def account_gap(self, c: Any, route: Any, now: Any, days: int = 14) -> dict[str, Any] | None:
         """Account total minus the locally recorded tokens of the same route, per UTC
         day. Computed when read, so it shrinks as local collection catches up. Only
         the plain route counts: codex:<provider> traffic is not on this account."""
-        since = (datetime.fromtimestamp(now, timezone.utc) - timedelta(days=days - 1)).strftime('%Y-%m-%d')
+        since = (datetime.fromtimestamp(now, UTC) - timedelta(days=days - 1)).strftime('%Y-%m-%d')
         rows = c.execute(
             'SELECT day,tokens FROM account_token_buckets WHERE route=? AND namespace=? AND day>=? ORDER BY day',
             (route, self.account_namespace(c, route), since),
@@ -226,25 +246,25 @@ class UsageMixin:
             checked=self.state(c, 'account_tokens_checked:' + route + ':' + self.account_namespace(c, route)),
         )
 
-    def bump_data_version(self, c):
+    def bump_data_version(self, c: Any) -> None:
         """Relabel/attribute writes keep every token sum, so they bump a version."""
         self.save_state(c, 'data_version', (self.state(c, 'data_version') or 0) + 1)
 
-    def _usage_get(self, key):
+    def _usage_get(self, key: Any) -> Any:
         with self._usage_lock:
             cache = self._usage_cache
             if key in cache:
                 cache.move_to_end(key)
             return cache.get(key)
 
-    def _usage_put(self, key, body):
+    def _usage_put(self, key: Any, body: Any) -> None:
         with self._usage_lock:
             cache = self._usage_cache
             cache[key] = body
             while len(cache) > 12:
                 cache.popitem(last=False)
 
-    def _parse_scope(self, scope, aliases):
+    def _parse_scope(self, scope: Any, aliases: Any) -> tuple[Any, Any]:
         from ..aliases import raw_names_for
 
         if not scope:
@@ -260,7 +280,7 @@ class UsageMixin:
             return f' AND {self.SCOPE_KINDS[kind]} IN ({placeholders})', tuple(raw_names)
         return ' AND ' + self.SCOPE_KINDS[kind] + '=?', (value,)
 
-    def _filter_usage_sections(self, data, sections):
+    def _filter_usage_sections(self, data: Any, sections: Any) -> Any:
         if sections == 'all':
             return data
         insight_keys = {'insights', 'sessions', 'sessions_total', 'sessionless_requests', 'projects', 'calendar'}
@@ -282,7 +302,9 @@ class UsageMixin:
         }
         return {k: v for k, v in data.items() if k in insight_keys | shared}
 
-    def _usage_cache_key(self, c, opts, lifetime, collected_at, midnight, cutoff):
+    def _usage_cache_key(
+        self, c: Any, opts: Any, lifetime: Any, collected_at: Any, midnight: Any, cutoff: Any
+    ) -> tuple[Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, Any]:
         return (
             opts['period'],
             opts['start'],
@@ -308,26 +330,26 @@ class UsageMixin:
 
     def usage(
         self,
-        period='7d',
-        start=None,
-        end=None,
-        granularity='day',
-        group='provider',
-        cumulative=False,
-        now=None,
-        pricing=None,
-        subscriptions=None,
-        compare=None,
-        scope=None,
-        value_alert_usd=None,
-        sections='all',
-        as_of=None,
-        names=None,
-        ended=None,
-        price_history=None,
-        origins=True,
-        project_aliases=None,
-    ):
+        period: str = '7d',
+        start: Any = None,
+        end: Any = None,
+        granularity: str = 'day',
+        group: str = 'provider',
+        cumulative: bool = False,
+        now: Any = None,
+        pricing: Any = None,
+        subscriptions: Any = None,
+        compare: Any = None,
+        scope: Any = None,
+        value_alert_usd: Any = None,
+        sections: str = 'all',
+        as_of: Any = None,
+        names: Any = None,
+        ended: Any = None,
+        price_history: Any = None,
+        origins: bool = True,
+        project_aliases: Any = None,
+    ) -> Any:
         from ..aliases import safe_aliases
         from ..antigravity_accounts import describe as describe_antigravity
         from ..claude_accounts import describe
@@ -417,13 +439,21 @@ class UsageMixin:
         }
         return self._filter_usage_sections(data, sections)
 
-    def project_month(self, c, now, pricing=None, project_aliases=None):
+    def project_month(self, c: Any, now: Any, pricing: Any = None, project_aliases: Any = None) -> Any:
         """Month-to-date (KST calendar month) tokens and estimated cost per project."""
         from .. import store_ops
 
         return store_ops.project_month(self, c, now, pricing=pricing, project_aliases=project_aliases)
 
-    def project_detail(self, project, now=None, pricing=None, days=30, budget=None, project_aliases=None):
+    def project_detail(
+        self,
+        project: Any,
+        now: Any = None,
+        pricing: Any = None,
+        days: int = 30,
+        budget: Any = None,
+        project_aliases: Any = None,
+    ) -> Any:
         """One project over the last `days` KST days."""
         from .. import store_ops
 
@@ -438,7 +468,16 @@ class UsageMixin:
         )
 
     @classmethod
-    def session_rows(cls, c, start, end, pricing=None, scope=None, ids=None, project_aliases=None):
+    def session_rows(
+        cls,
+        c: Any,
+        start: Any,
+        end: Any,
+        pricing: Any = None,
+        scope: Any = None,
+        ids: Any = None,
+        project_aliases: Any = None,
+    ) -> Any:
         """Request-only session rows in the selected range, optionally for a bounded ID batch."""
         from .. import store_ops
 
@@ -446,13 +485,15 @@ class UsageMixin:
             cls, c, start, end, pricing=pricing, scope=scope, ids=ids, project_aliases=project_aliases
         )
 
-    def session_detail(self, session, pricing=None):
+    def session_detail(self, session: Any, pricing: Any = None) -> Any:
         """One session's models, hourly activity and cache share; no message content exists here."""
         from .. import store_ops
 
         return store_ops.session_detail(self, session, pricing=pricing)
 
-    def _price_segments(self, c, R, route, parts, pricing, scope_sql, scope_args):
+    def _price_segments(
+        self, c: Any, R: Any, route: Any, parts: Any, pricing: Any, scope_sql: Any, scope_args: Any
+    ) -> Any:
         """Each price span's value of one route's records. Rollup rows are hourly, so an
         hour holding a price change is counted in the span it begins in."""
         from ..pricing import estimate, rate_for
@@ -491,7 +532,7 @@ class UsageMixin:
                 e['cost'] = (e['cost'] or 0) + estimate(dict(r), rate)
         return result
 
-    def _prior_rows(self, c, lo, hi, scope_sql, scope_args, sums, count):
+    def _prior_rows(self, c: Any, lo: Any, hi: Any, scope_sql: Any, scope_args: Any, sums: Any, count: Any) -> Any:
         """Read whole hours from usage_hourly and only fractional edges from events."""
         full_lo = math.ceil(lo / 3600) * 3600
         full_hi = math.floor(hi / 3600) * 3600
@@ -526,7 +567,19 @@ class UsageMixin:
                 (seg_lo, seg_hi, *scope_args),
             )
 
-    def _prior(self, c, body, period, compare, now, pricing, scope_sql, scope_args, sums, count):
+    def _prior(
+        self,
+        c: Any,
+        body: Any,
+        period: Any,
+        compare: Any,
+        now: Any,
+        pricing: Any,
+        scope_sql: Any,
+        scope_args: Any,
+        sums: Any,
+        count: Any,
+    ) -> Any:
         """The card comparison: the window before (or the chosen comparison) cut at the same
         elapsed time. Worked out on every request, not cached with the body, so the cut
         follows the clock even when no collection pass changes the cache key."""
@@ -571,7 +624,19 @@ class UsageMixin:
             prior['complete'] = False
         return prior
 
-    def _resolve_period_bounds(self, c, period, start, end, midnight, cutoff, scope, scope_sql, scope_args, aliases):
+    def _resolve_period_bounds(
+        self,
+        c: Any,
+        period: Any,
+        start: Any,
+        end: Any,
+        midnight: Any,
+        cutoff: Any,
+        scope: Any,
+        scope_sql: Any,
+        scope_args: Any,
+        aliases: Any,
+    ) -> tuple[Any, Any, Any]:
         first = c.execute('SELECT MIN(ts) FROM events WHERE 1=1' + scope_sql, scope_args).fetchone()[0]
         if period == 'all':
             from ..reconciliation import matches, supplements
@@ -579,7 +644,7 @@ class UsageMixin:
             extra, _ = supplements(c)
             starts = [e['start'] for e in extra if matches(e, scope, aliases)]
             if starts:
-                first = min([first] + starts) if first is not None else min(starts)
+                first = min([first, *starts]) if first is not None else min(starts)
         if period == '1h':
             b = datetime.fromtimestamp(cutoff, KST)
             return first, b - timedelta(hours=1), b
@@ -598,7 +663,9 @@ class UsageMixin:
             return first, a, midnight + timedelta(days=1)
         raise ValueError('기간이 올바르지 않습니다.')
 
-    def _query_heatmap(self, c, R, rcount, sums, a, b, scope_sql, scope_args, pricing):
+    def _query_heatmap(
+        self, c: Any, R: Any, rcount: Any, sums: Any, a: Any, b: Any, scope_sql: Any, scope_args: Any, pricing: Any
+    ) -> list[Any]:
         from ..pricing import estimate, rate_for
 
         cells = {}
@@ -638,7 +705,21 @@ class UsageMixin:
             for _, e in sorted(cells.items())
         ]
 
-    def _query_buckets(self, c, R, rcount, sums, granularity, group, a, b, scope_sql, scope_args, pricing, aliases):
+    def _query_buckets(
+        self,
+        c: Any,
+        R: Any,
+        rcount: Any,
+        sums: Any,
+        granularity: Any,
+        group: Any,
+        a: Any,
+        b: Any,
+        scope_sql: Any,
+        scope_args: Any,
+        pricing: Any,
+        aliases: Any,
+    ) -> list[Any]:
         from ..aliases import resolve_project
         from ..insights import token_total
         from ..pricing import estimate, rate_for
@@ -677,23 +758,23 @@ class UsageMixin:
 
     def _query_compare(
         self,
-        c,
-        R,
-        rcount,
-        sums,
-        count,
-        granularity,
-        group,
-        compare,
-        a,
-        b,
-        now,
-        scope_sql,
-        scope_args,
-        pricing,
-        aliases,
-        buckets,
-    ):
+        c: Any,
+        R: Any,
+        rcount: Any,
+        sums: Any,
+        count: Any,
+        granularity: Any,
+        group: Any,
+        compare: Any,
+        a: Any,
+        b: Any,
+        now: Any,
+        scope_sql: Any,
+        scope_args: Any,
+        pricing: Any,
+        aliases: Any,
+        buckets: Any,
+    ) -> dict[str, Any]:
         from ..aliases import resolve_project
         from ..pricing import estimate, rate_for
 
@@ -756,7 +837,19 @@ class UsageMixin:
             elapsed=elapsed,
         )
 
-    def _query_sessions_and_projects(self, c, a, b, pricing, scope, scope_sql, scope_args, sums, count, aliases):
+    def _query_sessions_and_projects(
+        self,
+        c: Any,
+        a: Any,
+        b: Any,
+        pricing: Any,
+        scope: Any,
+        scope_sql: Any,
+        scope_args: Any,
+        sums: Any,
+        count: Any,
+        aliases: Any,
+    ) -> tuple[Any, Any, Any, Any]:
         from ..aliases import resolve_project
         from ..pricing import estimate, rate_for
 
@@ -829,7 +922,7 @@ class UsageMixin:
             p['cost'] = round(p['cost'], 2) if p.pop('rated') else None
         return session_list, sessions_total, sessionless, project_list
 
-    def _query_scope_options(self, c, aliases):
+    def _query_scope_options(self, c: Any, aliases: Any) -> Any:
         from ..aliases import resolve_project
 
         scope_options = {
@@ -861,12 +954,25 @@ class UsageMixin:
         return scope_options
 
     def _compute_cost_summary(
-        self, c, R, sums, a, b, scope_sql, scope_args, pricing, rows, total, lifetime, lifetime_cost, lifetime_priced
-    ):
+        self,
+        c: Any,
+        R: Any,
+        sums: Any,
+        a: Any,
+        b: Any,
+        scope_sql: Any,
+        scope_args: Any,
+        pricing: Any,
+        rows: Any,
+        total: Any,
+        lifetime: Any,
+        lifetime_cost: Any,
+        lifetime_priced: Any,
+    ) -> Any:
         from ..insights import token_total
         from ..pricing import COST_PARTS, cache_estimated_tokens, estimate, estimate_parts, rate_for
 
-        cost = {
+        cost: dict[str, Any] = {
             'period': None,
             'lifetime': None,
             'coverage': None,
@@ -914,7 +1020,9 @@ class UsageMixin:
                 cost['lifetime_coverage'] = lifetime_priced / token_total(lifetime) * 100
         return cost
 
-    def _query_efforts(self, c, R, rcount, sums, a, b, scope_sql, scope_args, pricing):
+    def _query_efforts(
+        self, c: Any, R: Any, rcount: Any, sums: Any, a: Any, b: Any, scope_sql: Any, scope_args: Any, pricing: Any
+    ) -> Any:
         from ..insights import token_total
         from ..pricing import estimate, rate_for
 
@@ -956,7 +1064,19 @@ class UsageMixin:
                 e['cost'] = (e['cost'] or 0) + estimate(row, rate)
         return sorted(efforts.values(), key=lambda e: (-e['tokens'], e['route'], e['model'], e['effort'] or ''))
 
-    def _query_account_split(self, c, R, rcount, sums, base_route, a, b, scope_sql, scope_args, pricing):
+    def _query_account_split(
+        self,
+        c: Any,
+        R: Any,
+        rcount: Any,
+        sums: Any,
+        base_route: Any,
+        a: Any,
+        b: Any,
+        scope_sql: Any,
+        scope_args: Any,
+        pricing: Any,
+    ) -> Any:
         from ..insights import token_total
         from ..pricing import estimate, rate_for
 
@@ -985,22 +1105,22 @@ class UsageMixin:
 
     def _compute_subscriptions(
         self,
-        c,
-        R,
-        rcount,
-        sums,
-        period,
-        a,
-        b,
-        now,
-        scope_sql,
-        scope_args,
-        pricing,
-        subscriptions,
-        ended,
-        price_history,
-        rows,
-    ):
+        c: Any,
+        R: Any,
+        rcount: Any,
+        sums: Any,
+        period: Any,
+        a: Any,
+        b: Any,
+        now: Any,
+        scope_sql: Any,
+        scope_args: Any,
+        pricing: Any,
+        subscriptions: Any,
+        ended: Any,
+        price_history: Any,
+        rows: Any,
+    ) -> tuple[Any, Any, Any]:
         from ..insights import token_total
         from ..subscriptions import MONTH_DAYS, clean_history, segments, weighted
 
@@ -1064,26 +1184,59 @@ class UsageMixin:
         return subs, claude_split, antigravity_split
 
     @staticmethod
-    def _build_series(buckets, intervals, a, b, cumulative):
+    def _build_series(buckets: Any, intervals: Any, a: Any, b: Any, cumulative: Any) -> tuple[Any, Any]:
         labels = sorted({r['label'] for r in buckets})
-        lookup = {(r['bucket'], r['label']): r for r in buckets}
-        running = {label: dict(requests=0, cost=0.0, unpriced=0, **dict.fromkeys(METRICS, 0)) for label in labels}
+        by_bucket: dict[int, dict[Any, Any]] = {}
+        for r in buckets:
+            by_bucket.setdefault(r['bucket'], {})[r['label']] = r
+        zero = dict(requests=0, cost=0.0, unpriced=0, **dict.fromkeys(METRICS, 0))
+        running = {label: zero.copy() for label in labels} if cumulative else {}
+        a_iso = a.isoformat()
+        b_iso = b.isoformat()
         series = []
-        for begin, finish in intervals:
+        n_intervals = len(intervals)
+        iso_cache: dict[Any, str] = {}
+
+        def _iso(dt: Any) -> str:
+            res = iso_cache.get(dt)
+            if res is None:
+                res = dt.isoformat()
+                iso_cache[dt] = res
+            return res
+
+        for i in range(n_intervals):
+            begin, finish = intervals[i]
             t = int(begin.timestamp())
-            values = {}
-            for label in labels:
-                entry = lookup.get((t, label), {})
-                for key in SERIES_KEYS:
-                    running[label][key] += entry.get(key, 0)
-                values[label] = dict(running[label]) if cumulative else {k: entry.get(k, 0) for k in SERIES_KEYS}
+            row_map = by_bucket.get(t)
+            if cumulative:
+                if row_map:
+                    values = {}
+                    for label in labels:
+                        entry = row_map.get(label)
+                        if entry is not None:
+                            acc = running[label]
+                            for key in SERIES_KEYS:
+                                acc[key] += entry.get(key, 0)
+                        values[label] = running[label].copy()
+                else:
+                    values = {label: running[label].copy() for label in labels}
+            elif row_map:
+                values = {}
+                for label in labels:
+                    entry = row_map.get(label)
+                    values[label] = {k: entry.get(k, 0) for k in SERIES_KEYS} if entry is not None else zero.copy()
+            else:
+                values = {label: zero.copy() for label in labels}
+            begin_iso = _iso(begin)
+            before_a = begin < a
+            after_b = finish > b
             series.append(
                 dict(
-                    time=begin.isoformat(),
+                    time=begin_iso,
                     values=values,
-                    range_start=max(a, begin).isoformat(),
-                    range_end_exclusive=min(b, finish).isoformat(),
-                    partial=begin < a or finish > b,
+                    range_start=a_iso if before_a else begin_iso,
+                    range_end_exclusive=b_iso if after_b else _iso(finish),
+                    partial=before_a or after_b,
                 )
             )
         return labels, series
@@ -1095,13 +1248,15 @@ class UsageMixin:
         '삭제된 기록과 원본 모델명이 없는 요청은 완전히 복구할 수 없습니다. 직접 API 과금은 분석하지 않습니다.'
     )
     TOKEN_NOTE = (
-        '출력은 추론을 포함하며, 추론 미제공과 실제 0을 수신 건수로 구분합니다. '
+        '출력은 추론을 포함하며, 추론 미제공과 실제 0을 수신 건수로 구분합니다. '  # noqa: S105 — Korean UI note
         '캐시 생성의 5분·1시간·미확인 값은 생성 합계의 세부 항목입니다. '
         'Advisor 토큰은 포함하고 내부 호출 수는 API 요청 수와 따로 표시합니다. '
         '보존 시간이나 해당 단가가 없으면 캐시 생성 기본 단가로 추정합니다.'
     )
 
-    def _query_total_and_rows(self, c, R, rcount, sums, a, b, scope_sql, scope_args):
+    def _query_total_and_rows(
+        self, c: Any, R: Any, rcount: Any, sums: Any, a: Any, b: Any, scope_sql: Any, scope_args: Any
+    ) -> tuple[Any, Any]:
         total = dict(
             c.execute(
                 'SELECT ' + sums + ',' + rcount + ' FROM ' + R + ' WHERE ts>=? AND ts<?' + scope_sql,
@@ -1125,7 +1280,19 @@ class UsageMixin:
         ]
         return total, rows
 
-    def _usage_body(self, c, opts, now, midnight, scope_sql, scope_args, sums, count, lifetime, cutoff):
+    def _usage_body(
+        self,
+        c: Any,
+        opts: Any,
+        now: Any,
+        midnight: Any,
+        scope_sql: Any,
+        scope_args: Any,
+        sums: Any,
+        count: Any,
+        lifetime: Any,
+        cutoff: Any,
+    ) -> dict[str, Any]:
         from ..insights import usage_insights
 
         period, granularity, group = opts['period'], opts['granularity'], opts['group']
@@ -1240,13 +1407,13 @@ class UsageMixin:
             token_note=self.TOKEN_NOTE,
         )
 
-    def storage_row(self, checked=None):
+    def storage_row(self, checked: Any = None) -> Any:
         """Database, WAL and backup sizes, so growth is visible before it is a problem."""
         from .. import store_ops
 
         return store_ops.storage_row(self, checked=checked)
 
-    def _usage_live(self, c, rows, now):
+    def _usage_live(self, c: Any, rows: Any, now: Any) -> Any:
         """Source freshness and availability change with wall time, so they are
         computed on every call instead of being cached with the body."""
         from .. import store_ops

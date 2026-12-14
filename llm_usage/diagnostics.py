@@ -1,5 +1,7 @@
 """Operational diagnostics snapshot and manual backup / selective refresh helpers."""
 
+from typing import Any
+
 from pathlib import Path
 import threading
 import time
@@ -19,7 +21,7 @@ MANUAL_BACKUP_COOLDOWN_SECONDS = 30
 _backup_lock = threading.Lock()
 
 
-def validate_refresh_targets(raw):
+def validate_refresh_targets(raw: Any) -> Any:
     """Validate optional refresh targets list; returns normalized list or None (= all)."""
     if raw is None:
         return None
@@ -37,14 +39,14 @@ def validate_refresh_targets(raw):
     return cleaned
 
 
-def _file_size(path):
+def _file_size(path: Any) -> Any:
     try:
         return Path(path).stat().st_size
     except OSError:
         return 0
 
 
-def system_diagnostics(store):
+def system_diagnostics(store: Any) -> dict[str, Any]:
     """Return DB/WAL sizes, schema version, backup list, hook drift status, and refresh state.
 
     Never exposes absolute filesystem paths or credentials.
@@ -104,7 +106,7 @@ def system_diagnostics(store):
     )
 
 
-def trigger_manual_backup(store):
+def trigger_manual_backup(store: Any) -> Any:
     """Run an immediate online SQLite backup with a 30s cooldown lock."""
     from .backup import backup_now
 

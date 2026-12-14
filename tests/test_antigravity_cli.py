@@ -641,7 +641,7 @@ class CommandTests(unittest.TestCase):
         binary = self.agy(f'sleep 30 &\necho $! > {marker}\nsleep 30')
         started = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
-            read_agy_cli(binary, timeout=1)
+            read_agy_cli(binary, timeout=0.25)
         self.assertLess(time.monotonic() - started, 10)
         self.assertTrue(self.gone(int(marker.read_text())), 'helper process survived the timeout')
 
@@ -657,10 +657,10 @@ class CommandTests(unittest.TestCase):
             return False
 
     def gone(self, pid):
-        for _ in range(50):
+        for _ in range(100):
             if not self.alive(pid):
                 return True
-            time.sleep(0.1)
+            time.sleep(0.02)
         return False
 
     def test_a_helper_that_left_the_group_cannot_hold_the_collector(self):
@@ -668,7 +668,7 @@ class CommandTests(unittest.TestCase):
         binary = self.agy(f'setsid sleep 20 &\necho $! > {marker}\nsleep 30')
         started = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
-            read_agy_cli(binary, timeout=1)
+            read_agy_cli(binary, timeout=0.25)
         self.assertLess(time.monotonic() - started, 5)
         os.kill(int(marker.read_text()), 9)
 

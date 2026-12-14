@@ -11,6 +11,8 @@ later price never re-values earlier use. Real billing (proration, credits, the n
 renewal) can differ; the span's price is a time-weighted approximation.
 """
 
+from typing import Any
+
 import math
 
 from .util import is_finite_number as _number
@@ -19,7 +21,7 @@ MONTH_DAYS = 30.44
 MODES = ('now', 'at', 'correct', 'all')
 
 
-def clean_history(raw):
+def clean_history(raw: Any) -> Any:
     """Valid entries only, oldest first; a broken file never breaks the value analysis."""
     result = {}
     for route, entries in (raw if isinstance(raw, dict) else {}).items():
@@ -42,7 +44,7 @@ def clean_history(raw):
     return result
 
 
-def segments(current, entries, start, end):
+def segments(current: Any, entries: Any, start: Any, end: Any) -> list[Any]:
     """[(start, end, monthly price)] covering [start, end); empty for an empty span."""
     if end <= start:
         return []
@@ -55,7 +57,7 @@ def segments(current, entries, start, end):
     return [(max(lo, start), min(hi, end), usd) for lo, hi, usd in bounds if max(lo, start) < min(hi, end)]
 
 
-def weighted(parts):
+def weighted(parts: Any) -> Any:
     """Time-weighted monthly price of the parts, None when any part has no price."""
     span = sum(hi - lo for lo, hi, _ in parts)
     if not parts or span <= 0 or any(usd is None for _, _, usd in parts):
@@ -63,7 +65,7 @@ def weighted(parts):
     return sum(usd * (hi - lo) for lo, hi, usd in parts) / span
 
 
-def change(entries, current, new, mode, at, now):
+def change(entries: Any, current: Any, new: Any, mode: Any, at: Any, now: Any) -> Any:
     """History of one route after its price becomes `new`.
 
     'now'/'at': `new` applies from that moment and earlier prices stay as they were;

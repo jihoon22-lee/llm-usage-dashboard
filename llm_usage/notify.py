@@ -6,6 +6,8 @@ values are secrets: they are never written to the statistics DB, logs or API
 responses. Only transitions are sent (a quota becoming low, not every poll).
 """
 
+from typing import Any
+
 import http.client
 import json
 import re
@@ -43,12 +45,12 @@ STATE_KEY = 'notify:state'
 SOURCE = '외부 알림'
 
 
-def wanted(notify, kind):
+def wanted(notify: Any, kind: Any) -> Any:
     """Whether the settings send this kind of message."""
     return ((notify or {}).get('events') or {}).get(kind, kind not in OFF_BY_DEFAULT)
 
 
-def notification_url(value, *, allow_private=False):
+def notification_url(value: Any, *, allow_private: bool = False) -> Any:
     """Parse a secret HTTPS endpoint without ever echoing it in a validation error."""
     return validate_https_url(
         value,
@@ -58,7 +60,7 @@ def notification_url(value, *, allow_private=False):
     )
 
 
-def configured(notify):
+def configured(notify: Any) -> list[Any]:
     notify = notify or {}
     return [
         name
@@ -71,11 +73,11 @@ def configured(notify):
     ]
 
 
-def masked(notify):
+def masked(notify: Any) -> dict[str, Any]:
     """What the settings page may show: which channels are set, never their values."""
     notify = notify or {}
 
-    def hint(url):
+    def hint(url: Any) -> Any:
         try:
             return notification_url(url).netloc
         except ValueError:
@@ -95,11 +97,14 @@ def masked(notify):
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Connect only to a pre-validated public IP while preserving original SNI and cert verification."""
 
-    def __init__(self, host, port=None, *, pinned_ips=(), **kwargs):
+    _context: Any
+    source_address: Any
+
+    def __init__(self, host: Any, port: Any = None, *, pinned_ips: Any = (), **kwargs: Any) -> None:
         super().__init__(host, port=port, **kwargs)
         self._pinned_ips = tuple(pinned_ips)
 
-    def connect(self):
+    def connect(self) -> None:
         last_err = None
         for ip in self._pinned_ips:
             try:
@@ -112,18 +117,20 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, pinned_ips, context=None):
+    _context: Any
+
+    def __init__(self, pinned_ips: Any, context: Any = None) -> None:
         super().__init__(context=context or ssl.create_default_context())
         self._pinned_ips = tuple(pinned_ips)
 
-    def https_open(self, req):
+    def https_open(self, req: Any) -> Any:
         return self.do_open(
             lambda host, **kw: _PinnedHTTPSConnection(host, pinned_ips=self._pinned_ips, context=self._context, **kw),
             req,
         )
 
 
-def _open(request, timeout):
+def _open(request: Any, timeout: Any) -> Any:
     """Like every other outbound call, a redirect is not followed: it would repeat the request
     as a GET without the message, and the answer would read as a delivery."""
     from .limits import NoRedirect
@@ -131,21 +138,21 @@ def _open(request, timeout):
     parts = urlsplit(request.full_url)
     if parts.scheme not in ('https', 'http'):
         raise ValueError('지원하지 않는 알림 URL 스킴입니다.')
-    handlers = [NoRedirect]
+    handlers: list[Any] = [NoRedirect]
     if parts.scheme == 'https':
         pinned_ips = check_public_host(parts.hostname or '', parts.port or 443)
         handlers.append(_PinnedHTTPSHandler(pinned_ips))
     return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 
 
-def _post(url, payload, timeout):
+def _post(url: Any, payload: Any, timeout: Any) -> None:
     data = json.dumps(payload, ensure_ascii=False).encode()
-    request = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})
+    request = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})  # noqa: S310 — _open() validates scheme and pins public IP
     with _open(request, timeout=timeout) as response:
         response.read(256)
 
 
-def send(notify, title, body, timeout=10):
+def send(notify: Any, title: Any, body: Any, timeout: Any = 10) -> Any:
     """Send to every configured channel. Returns {channel: error text} for failures;
     error text names only the status or exception type, never a URL or token."""
     errors = {}
@@ -194,7 +201,7 @@ def send(notify, title, body, timeout=10):
     return errors
 
 
-def quiet_now(notify, now):
+def quiet_now(notify: Any, now: Any) -> Any:
     quiet = (notify or {}).get('quiet')
     if not quiet or len(quiet) != 2:
         return False
@@ -228,11 +235,11 @@ WINDOWS = {
 AGY_BUCKET = re.compile(r'(gemini|3p)(?:-([a-z0-9-]+?))?-(5h|weekly)(?:-(\d+))?')
 
 
-def _window(row):
+def _window(row: Any) -> Any:
     return WINDOWS.get(row['bucket']) or row.get('display_name') or row['bucket']
 
 
-def _label(row):
+def _label(row: Any) -> Any:
     """The same names the dashboard shows (bucketName/quotaLabel in format.ts)."""
     from .antigravity_accounts import is_antigravity
     from .db.schema import route_family
@@ -252,7 +259,7 @@ def _label(row):
     return name if name.startswith(service) else f'{service} {name}'
 
 
-def model_quota(row):
+def model_quota(row: Any) -> Any:
     """A model's own window inside its service's shared one (modelQuota in format.ts)."""
     from .claude_accounts import FAMILY, family
 
@@ -263,7 +270,7 @@ def model_quota(row):
     )
 
 
-def same_window(a, b, bucket):
+def same_window(a: Any, b: Any, bucket: Any) -> Any:
     """Two reported resets of one window. Readings move it by seconds and two sources can
     differ by hours, while the next window resets at least a whole window later."""
     from .insights import window_seconds
@@ -271,7 +278,7 @@ def same_window(a, b, bucket):
     return a is not None and b is not None and abs(a - b) <= (window_seconds(bucket) or 0) / 2
 
 
-def other_accounts(rows, row):
+def other_accounts(rows: Any, row: Any) -> list[Any]:
     """When one Claude or Antigravity account's window is exhausted, the other accounts'
     current value in the same window, as on the dashboard. No recommendation."""
     from .claude_accounts import UNKNOWN
@@ -292,11 +299,11 @@ def other_accounts(rows, row):
     ]
 
 
-def _until(seconds):
+def _until(seconds: Any) -> Any:
     return f'{round(seconds / 60)}분' if seconds < 3600 else f'{round(seconds / 3600)}시간'
 
 
-def quota_messages(rows, previous, low_percent, unused=None, now=None):
+def quota_messages(rows: Any, previous: Any, low_percent: Any, unused: Any = None, now: Any = None) -> tuple[Any, Any]:
     """(messages, new state) from quota rows; the first sight of a bucket only records it.
 
     unused: (percent, hours). A shared window longer than a day with at least `percent` left
@@ -307,7 +314,7 @@ def quota_messages(rows, previous, low_percent, unused=None, now=None):
     from .insights import window_seconds
 
     state = {}
-    messages = []
+    messages: list[tuple[Any, ...]] = []
     now = now or time.time()
     for row in rows:
         if (
@@ -388,7 +395,7 @@ def quota_messages(rows, previous, low_percent, unused=None, now=None):
     return messages, {**previous, **state}
 
 
-def brief_line(limits):
+def brief_line(limits: Any) -> Any:
     """One terminal line of current quota values, e.g. for a status line or a prompt.
 
     Only current (fresh) observations of the shared windows are listed; a window whose
@@ -407,7 +414,7 @@ def brief_line(limits):
 SNAPSHOT_SCHEMA = 'llm-usage.limits.v1'
 
 
-def limits_snapshot(limits, now=None):
+def limits_snapshot(limits: Any, now: Any = None) -> dict[str, Any]:
     """The small, versioned contract for other tools (status bars, tray widgets).
 
     Built from store.limits(); only the fields documented in docs/usage.md. Routes of further
@@ -445,7 +452,7 @@ def limits_snapshot(limits, now=None):
     )
 
 
-def snapshot_exit_code(snapshot, low_percent):
+def snapshot_exit_code(snapshot: Any, low_percent: Any) -> int:
     """0 every fresh window is above low_percent, 1 a fresh unblocked window is at or below it,
     2 a fresh window is exhausted, 3 no fresh window with a received value. A model's own
     window counts like any other, as it does for the low and exhausted notices."""
@@ -463,11 +470,11 @@ def snapshot_exit_code(snapshot, low_percent):
     return 0
 
 
-def _when(ts):
+def _when(ts: Any) -> Any:
     return datetime.fromtimestamp(ts, KST).strftime('%m-%d %H:%M KST') if ts else '미제공'
 
 
-def budget_level(usage, budget):
+def budget_level(usage: Any, budget: Any) -> tuple[Any, Any]:
     """(level 0/80/100, ratio) of month-to-date usage against a token and/or USD budget."""
     ratios = []
     if budget.get('tokens'):
@@ -478,10 +485,10 @@ def budget_level(usage, budget):
     return (100 if ratio >= 1 else 80 if ratio >= 0.8 else 0), ratio
 
 
-def budget_messages(month, budgets, previous):
+def budget_messages(month: Any, budgets: Any, previous: Any) -> tuple[Any, Any]:
     """Crossing 80% or 100% of a project's monthly budget, once per level per month."""
     state = previous if previous.get('month') == month['month'] else dict(month=month['month'], levels={})
-    messages = []
+    messages: list[tuple[Any, ...]] = []
     for project, budget in (budgets or {}).items():
         level, ratio = budget_level(month['projects'].get(project, {}), budget)
         if level > state['levels'].get(project, 0):
@@ -496,12 +503,21 @@ def budget_messages(month, budgets, previous):
     return messages, state
 
 
-def evaluate(store, notify, now=None, limits=None, spike=None, sources=None, month=None, budgets=None):
+def evaluate(
+    store: Any,
+    notify: Any,
+    now: Any = None,
+    limits: Any = None,
+    spike: Any = None,
+    sources: Any = None,
+    month: Any = None,
+    budgets: Any = None,
+) -> Any:
     """Compare with the last evaluation, send what changed, and remember it."""
     now = now or time.time()
     with store.connect() as c:
         previous = store.state(c, STATE_KEY, {}) or {}
-    messages = []
+    messages: list[tuple[Any, ...]] = []
     if limits is not None:
         # Only while turned on, so a window already due when it is turned on is still told.
         unused = (
@@ -571,18 +587,18 @@ MAX_ATTEMPTS = 6
 DIGEST_OVER = 3
 
 
-def _log(c, store, entries):
+def _log(c: Any, store: Any, entries: Any) -> None:
     log = (store.state(c, LOG_KEY, []) or []) + entries
     store.save_state(c, LOG_KEY, log[-LOG_KEEP:])
 
 
-def recent_log(store):
+def recent_log(store: Any) -> Any:
     """Newest first: what was sent, held for quiet hours, retried or dropped."""
     with store.connect() as c:
         return list(reversed(store.state(c, LOG_KEY, []) or []))
 
 
-def _dispatch_queue(notify, queue, now):
+def _dispatch_queue(notify: Any, queue: Any, now: Any) -> tuple[Any, Any, Any, Any]:
     failures, sent, retry, log = {}, [], [], []
     channels = configured(notify)
     for message in queue:
@@ -615,7 +631,7 @@ def _dispatch_queue(notify, queue, now):
     return failures, sent, retry, log
 
 
-def deliver(store, notify, messages, now):
+def deliver(store: Any, notify: Any, messages: Any, now: Any) -> Any:
     """Send what the settings enable; hold it during quiet hours or after a failed send."""
     sending = [
         dict(kind=k, title=t, body=b, ts=now, attempts=0, **({'until': rest[0]} if rest else {}))
@@ -674,14 +690,14 @@ def deliver(store, notify, messages, now):
     return sent
 
 
-def record_failure(store, exc, what='알림 판단'):
+def record_failure(store: Any, exc: Any, what: str = '알림 판단') -> None:
     """An exception in evaluation is shown, not swallowed; collection continues. `what`
     names the step that failed (the weekly report and the monthly settlement run beside it)."""
     with store.connect() as c:
         store.source(c, SOURCE, 'error', f'{what} 실패 ({type(exc).__name__})')
 
 
-def collector_started(store, notify, now=None):
+def collector_started(store: Any, notify: Any, now: Any = None) -> Any:
     """Called once at collector start, before the first heartbeat is written."""
     now = now or time.time()
     with store.connect() as c:

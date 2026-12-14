@@ -1,5 +1,7 @@
 """Incremental, restart-safe local collectors. No transcript text is persisted."""
 
+from typing import Any
+
 import faulthandler
 import fcntl
 import hashlib
@@ -93,7 +95,7 @@ RECORD_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OverflowError,
 PARSER_VERSION = 4
 
 
-def model_provider(model):
+def model_provider(model: Any) -> Any:
     m = (model or "").lower()
     for provider, terms in [
         ('Anthropic', ('claude',)),
@@ -112,7 +114,7 @@ def model_provider(model):
     return 'Unknown'
 
 
-def repair_provider_labels(store):
+def repair_provider_labels(store: Any) -> None:
     with store.connect() as c:
         if store.state(c, 'provider-labels-v2'):
             return
@@ -137,7 +139,7 @@ def repair_provider_labels(store):
 RETIRED_SOURCES = ('codex-records',)
 
 
-def retire_legacy_sources(store):
+def retire_legacy_sources(store: Any) -> None:
     with store.connect() as c:
         if store.state(c, 'legacy-sources-v1'):
             return
@@ -147,12 +149,12 @@ def retire_legacy_sources(store):
         store.save_state(c, 'legacy-sources-v1', True)
 
 
-def file_parser_version(route):
+def file_parser_version(route: Any) -> Any:
     # Replay Claude transcripts and Aside copies with the corrected cache and attribution rules.
     return 5 if route in ('claude-code', 'aside') else PARSER_VERSION
 
 
-def _parse_codex_line(store, c, typ, d, p, state):
+def _parse_codex_line(store: Any, c: Any, typ: Any, d: Any, p: Any, state: Any) -> None:
     if typ == 'session_meta' and not state.get('session'):
         state['session'] = p.get('id') or p.get('session_id')
         state['provider'] = p.get('model_provider') or 'openai'
@@ -183,7 +185,7 @@ def _parse_codex_line(store, c, typ, d, p, state):
         _parse_codex_token_count(store, c, d, p, state)
 
 
-def _codex_route_provider(state):
+def _codex_route_provider(state: Any) -> tuple[Any, Any]:
     route_name = 'codex' if state.get('provider', 'openai') == 'openai' else 'codex:' + state['provider']
     provider = model_provider(state.get('model', ''))
     if provider == 'Unknown' and state.get('provider') == 'openai':
@@ -191,7 +193,7 @@ def _codex_route_provider(state):
     return route_name, provider
 
 
-def _parse_codex_record(store, c, d, p, state):
+def _parse_codex_record(store: Any, c: Any, d: Any, p: Any, state: Any) -> None:
     ts = stamp(d.get('timestamp'))
     if not state.get('session') or not ts:
         return
@@ -203,7 +205,7 @@ def _parse_codex_record(store, c, d, p, state):
     record(store, c, p, ts, state, provider, route_name)
 
 
-def _parse_codex_token_count(store, c, d, p, state):
+def _parse_codex_token_count(store: Any, c: Any, d: Any, p: Any, state: Any) -> None:
     ts = stamp(d.get('timestamp'))
     if p.get('rate_limits') and ts:
         codex_limits(store, c, p['rate_limits'], ts, 'codex-local')
@@ -242,7 +244,7 @@ def _parse_codex_token_count(store, c, d, p, state):
     )
 
 
-def parse_line(store, c, route, d, state):
+def parse_line(store: Any, c: Any, route: Any, d: Any, state: Any) -> None:
     if route == 'aside':
         from .aside import ingest_line
 
@@ -262,7 +264,7 @@ def parse_line(store, c, route, d, state):
 TAIL_BYTES = 64
 
 
-def _prefix_changed(path, checkpoint):
+def _prefix_changed(path: Any, checkpoint: Any) -> bool:
     """An in-place rewrite that grows (or keeps) the size reuses the inode; resuming
     from the old offset would then start in the middle of a different line."""
     offset = checkpoint.get('offset', 0)
@@ -276,7 +278,7 @@ def _prefix_changed(path, checkpoint):
     return not tail.endswith(b'\n')
 
 
-def _misaligned_errors(c, path, key):
+def _misaligned_errors(c: Any, path: Any, key: Any) -> bool:
     """Errors recorded at offsets that are no longer line starts came from reading a
     rewritten file mid-line; such a file is read again from the start once."""
     offsets = [
@@ -294,7 +296,7 @@ def _misaligned_errors(c, path, key):
     return False
 
 
-def collect_file(store, path, route):
+def collect_file(store: Any, path: Any, route: Any) -> Any:
     stat = path.stat()
     key = 'file:' + str(path)
     with store.connect() as c:
@@ -378,7 +380,7 @@ def collect_file(store, path, route):
             return store.error_count(c, key)
 
 
-def changed_files(store, root, paths, route=None):
+def changed_files(store: Any, root: Any, paths: Any, route: Any = None) -> Any:
     """The record files that need collect_file(): changed since their checkpoint or
     carrying recorded errors. One query replaces a connection per unchanged file,
     which mattered with thousands of finished session files."""
@@ -410,7 +412,7 @@ def changed_files(store, root, paths, route=None):
         yield path
 
 
-def local_sources(store, settings):
+def local_sources(store: Any, settings: Any) -> Any:
     from .claude_accounts import observed_homes, transcript_sources
 
     from .aside import sources as aside_sources
@@ -420,10 +422,10 @@ def local_sources(store, settings):
     return transcript_sources(settings, known) + aside_sources(settings)
 
 
-def collect_local(store, settings, *, include_derived=True):
+def collect_local(store: Any, settings: Any, *, include_derived: bool = True) -> None:
     progress = time.monotonic()
 
-    def heartbeat():
+    def heartbeat() -> None:
         nonlocal progress
         if time.monotonic() - progress < 5:
             return
@@ -528,7 +530,7 @@ def collect_local(store, settings, *, include_derived=True):
         store.save_state(c, 'last_local', time.time())
 
 
-def sd_notify(message):
+def sd_notify(message: Any) -> None:
     """systemd notification without a dependency; a no-op outside systemd.
 
     With WatchdogSec set on the unit, a loop that stops pinging (a hang, not only
@@ -548,7 +550,7 @@ def sd_notify(message):
         arm_stack_dump()
 
 
-def arm_stack_dump():
+def arm_stack_dump() -> None:
     """Under the systemd watchdog: if no ping follows within two thirds of its interval,
     print every thread's stack to the journal. A hang then shows where it is before
     systemd stops the process (its SIGABRT prints the stacks again, see run())."""
@@ -560,7 +562,7 @@ def arm_stack_dump():
         faulthandler.dump_traceback_later(interval * 2 / 3, exit=False)
 
 
-def keep_alive(store):
+def keep_alive(store: Any) -> None:
     """While the collector waits on a long step: answer the watchdog and keep the
     heartbeat that the page and the deployer read current. Its status stays as it was."""
     sd_notify('WATCHDOG=1')
@@ -569,12 +571,12 @@ def keep_alive(store):
         store.save_state(c, 'collector', {**current, 'checked': time.time()})
 
 
-def due(last, ok, now):
+def due(last: Any, ok: Any, now: Any) -> bool:
     """Daily jobs; a failed run is retried after an hour instead of a day."""
     return now - last >= (DAY if ok else RETRY_AFTER_FAILURE)
 
 
-def sync_thresholds(store, settings, seen):
+def sync_thresholds(store: Any, settings: Any, seen: Any) -> Any:
     """Apply thresholds edited in the web UI (local.json) without a restart.
 
     Returns the local.json mtime to pass back as `seen` on the next call.
@@ -588,7 +590,7 @@ def sync_thresholds(store, settings, seen):
     return mtime
 
 
-def complete_refresh(store, c, request, requested_at, targets):
+def complete_refresh(store: Any, c: Any, request: Any, requested_at: Any, targets: Any) -> None:
     store.save_state(c, 'refresh_completed_id', request)
     store.save_state(c, 'refresh_completed', requested_at)
     store.save_state(c, 'refresh_completed_targets', targets)
@@ -596,7 +598,7 @@ def complete_refresh(store, c, request, requested_at, targets):
         store.save_state(c, 'refresh_targets', None)
 
 
-def _run_local_pass(store, settings, current_settings, now):
+def _run_local_pass(store: Any, settings: Any, current_settings: Any, now: Any) -> Any:
     from .aside import attribute as attribute_aside
     from .claude_attribution import refresh as attribute_accounts
     from .telemetry import resolve
@@ -613,7 +615,7 @@ def _run_local_pass(store, settings, current_settings, now):
     return time.time()
 
 
-def _run_post_poll_jobs(store, settings):
+def _run_post_poll_jobs(store: Any, settings: Any) -> None:
     from .config import account_names, ended_routes
     from .daily import ensure_daily
     from .monthly import ensure_months
@@ -689,8 +691,16 @@ def _run_post_poll_jobs(store, settings):
 
 
 def _run_limits_pass(
-    store, settings, current_settings, once, manual, request, requested_at, refresh_targets, provider_targets
-):
+    store: Any,
+    settings: Any,
+    current_settings: Any,
+    once: Any,
+    manual: Any,
+    request: Any,
+    requested_at: Any,
+    refresh_targets: Any,
+    provider_targets: Any,
+) -> tuple[Any, Any]:
     from .codex_activity_collect import collect as collect_activity
     from .limits import poll_slow_sources
 
@@ -724,7 +734,7 @@ def _run_limits_pass(
     return manual_acked, polled_all
 
 
-def _run_daily_verify(store, settings):
+def _run_daily_verify(store: Any, settings: Any) -> tuple[Any, Any]:
     from .backup import error_text
     from .reconcile_job import ReconcileFailed, run_reconcile
     from .verify import VERIFY_FORMAT, failed
@@ -757,7 +767,7 @@ def _run_daily_verify(store, settings):
     return time.time(), bool(outcome.get('ok'))
 
 
-def run(settings, once=False):
+def run(settings: Any, once: bool = False) -> None:
     faulthandler.enable()
     store = Store(settings['database'], thresholds=settings.get('thresholds'))
     lock = Path(settings['database']).parent / 'collector.lock'
@@ -778,7 +788,7 @@ def run(settings, once=False):
         prepare_replay(store)
         if not store.rollup_matches():
             store.rebuild_rollup()
-        last_local = last_limits = last_accounts = last_beat = 0
+        last_local = last_limits = last_accounts = last_beat = 0.0
         with store.connect() as c:
             backup = store.state(c, 'backup', {}) or {}
             verify = store.state(c, 'verify', {}) or {}

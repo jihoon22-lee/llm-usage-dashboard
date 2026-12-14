@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Install only service units and the dedicated Serve port. No app dependencies on WRG."""
 
+from typing import Any
+
 import re
 import argparse
 import json
@@ -20,11 +22,11 @@ UNITS = Path('/etc/systemd/system')
 BACKUPS = Path('/var/backups/llm-usage')
 
 
-def run(*args, capture=False):
+def run(*args: Any, capture: bool = False) -> Any:
     return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE if capture else None).stdout
 
 
-def healthy(seconds=60):
+def healthy(seconds: Any = 60) -> bool:
     """Whether the web unit answers /healthz within `seconds`. A refused connection returns
     at once, so the wait goes by the clock (a minute, as the unit updater's does) and not by
     a count of attempts that a slow first start outlasts."""
@@ -42,7 +44,7 @@ def healthy(seconds=60):
     return False
 
 
-def build_frontend(owner):
+def build_frontend(owner: Any) -> None:
     frontend = PROJECT / 'frontend'
     if not (frontend / 'package.json').is_file() or (PROJECT / 'llm_usage/web/dist/index.html').is_file():
         return
@@ -54,7 +56,7 @@ def build_frontend(owner):
     subprocess.run([*npm, 'run', 'build'], cwd=frontend, check=True)
 
 
-def _render_units(owner_name, gid, home, config_path, data_dir):
+def _render_units(owner_name: Any, gid: Any, home: Any, config_path: Any, data_dir: Any) -> tuple[Any, Any]:
     env = (
         f'Environment=LLM_USAGE_CONFIG={config_path}\n'
         f'Environment=HOME={home}\n'
@@ -116,7 +118,7 @@ Nice=10
     return web, collector
 
 
-def _register_resource_guard(origin):
+def _register_resource_guard(origin: Any) -> None:
     dest = Path('/opt/wsl-resource-guard')
     if not (dest / 'wsl_resource_guard/service_control.py').exists():
         raise RuntimeError('Resource Guard 서비스 관리 설치가 필요합니다.')
@@ -142,7 +144,7 @@ def _register_resource_guard(origin):
         )
 
 
-def main():
+def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument('--owner', help='Non-root service owner (defaults to SUDO_USER)')
     p.add_argument(

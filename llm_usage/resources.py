@@ -4,7 +4,10 @@ Amounts retain their provider unit. A spending allowance is not a cash balance,
 and a reset grant is not extra quota until the provider reports the reset.
 """
 
+from typing import Any
+
 import hashlib
+from itertools import pairwise
 import json
 import math
 import re
@@ -28,11 +31,11 @@ MANUAL_TTL = 7 * 86400
 SKEW = 120
 
 
-def key(*parts):
+def key(*parts: Any) -> Any:
     return hashlib.sha256(json.dumps(parts, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def amount(value):
+def amount(value: Any) -> Any:
     """Finite nonnegative decimal; strings are used by Codex credit balances."""
     if isinstance(value, bool) or value is None or not isinstance(value, (int, float, str)):
         return None
@@ -45,7 +48,7 @@ def amount(value):
         return None
 
 
-def timestamp(value):
+def timestamp(value: Any) -> Any:
     if value is None:
         return None
     try:
@@ -63,7 +66,7 @@ def timestamp(value):
         return None
 
 
-def initialize(c):
+def initialize(c: Any) -> None:
     c.executescript('''
       CREATE TABLE IF NOT EXISTS resource_accounts (
         route TEXT PRIMARY KEY, account_key TEXT, epoch TEXT NOT NULL,
@@ -82,14 +85,20 @@ def initialize(c):
     ''')
 
 
-def account(c, route):
+def account(c: Any, route: Any) -> Any:
     row = c.execute('SELECT * FROM resource_accounts WHERE route=?', (route,)).fetchone()
     return dict(row) if row else None
 
 
 def observe_account(
-    c, route, identity, checked, credential_revision=None, plan_revision=None, retain_matching_identity=False
-):
+    c: Any,
+    route: Any,
+    identity: Any,
+    checked: Any,
+    credential_revision: Any = None,
+    plan_revision: Any = None,
+    retain_matching_identity: bool = False,
+) -> Any:
     """Unknown identity remains unknown; credential changes only break its epoch."""
     if not number(checked) or checked > time.time() + SKEW:
         return account(c, route)
@@ -127,7 +136,7 @@ def observe_account(
     return account(c, route)
 
 
-def quota_context(c, route, bucket, checked, metadata=None):
+def quota_context(c: Any, route: Any, bucket: Any, checked: Any, metadata: Any = None) -> None:
     owner = account(c, route)
     data = metadata or {}
     c.execute(
@@ -145,7 +154,7 @@ def quota_context(c, route, bucket, checked, metadata=None):
     )
 
 
-def save_auto(c, route, pool, kind, checked, data, source):
+def save_auto(c: Any, route: Any, pool: Any, kind: Any, checked: Any, data: Any, source: Any) -> Any:
     if not number(checked) or checked > time.time() + SKEW:
         return None
     owner = account(c, route)
@@ -167,7 +176,9 @@ def save_auto(c, route, pool, kind, checked, data, source):
     return rid
 
 
-def resource_error(c, route, pool, kind, checked, source, reason='unavailable'):
+def resource_error(
+    c: Any, route: Any, pool: Any, kind: Any, checked: Any, source: Any, reason: str = 'unavailable'
+) -> Any:
     """Keep the previous value, but never leave a successful-looking observation."""
     owner = account(c, route)
     namespace = owner['account_key'] or owner['epoch'] if owner else 'unverified'
@@ -190,7 +201,7 @@ def resource_error(c, route, pool, kind, checked, source, reason='unavailable'):
     return save_auto(c, route, pool, kind, checked, data, source)
 
 
-def codex_resources(c, data, checked):
+def codex_resources(c: Any, data: Any, checked: Any) -> Any:
     groups = data.get('rateLimitsByLimitId') or {'codex': data.get('rateLimits') or {}}
     # Credit data is account/workspace-wide, even when repeated in model buckets.
     credit_values = [
@@ -275,7 +286,7 @@ def codex_resources(c, data, checked):
     )
 
 
-def money(value):
+def money(value: Any) -> tuple[Any, Any]:
     """The structured Claude spend response carries its own currency exponent."""
     if not isinstance(value, dict):
         return None, None
@@ -293,7 +304,7 @@ def money(value):
     return raw / 10**exponent, currency
 
 
-def claude_spend(c, data, checked, route='claude-code'):
+def claude_spend(c: Any, data: Any, checked: Any, route: str = 'claude-code') -> int:
     tag = suffix(route)
     extra = data.get('extra_usage')
     spend = data.get('spend')
@@ -368,7 +379,7 @@ def claude_spend(c, data, checked, route='claude-code'):
     return 1
 
 
-def claude_cloud_credits(c, data, checked, route='claude-code'):
+def claude_cloud_credits(c: Any, data: Any, checked: Any, route: str = 'claude-code') -> Any:
     """Cloud-session promotion from the account usage response, in explicit USD.
 
     This pool does not fund local Code, chat, Cowork, or API requests. A missing
@@ -416,7 +427,7 @@ def claude_cloud_credits(c, data, checked, route='claude-code'):
     return int(remaining is not None and not conflict)
 
 
-def claude_balance(c, data, checked, route='claude-code'):
+def claude_balance(c: Any, data: Any, checked: Any, route: str = 'claude-code') -> int:
     tag = suffix(route)
     raw = amount(data.get('amount'))
     currency = data.get('currency')
@@ -454,7 +465,7 @@ def claude_balance(c, data, checked, route='claude-code'):
     return 1
 
 
-def claude_resets(c, data, checked, route='claude-code'):
+def claude_resets(c: Any, data: Any, checked: Any, route: str = 'claude-code') -> int:
     tag = suffix(route)
     reset = data.get('cedar_ember')
     if not isinstance(reset, dict) or not isinstance(reset.get('eligible'), bool):
@@ -514,7 +525,7 @@ class Conflict(ValueError):
     pass
 
 
-def manual_data(body, now):
+def manual_data(body: Any, now: Any) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise ValueError('자원 내용을 확인하세요.')
     allowed = {
@@ -538,7 +549,9 @@ def manual_data(body, now):
     if body.keys() - allowed:
         raise ValueError('지원하지 않는 자원 필드입니다.')
     route, kind, scope = body.get('route'), body.get('kind'), body.get('scope')
-    claude_account = is_claude(route) and re.fullmatch('claude-code:[0-9a-f]{12}', route) is not None
+    claude_account = (
+        isinstance(route, str) and is_claude(route) and re.fullmatch('claude-code:[0-9a-f]{12}', route) is not None
+    )
     if (route not in ROUTES and not claude_account) or kind not in KINDS or scope not in SCOPES:
         raise ValueError('서비스·자원 종류·적용 범위를 확인하세요.')
     label = body.get('label', '')
@@ -603,7 +616,7 @@ def manual_data(body, now):
     )
 
 
-def write_manual(store, body, rid=None, delete=False):
+def write_manual(store: Any, body: Any, rid: Any = None, delete: bool = False) -> Any:
     now = time.time()
     with store.connect() as c:
         c.execute('BEGIN IMMEDIATE')
@@ -681,7 +694,7 @@ def write_manual(store, body, rid=None, delete=False):
         return dict(id=rid, revision=revision)
 
 
-def _item_status(row, active, observed, source, now):
+def _item_status(row: Any, active: Any, observed: Any, source: Any, now: Any) -> Any:
     if not active:
         return 'previous_account'
     if row.get('expires') and row['expires'] <= now and not row.get('expiry_is_partial'):
@@ -697,7 +710,7 @@ def _item_status(row, active, observed, source, now):
     return 'manual' if row['origin'] == 'manual' else 'fresh'
 
 
-def _burn_rate(c, row, owner, now):
+def _burn_rate(c: Any, row: Any, owner: Any, now: Any) -> Any:
     if not (row['status'] == 'fresh' and row.get('period_reset') and row['period_reset'] > now):
         return None
     history = [
@@ -710,20 +723,18 @@ def _burn_rate(c, row, owner, now):
     if len(history) < 3 or history[-1]['checked'] - history[0]['checked'] < 900:
         return None
     valid = all(p['spent'] is not None and p['period_reset'] == row['period_reset'] for p in history)
-    valid &= all(
-        0 < b['checked'] - a['checked'] <= 600 and b['spent'] >= a['spent'] for a, b in zip(history, history[1:])
-    )
+    valid &= all(0 < b['checked'] - a['checked'] <= 600 and b['spent'] >= a['spent'] for a, b in pairwise(history))
     if not valid:
         return None
     return (history[-1]['spent'] - history[0]['spent']) * 3600 / (history[-1]['checked'] - history[0]['checked'])
 
 
-def _attach_inventory_relations(result):
+def _attach_inventory_relations(result: Any) -> None:
     auto = {r['id']: r for r in result if r['origin'] == 'auto'}
     for row in result:
         target = auto.get(row.get('linked_id'))
         row['duplicate_of'] = target['id'] if target and target['active_account'] and row['active_account'] else None
-        row['effective'] = not row['duplicate_of'] or target['status'] != 'fresh'
+        row['effective'] = not row['duplicate_of'] or (target is not None and target['status'] != 'fresh')
         row['conflicts_with_auto'] = bool(
             target
             and row['duplicate_of']
@@ -750,7 +761,7 @@ def _attach_inventory_relations(result):
                     row['usage_conditions']['spend_remaining'] = None
 
 
-def inventory(c, now, sources):
+def inventory(c: Any, now: Any, sources: Any) -> dict[str, Any]:
     owners = {r['route']: dict(r) for r in c.execute('SELECT * FROM resource_accounts')}
     result = []
     for stored in c.execute('SELECT * FROM resource_items ORDER BY route,origin,id'):

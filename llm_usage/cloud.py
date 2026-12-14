@@ -45,7 +45,9 @@ def _backoff(store, exc, pause, key='claude-cloud:retry'):
 def _fetch(url, headers):
     from .limits import NoRedirect
 
-    request = urllib.request.Request(url, headers=headers)
+    if not str(url).startswith(('https://', 'http://')):
+        raise ValueError('unsupported URL scheme')
+    request = urllib.request.Request(url, headers=headers)  # noqa: S310 — scheme validated above
     # Like the other account reads, the bearer token never follows a redirect.
     with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
         return json.load(response)
@@ -356,11 +358,10 @@ def _sync_cloud_session(store, fetch, headers, item, model_provider, account_key
         and seen.get('parser') == PARSER_VERSION
         and seen.get('updated') == item.get('updated_at')
         and time.time() - seen.get('checked', 0) < 86400
-    ):
-        if seen.get('missing') or (not supplement_due and time.time() - (stamp(item.get('updated_at')) or 0) > 900):
-            stats['missing'] += int(bool(seen.get('missing')))
-            stats['unavailable'] += int(supplement_paused)
-            return False
+    ) and (seen.get('missing') or (not supplement_due and time.time() - (stamp(item.get('updated_at')) or 0) > 900)):
+        stats['missing'] += int(bool(seen.get('missing')))
+        stats['unavailable'] += int(supplement_paused)
+        return False
     endpoint = 'teleport-events'
     supplement_state = (
         dict(supplement_unavailable=True, supplement_retry_at=supplement_retry) if supplement_paused else {}

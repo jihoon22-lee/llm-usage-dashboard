@@ -19,7 +19,7 @@ def process_write(directory, field, value, barrier):
 
     def delayed(path, data):
         try:
-            barrier.wait(timeout=0.3)
+            barrier.wait(timeout=0.05)
         except threading.BrokenBarrierError:
             pass
         original(path, data)
@@ -62,7 +62,7 @@ class ConfigConcurrencyTests(unittest.TestCase):
 
         def delayed(path, data):
             try:
-                barrier.wait(timeout=0.2)
+                barrier.wait(timeout=0.03)
             except threading.BrokenBarrierError:
                 pass
             original(path, data)

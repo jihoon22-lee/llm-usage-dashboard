@@ -11,6 +11,8 @@ reported as zero use while collection is known to be incomplete, and an unknown 
 not $0.
 """
 
+from typing import Any
+
 from datetime import datetime, timedelta
 import re
 
@@ -22,7 +24,7 @@ TOP = 3
 _ACCOUNT_SUFFIX = re.compile(r'(.+):[0-9a-f]{12}')
 
 
-def target_day(now):
+def target_day(now: Any) -> Any:
     """KST midnight starting the day to summarize at `now`; None before 09:00 KST."""
     local = datetime.fromtimestamp(now, KST)
     if local.hour < SEND_HOUR:
@@ -30,7 +32,7 @@ def target_day(now):
     return local.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
 
 
-def _tokens(value):
+def _tokens(value: Any) -> str:
     if value >= 1e6:
         return f'{value / 1e6:,.1f}M'
     if value >= 1e3:
@@ -38,11 +40,11 @@ def _tokens(value):
     return f'{value:,.0f}'
 
 
-def _top(totals):
+def _top(totals: Any) -> Any:
     return ' · '.join(f'{name} {_tokens(v)}' for name, v in sorted(totals.items(), key=lambda x: -x[1])[:TOP] if v)
 
 
-def _source_name(name, names):
+def _source_name(name: Any, names: Any) -> Any:
     """The dashboard's source name; an unnamed account's opaque key suffix is left out."""
     from .antigravity_accounts import source_label as agy_source_label
     from .claude_accounts import source_label
@@ -54,7 +56,9 @@ def _source_name(name, names):
     return label
 
 
-def build(store, day_start, now, pricing=None, project_aliases=None, names=None):
+def build(
+    store: Any, day_start: Any, now: Any, pricing: Any = None, project_aliases: Any = None, names: Any = None
+) -> tuple[Any, Any]:
     """(title, body) of the summary of the KST day starting at `day_start`."""
     from .db.schema import route_family
     from .insights import token_total
@@ -144,7 +148,9 @@ def build(store, day_start, now, pricing=None, project_aliases=None, names=None)
     return f'일일 요약 {day}', '\n'.join(lines)
 
 
-def ensure_daily(store, notify, now, pricing=None, project_aliases=None, names=None):
+def ensure_daily(
+    store: Any, notify: Any, now: Any, pricing: Any = None, project_aliases: Any = None, names: Any = None
+) -> Any:
     """Queue the summary of the previous KST day on the first call at or after 09:00 KST.
 
     Returns (title, body) when it was queued, else None. The day is marked done before

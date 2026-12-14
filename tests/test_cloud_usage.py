@@ -659,7 +659,7 @@ class CodexAccountUsageTests(unittest.TestCase):
         server = self.fake_app_server('pass')
         extra = {'account/usage/read': None}
         started = time.monotonic()
-        self.assertEqual(read_codex(server, timeout=5, extra=extra, extra_grace=0.5), {'rateLimits': {}})
+        self.assertEqual(read_codex(server, timeout=5, extra=extra, extra_grace=0.1), {'rateLimits': {}})
         self.assertLess(time.monotonic() - started, 4)
         self.assertIsNone(extra['account/usage/read'])
 

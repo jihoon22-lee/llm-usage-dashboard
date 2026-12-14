@@ -1,12 +1,15 @@
 """Only numeric usage, opaque identities and collection metadata enter SQLite."""
 
+from typing import Any
+
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import sqlite3
 import threading
-import time  # noqa: F401 - tests patch llm_usage.store.time.time
+import time  # noqa: F401 — re-exported for test monkeypatching
+from typing import ClassVar
 
 from .db.events import EventsMixin
 from .db.limits_query import LimitsMixin
@@ -55,9 +58,9 @@ __all__ = [
     'SERIES_KEYS',
     'STATUS_LINE_SOURCES',
     'SUPPORTED_ROUTES',
-    'Store',
     'TOKENS',
     'USER_ENDED_DETAIL',
+    'Store',
     'calendar_buckets',
     'clean_label',
     'current_version',
@@ -74,7 +77,7 @@ __all__ = [
 class Store(EventsMixin, LimitsMixin, UsageMixin):
     # unused_*: the pre-reset notice (off unless its notification is turned on) for a window
     # longer than a day with at least unused_percent left within unused_hours of its reset.
-    DEFAULT_THRESHOLDS = {
+    DEFAULT_THRESHOLDS: ClassVar[dict[str, int]] = {
         'stale_seconds': 600,
         'retention_days': 30,
         'low_percent': 15,
@@ -88,7 +91,7 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
     # stops a worker that has not booted within its 120 s timeout.
     INIT_TIMEOUT = 90
 
-    def __init__(self, path, thresholds=None, rollup=True):
+    def __init__(self, path: Any, thresholds: Any = None, rollup: bool = True) -> None:
         self.path = str(path)
         # Whole-hour aggregations read usage_hourly; False reads events (equivalence checks).
         self.table = 'usage_hourly' if rollup else 'events'
@@ -106,13 +109,11 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
         for suffix in ('', '-wal', '-shm'):
             sidecar = Path(str(path) + suffix)
             if sidecar.exists():
-                try:
+                with suppress(OSError):
                     os.chmod(sidecar, 0o600)
-                except OSError:
-                    pass
 
     @contextmanager
-    def connect(self, timeout=15):
+    def connect(self, timeout: Any = 15) -> Any:
         c = sqlite3.connect(self.path, timeout=timeout)
         c.row_factory = sqlite3.Row
         c.execute('PRAGMA synchronous=NORMAL')
