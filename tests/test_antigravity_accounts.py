@@ -286,6 +286,60 @@ class AntigravityMultiAccountTests(unittest.TestCase):
             priced = monthly.build(self.store, start, now, prices=prices, stored=prior, history=history)
             self.assertEqual(priced['subscriptions'][0]['monthly_usd'], 12)
 
+    def test_pending_paseo_login_defers_registration_and_conversations(self):
+        auth = self.zs_home / agy_accounts.AUTH_RELATIVE
+        auth.unlink()
+        _write_convo_db(
+            self.zs_home / '.gemini/antigravity-cli/conversations/pending.db',
+            [('pending', 1_796_120_000, 'gemini-test', 1000, 200, 400, 100)],
+        )
+        # A state email alone, abandoned homes and a token without an identity are insufficient.
+        for name in ('first', 'second', 'third'):
+            (self.zs_home.parent / f'antigravity-{name}').mkdir()
+            collect_databases(self.store, self.settings, model_provider)
+        (self.paseo_dir / 'zerosub/state.json').write_text('{"accounts":[]}')
+        _write_oauth(self.zs_home, None)
+        collect_databases(self.store, self.settings, model_provider)
+        _write_oauth(self.zs_home, 'secondary@example.com', access_token=' ')
+        collect_databases(self.store, self.settings, model_provider)
+        with self.store.connect() as c:
+            self.assertEqual([a['route'] for a in agy_accounts.describe(c)], ['antigravity'])
+            self.assertIsNone(c.execute('SELECT 1 FROM events').fetchone())
+        self.assertEqual(verify_antigravity(self.store.path, self.settings)['source_dbs'], 0)
+
+        _write_oauth(self.zs_home, 'secondary@example.com')
+        collect_databases(self.store, self.settings, model_provider)
+        self.assertEqual(verify_antigravity(self.store.path, self.settings)['matched_requests'], 1)
+        with self.store.connect() as c:
+            self.assertEqual(c.execute('SELECT account FROM events').fetchone()[0], self.r_second)
+
+    def test_expiry_and_relogin_in_new_home_keep_existing_route(self):
+        now = 1_796_120_000
+        agy_accounts.accounts(self.store, self.settings, now)
+        _write_oauth(self.zs_home, 'secondary@example.com', expiry=now - 1)
+        agy_accounts.accounts(self.store, self.settings, now + 1)
+        with self.store.connect() as c:
+            self.assertFalse(agy_accounts.describe(c)[1]['token_valid'])
+        self.zs_home.rename(self.root / 'removed')
+        agy_accounts.accounts(self.store, self.settings, now + 2)
+        _write_oauth(self.zs_home.parent / 'antigravity-new', 'SECONDARY@example.com', expiry=now + 60)
+        agy_accounts.accounts(self.store, self.settings, now + 3)
+        with self.store.connect() as c:
+            rows = agy_accounts.describe(c)
+            self.assertEqual([r['route'] for r in rows], ['antigravity', self.r_second])
+            self.assertEqual(rows[1]['first_seen'], now)
+            self.assertTrue(rows[1]['token_valid'])
+
+    def test_registered_directory_scoped_home_survives_missing_credentials(self):
+        (self.zs_home / agy_accounts.AUTH_RELATIVE).unlink()
+        (self.paseo_dir / 'zerosub/state.json').write_text('{"accounts":[]}')
+        key = agy_accounts.account_key(('zerosub-home', str(self.paseo_dir.resolve()), self.zs_home.name))
+        route = agy_accounts.route_for(key, None)
+        with self.store.connect() as c:
+            c.execute("INSERT INTO antigravity_accounts VALUES (?,?,1,1,'{}')", (route, key))
+        contexts = agy_accounts.accounts(self.store, self.settings)
+        self.assertEqual([ctx['route'] for ctx in contexts], ['antigravity', route])
+
     def test_legacy_id_only_home_keeps_its_route_when_another_paseo_uses_the_same_id(self):
         aid = self.zs_home.name
         (self.zs_home / agy_accounts.AUTH_RELATIVE).unlink()
@@ -301,7 +355,7 @@ class AntigravityMultiAccountTests(unittest.TestCase):
         contexts = agy_accounts.accounts(self.store, dict(homes=[str(other), str(self.main_home)]))
         routes = {ctx['home']['path']: ctx['route'] for ctx in contexts}
         self.assertEqual(routes[str(self.zs_home)], old_route)
-        self.assertNotEqual(routes[str(other / '.paseo/zerosub/homes' / aid)], old_route)
+        self.assertNotIn(str(other / '.paseo/zerosub/homes' / aid), routes)
 
     def test_conversation_collection_and_verification_split_accounts(self):
         now = datetime(2026, 12, 1, 12, 0, tzinfo=KST).timestamp()

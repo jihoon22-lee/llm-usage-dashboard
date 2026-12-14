@@ -163,7 +163,8 @@ Claude Code는 계정마다 설정 홈(`CLAUDE_CONFIG_DIR`, 기본 `~/.claude`)�
 
 Paseo zerosub 등으로 여러 Google/Antigravity 계정을 함께 쓰면 각 계정이 독립된 홈 디렉터리(`~/.paseo/zerosub/homes/antigravity-*` 또는 설정의 `antigravity_homes`)에 대화 DB와 로그인 메타데이터를 보관합니다. Claude와 마찬가지로 계정은 `antigravity` 서비스 안의 하위 차원입니다.
 
-- 계정 키: 각 홈의 `.gemini/antigravity-cli/antigravity-oauth-token`의 `id_token_email`을 소문자 정규화 후 SHA-256 해시한 불투명 키(없으면 `zerosub/state.json`의 해시 이메일 또는 Paseo 디렉터리와 관리 홈 ID의 조합 해시). 이메일·원본 토큰·zerosub 표시 이름은 저장하지 않습니다. 기본 홈에 이미 식별된 계정이 `antigravity` 경로를 유지하고, 추가 계정은 `antigravity:<키 앞 12자>` 경로를 사용합니다(`antigravity_accounts` 테이블, 스키마 v5).
+- 계정 키: 각 홈의 `.gemini/antigravity-cli/antigravity-oauth-token`의 `id_token_email`을 소문자 정규화 후 SHA-256 해시한 불투명 키(없으면 `zerosub/state.json`의 해시 이메일). 이메일·원본 토큰·zerosub 표시 이름은 저장하지 않습니다. 기본 홈에 이미 식별된 계정이 `antigravity` 경로를 유지하고, 추가 계정은 `antigravity:<키 앞 12자>` 경로를 사용합니다(`antigravity_accounts` 테이블, 스키마 v5).
+- Paseo 추가 계정 등록: 새 계정은 이메일 기반 키와 로컬 OAuth 파일의 비어 있지 않은 액세스 토큰을 모두 확인한 뒤 등록합니다. 토큰의 존재만 검사하며 유효 기간은 별도 상태로 표시합니다. 등록 전에는 해당 홈의 대화 DB 수집과 원본 대조를 보류합니다. 기존 ID 기반 키는 이미 등록된 계정에만 사용하며, 인증 만료나 홈 삭제로 과거 이력을 지우지 않습니다.
 - 홈 탐색 및 귀속: 기본 홈·`homes`·`antigravity_homes`·선택된 홈 아래의 `.paseo/zerosub/homes/antigravity-*`(`antigravity_discover_homes: false`로 끔)를 탐색하며, 분리된 설정에서는 프로세스의 실제 `HOME`을 임의로 탐색하지 않습니다. 각 대화 DB의 요청은 해당 홈의 계정 경로를 `events.account`에 기록해 `usage_hourly`·구독 효율·월간 정산·주간 리포트·시뮬레이터에 반영하며, 일일 원본 대조도 같은 탐색 경로를 검증합니다.
 - 한도 수신: 상태줄(`antigravity.json`, 별도 홈은 `antigravity@<홈 태그>.json`)과 구형 데스크톱 앱 RPC(`antigravity-app`) 외에, Paseo zerosub가 갱신한 로컬 `~/.paseo/zerosub/usage.json`을 읽기 전용으로 읽어 계정별 `antigravity-zerosub` 소스로 반영합니다(원본 `fetchedAt` 시각과 오류 상태를 그대로 보존).
 - **`agy usage` 대체 조회 (`antigravity-cli`):**

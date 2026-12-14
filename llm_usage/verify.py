@@ -334,9 +334,14 @@ def _scan_antigravity_dbs(paths):
 
 def _antigravity(path, settings):
     from .antigravity import roots
+    from .antigravity_accounts import eligible_homes, home_candidates, inspect
+
+    homes = [inspect(h) for h in home_candidates(settings)]
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as c:
+        candidates = eligible_homes(c, homes)
 
     paths = set()
-    for _name, root, _optional in roots(settings):
+    for _name, root, _optional in roots(settings, candidates=candidates):
         if root.is_dir():
             paths.update(root.glob('*.db'))
         elif root.is_file():

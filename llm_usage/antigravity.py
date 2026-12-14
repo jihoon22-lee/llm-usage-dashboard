@@ -394,11 +394,12 @@ def _account_for_path(path, home_routes):
     return best[1] if best else None
 
 
-def account_roots(settings, home_routes=None):
+def account_roots(settings, home_routes=None, *, candidates=None):
     """Yield (name, path, optional, account). Includes configured homes, explicit sources,
     and discovered Paseo zerosub / extra Antigravity homes."""
     from .antigravity_accounts import home_candidates, suffix
 
+    mapped = home_routes is not None
     home_routes = home_routes or {}
     found = []
     seen = set()
@@ -422,7 +423,7 @@ def account_roots(settings, home_routes=None):
         found.append((platform + ' Antigravity DB' + idx, Path(home) / CLI_CONVERSATIONS, False, acct))
         # Homes that never ran the desktop app should not degrade the summary.
         found.append((platform + ' Antigravity 앱 DB' + idx, Path(home) / APP_CONVERSATIONS, True, acct))
-    for cand in home_candidates(settings):
+    for cand in home_candidates(settings) if candidates is None else candidates:
         if cand['kind'] not in ('zerosub', 'configured'):
             continue
         try:
@@ -433,6 +434,8 @@ def account_roots(settings, home_routes=None):
             continue
         configured_homes.add(real_home)
         acct = home_routes.get(real_home)
+        if mapped and cand['kind'] == 'zerosub' and not acct:
+            continue
         tag = suffix(acct) if acct and acct != 'antigravity' else ''
         base_name = 'WSL Antigravity DB' + (tag if tag else f" ({cand['name']})")
         app_name = 'WSL Antigravity 앱 DB' + (tag if tag else f" ({cand['name']})")
@@ -446,10 +449,10 @@ def account_roots(settings, home_routes=None):
             yield name, path, optional, acct
 
 
-def roots(settings):
+def roots(settings, *, candidates=None):
     """Yield (name, path, optional). The CLI and the desktop app (2.x, including its
     WSL remote server) write the same conversation schema to different folders."""
-    for name, path, optional, _acct in account_roots(settings):
+    for name, path, optional, _acct in account_roots(settings, candidates=candidates):
         yield name, path, optional
 
 
