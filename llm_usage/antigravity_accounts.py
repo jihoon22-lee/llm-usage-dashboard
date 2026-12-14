@@ -333,7 +333,8 @@ def identity_of(auth_file):
         raw_method if isinstance(raw_method, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,32}', raw_method) else None
     )
     tok = data.get('token') if isinstance(data.get('token'), dict) else {}
-    has_token = bool(tok.get('access_token'))
+    access_token = tok.get('access_token')
+    has_token = isinstance(access_token, str) and bool(access_token.strip())
     expires = None
     raw_expiry = tok.get('expiry')
     if raw_expiry is not None:
@@ -399,7 +400,10 @@ def bind_primary(store, c, homes):
     return primary
 
 
-def _retain_legacy_home_keys(store, c, homes):
+def eligible_homes(c, homes, store=None):
+    """Skip pending Paseo logins. Reconciliation passes no store and never writes bindings."""
+    known = {row[0] for row in c.execute('SELECT account_key FROM antigravity_accounts')}
+
     # Pre-directory-scoping fallback keys contained only the zerosub ID. Reuse one
     # for its sole identifiable home, and remember that binding if another home appears.
     groups = {}
@@ -408,17 +412,23 @@ def _retain_legacy_home_keys(store, c, homes):
             groups.setdefault(home['legacy_key'], []).append(home)
     for legacy, matches in groups.items():
         state_key = 'antigravity-legacy-home:' + legacy
-        bound = store.state(c, state_key)
-        if (
-            bound is None
-            and len(matches) == 1
-            and c.execute('SELECT 1 FROM antigravity_accounts WHERE account_key=?', (legacy,)).fetchone()
-        ):
+        row = c.execute('SELECT data FROM state WHERE key=?', (state_key,)).fetchone()
+        bound = json.loads(row[0]) if row else None
+        if bound is None and len(matches) == 1 and legacy in known:
             bound = matches[0]['key']
-            store.save_state(c, state_key, bound)
+            if store is not None:
+                store.save_state(c, state_key, bound)
         for home in matches:
             if home['key'] == bound:
                 home['key'] = legacy
+
+    return [
+        home
+        for home in homes
+        if home['kind'] != 'zerosub'
+        or home['key'] in known
+        or (home['key'] and not home['legacy_key'] and home['has_token'])
+    ]
 
 
 def accounts(store, settings, now=None):
@@ -433,7 +443,7 @@ def accounts(store, settings, now=None):
             store.source_changed(c, source, 'error', f'Paseo 계정 상태 파일 읽기 또는 형식 오류 {len(errors)}개')
         elif c.execute('SELECT 1 FROM sources WHERE name=?', (source,)).fetchone():
             store.source_changed(c, source, 'ok', 'Paseo 계정 탐색 완료')
-        _retain_legacy_home_keys(store, c, homes)
+        homes = eligible_homes(c, homes, store)
         primary = bind_primary(store, c, homes)
         groups = {}
         for home in homes:
