@@ -59,8 +59,8 @@ system_update.py는 릴리스와 환경 파일이 있는지만 확인하며 릴�
 ```bash
 git fetch origin --tags &&
   git switch main &&
-  git merge --ff-only v0.16.8 &&
-  test "$(git rev-parse HEAD)" = "$(git rev-parse v0.16.8^{commit})" &&
+  git merge --ff-only v0.16.9 &&
+  test "$(git rev-parse HEAD)" = "$(git rev-parse v0.16.9^{commit})" &&
   .venv/bin/python packaging/deploy.py
 ```
 
@@ -84,6 +84,10 @@ rollback은 릴리스 환경에서 이전 릴리스를 그 환경과 함께 다�
 
 브라우저 smoke는 배포 이후 별도 검사이므로 실패가 자동 rollback으로 연결되지 않습니다. 배포 확인에 실패해 이전 릴리스로 복귀할 때는 배포기가 복귀 재시작도 같은 health·heartbeat로 확인하고, 확인되지 않으면 그 사실을 알리고 끝납니다. 그 경우 서비스 상태를 직접 확인해야 합니다.
 공개 CI/릴리스는 운영 자동 배포가 아닙니다. [기여 안내](../CONTRIBUTING.md)의 합성 검사와 실제 사설 인증을 구분합니다.
+
+## 0.16.9 업데이트
+
+0.16.8에서 업데이트하면 DB 구조와 런타임 의존성은 그대로입니다. Paseo에서 로그인을 마치지 않은 새 Antigravity 홈은 계정 등록과 대화 수집을 보류합니다. 이미 등록된 계정은 자동 삭제하지 않습니다.
 
 ## 0.16.8 업데이트
 
