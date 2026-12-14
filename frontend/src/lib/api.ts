@@ -178,7 +178,8 @@ export async function api<T>(
           ? '서버 응답 시간이 초과되었습니다. 다시 불러오세요.'
           : '서버에 연결할 수 없습니다. 네트워크·Tailscale 연결을 확인하세요.';
       throw new Error(
-        msg + (isWrite ? ' 서버 처리 결과는 확인하지 못했습니다. 저장·수집 상태를 확인한 뒤 다시 시도하세요.' : '')
+        msg + (isWrite ? ' 서버 처리 결과는 확인하지 못했습니다. 저장·수집 상태를 확인한 뒤 다시 시도하세요.' : ''),
+        { cause: error }
       );
     }
     if (copy.data && typeof copy.data === 'object') savedAt.set(copy.data, copy.saved);

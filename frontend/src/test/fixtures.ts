@@ -1,0 +1,947 @@
+import type {
+  CodexActivityDetailResponse,
+  CodexActivityResponse,
+  CodexConsumptionResponse,
+  ConfigResponse,
+  LimitsResponse,
+  OverviewResponse,
+  ProjectDetailResponse,
+  ProviderStatusPayload,
+  ReportsResponse,
+  ResourceRow,
+  SessionDetailResponse,
+  SimulatorResponse,
+  SystemDiagnosticsResponse,
+  UsageResponse,
+} from '../lib/types';
+
+export const NOW_SEC = Math.floor(Date.now() / 1000);
+
+export function makeOverview(): OverviewResponse {
+  return {
+    generated: NOW_SEC,
+    collected_at: NOW_SEC - 120,
+    today: {
+      start: '2026-04-10',
+      end_exclusive: '2026-04-11',
+      tokens: 1_250_000,
+      requests: 48,
+      cost: 8.45,
+      cost_coverage: 96.5,
+      prior: {
+        mode: 'elapsed',
+        running: true,
+        complete: false,
+        current_tokens: 1_250_000,
+        tokens: 1_000_000,
+        cost: 7.0,
+      },
+      points: [100_000, 220_000, 310_000, 620_000],
+    },
+    week: {
+      start: '2026-04-06',
+      end_exclusive: '2026-04-13',
+      tokens: 9_800_000,
+      requests: 320,
+      cost: 64.2,
+      cost_coverage: 94.0,
+      prior: {
+        mode: 'full',
+        running: false,
+        complete: true,
+        current_tokens: 9_800_000,
+        tokens: 8_200_000,
+        cost: 55.0,
+      },
+      points: [1_200_000, 1_500_000, 1_800_000, 1_900_000, 1_700_000, 1_700_000],
+    },
+    recent: {
+      start: '2026-03-12',
+      end_exclusive: '2026-04-11',
+      days: ['2026-04-07', '2026-04-08', '2026-04-09', '2026-04-10'],
+      tokens: 45_000_000,
+      unallocated_tokens: 500_000,
+      active_days: 28,
+      cost: 295.4,
+      services: [
+        { route: 'claude-code', tokens: 25_000_000, values: [5_000_000, 6_000_000, 7_000_000, 7_000_000] },
+        { route: 'codex', tokens: 15_000_000, values: [3_000_000, 4_000_000, 4_000_000, 4_000_000] },
+        { route: 'antigravity', tokens: 5_000_000, values: [1_000_000, 1_200_000, 1_400_000, 1_400_000] },
+      ],
+    },
+    models: [
+      { name: 'claude-opus-4-6', route: 'claude-code', tokens: 20_000_000, share: 44.4, cost: 180.0, cost_share: 61.0 },
+      { name: 'gpt-5.4', route: 'codex', tokens: 15_000_000, share: 33.3, cost: 85.0, cost_share: 28.8 },
+    ],
+    projects: [
+      { name: 'llm-usage-dashboard', tokens: 18_000_000, share: 40.0, cost: 120.0, cost_share: 40.6 },
+      { name: 'resource-guard', tokens: 9_000_000, share: 20.0, cost: 55.0, cost_share: 18.6 },
+    ],
+    month: {
+      month: '2026-03',
+      start: '2026-03-01',
+      end: '2026-03-31',
+      days_elapsed: 31,
+      days_in_month: 31,
+      partial: false,
+      price: 220,
+      value: 660,
+      ratio: 3.0,
+      subscriptions: [
+        { route: 'claude-code', label: 'Claude Code', monthly_usd: 200, list_usd: 200, value: 520, ratio: 2.6, tokens: 60_000_000 },
+        { route: 'codex', label: 'Codex', monthly_usd: 20, list_usd: 20, value: 140, ratio: 7.0, tokens: 20_000_000 },
+      ],
+    },
+    current_month: {
+      month: '2026-04',
+      start: '2026-04-01',
+      end: '2026-04-30',
+      days_elapsed: 10,
+      days_in_month: 30,
+      partial: true,
+      price: 220,
+      value: 264,
+      ratio: 1.2,
+      subscriptions: [
+        {
+          route: 'claude-code',
+          label: 'Claude Code',
+          monthly_usd: 200,
+          list_usd: 200,
+          value: 200,
+          ratio: 1.0,
+          tokens: 25_000_000,
+          price_segments: [{ start: 1, end: 10, monthly_usd: 200, cost: 66.6 }],
+        },
+        { route: 'codex', label: 'Codex', monthly_usd: 20, list_usd: 20, value: 64, ratio: 3.2, tokens: 12_000_000 },
+      ],
+    },
+    facts: [
+      { kind: 'exhausted', week: '2026-W15', route: 'claude-code', bucket: '5h', count: 3, streak: 2 },
+      { kind: 'peak_day', day: '2026-04-09', tokens: 9_200_000, ratio: 2.1 },
+      { kind: 'cost_share', model: 'claude-opus-4-6', cost_share: 61.0, token_share: 44.4 },
+      { kind: 'value_below_price', month: '2026-03', route: 'antigravity', label: 'Antigravity', value: 10, monthly_usd: 20, ratio: 0.5 },
+    ],
+  };
+}
+
+export function makeManualResource(overrides: Partial<ResourceRow> = {}): ResourceRow {
+  return {
+    id: 'res-manual-1',
+    route: 'claude-code',
+    kind: 'usage_credit',
+    origin: 'manual',
+    label: '프로모션 크레딧',
+    unit: 'USD',
+    amount: 25,
+    expires: NOW_SEC + 3600 * 6,
+    expiry_known: true,
+    checked: NOW_SEC - 60,
+    effective: true,
+    active_account: true,
+    ...overrides,
+  };
+}
+
+export function makeLimits(): LimitsResponse {
+  return {
+    now: NOW_SEC,
+    collected_at: NOW_SEC - 90,
+    low_percent: 20,
+    stale_seconds: 1800,
+    unused_percent: 40,
+    unused_hours: 12,
+    quota_hide_days: 7,
+    claude_accounts: [
+      { route: 'claude-code', label: '메인 계정', homes: [{ kind: 'linux' }] },
+      { route: 'claude-code:work', label: '업무 계정', homes: [{ kind: 'wsl', name: 'Ubuntu' }] },
+    ],
+    antigravity_accounts: [
+      { route: 'antigravity', label: 'AGY 기본' },
+    ],
+    sources: [
+      { name: 'claude-code', checked: NOW_SEC - 60, status: 'ok', detail: 'statusline 정상', last_success: NOW_SEC - 60 },
+      { name: 'codex', checked: NOW_SEC - 120, status: 'ok', detail: 'oauth ok', last_success: NOW_SEC - 120 },
+      { name: 'antigravity', checked: NOW_SEC - 7200, status: 'error', detail: 'CLI 타임아웃', last_success: NOW_SEC - 10800, stale: true },
+    ],
+    limits: [
+      {
+        route: 'claude-code',
+        bucket: '5h',
+        remaining: 72,
+        resets: NOW_SEC + 7200,
+        checked: NOW_SEC - 60,
+        status: 'ok',
+        source: 'statusline',
+        seconds_to_reset: 7200,
+        history: [
+          { checked: NOW_SEC - 7200, remaining: 95, resets: NOW_SEC + 7200 },
+          { checked: NOW_SEC - 3600, remaining: 84, resets: NOW_SEC + 7200 },
+          { checked: NOW_SEC - 60, remaining: 72, resets: NOW_SEC + 7200 },
+        ],
+        trends: [
+          { window_minutes: 60, available: true, observed_minutes: 60, decrease_pp: 12, per_hour: 12 },
+          { window_minutes: 180, available: false, reason: 'insufficient_span' },
+        ],
+        decreases: [
+          { time: NOW_SEC - 7200, decrease_pp: 11, observed_minutes: 60, intervals: 4 },
+          { time: NOW_SEC - 3600, decrease_pp: 12, observed_minutes: 60, intervals: 4 },
+        ],
+      },
+      {
+        route: 'claude-code',
+        bucket: '7d',
+        remaining: 45,
+        resets: NOW_SEC + 86400 * 3,
+        checked: NOW_SEC - 60,
+        status: 'ok',
+        source: 'statusline',
+        seconds_to_reset: 86400 * 3,
+        baseline: { elapsed_percent: 57, used_percent: 55 },
+        window: { tokens: 12_000_000, requests: 400, complete: true },
+      },
+      {
+        route: 'claude-code:work',
+        bucket: '5h',
+        remaining: 12,
+        resets: NOW_SEC + 3600,
+        checked: NOW_SEC - 120,
+        status: 'ok',
+        account_label: '업무 계정',
+        seconds_to_reset: 3600,
+      },
+      {
+        route: 'codex',
+        bucket: 'primary',
+        remaining: 0,
+        resets: NOW_SEC + 1800,
+        checked: NOW_SEC - 60,
+        status: 'ok',
+        seconds_to_reset: 1800,
+        blocked_by: { bucket: 'weekly', resets: NOW_SEC + 86400, seconds_to_reset: 86400 },
+      },
+      {
+        route: 'antigravity',
+        bucket: 'model:gemini-3-pro',
+        display_name: 'Gemini 3 Pro',
+        remaining: 88,
+        resets: NOW_SEC + 14400,
+        checked: NOW_SEC - 300,
+        status: 'ok',
+        seconds_to_reset: 14400,
+        scope: { group: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+      },
+      {
+        route: 'antigravity',
+        bucket: 'model:claude-sonnet',
+        display_name: 'Claude Sonnet',
+        remaining: 64,
+        resets: NOW_SEC + 14400,
+        checked: NOW_SEC - 300,
+        status: 'ok',
+        seconds_to_reset: 14400,
+        scope: { group: 'claude', label: 'Claude' },
+      },
+      {
+        route: 'gemini-cli',
+        bucket: 'daily',
+        remaining: 100,
+        resets: NOW_SEC + 43200,
+        checked: NOW_SEC - 86400 * 14,
+        status: 'ok',
+        retired: true,
+      },
+    ],
+    resources: {
+      items: [
+        makeManualResource(),
+        {
+          id: 'res-auto-1',
+          route: 'claude-code',
+          kind: 'usage_credit',
+          origin: 'auto',
+          label: '추가 사용 크레딧',
+          unit: 'USD',
+          amount: 42.5,
+          reported_total: 50,
+          allowance: true,
+          limit: 50,
+          spent: 7.5,
+          period_reset: NOW_SEC + 86400 * 10,
+          checked: NOW_SEC - 120,
+          effective: true,
+          active_account: true,
+          usage_conditions: { enabled: true, spend_remaining: 42.5, spend_unlimited: false },
+          grants: [
+            { id: 'g1', amount: 20, expires: NOW_SEC + 3600 * 48, usable: true },
+            { id: 'g2', amount: 22.5, expires: NOW_SEC + 86400 * 20, usable: false, requires_limit: true },
+          ],
+          check_url: 'https://claude.ai/settings/usage',
+        },
+        {
+          id: 'res-ref-1',
+          route: 'codex',
+          kind: 'api_credit',
+          origin: 'manual',
+          label: '참고용 API 크레딧',
+          unit: 'USD',
+          amount: 10,
+          effective: false,
+          active_account: false,
+          duplicate_of: 'res-auto-1',
+        },
+      ],
+    },
+  };
+}
+
+export function makeProviderStatus(): ProviderStatusPayload {
+  return {
+    enabled: true,
+    now: NOW_SEC,
+    stale_after: 900,
+    providers: [
+      {
+        route: 'claude-code',
+        provider: 'Anthropic',
+        page: 'https://status.anthropic.com',
+        state: 'degraded',
+        checked: NOW_SEC - 120,
+        last_success: NOW_SEC - 120,
+        error: null,
+        indicator: 'minor',
+        description: 'Elevated API error rates',
+        components: [{ name: 'Claude Code', status: 'degraded_performance' }],
+        other: [{ name: 'Console', status: 'operational' }],
+        incidents: [{ name: 'Elevated errors', status: 'investigating', impact: 'minor', updated_at: '2026-04-10T01:00:00Z' }],
+      },
+      {
+        route: 'codex',
+        provider: 'OpenAI',
+        page: 'https://status.openai.com',
+        state: 'normal',
+        checked: NOW_SEC - 120,
+        last_success: NOW_SEC - 120,
+        error: null,
+        indicator: 'none',
+        description: 'All Systems Operational',
+        components: [{ name: 'Codex', status: 'operational' }],
+        other: [],
+        incidents: [],
+      },
+    ],
+  };
+}
+
+export function makeUsage(): UsageResponse {
+  return {
+    period: '7d',
+    start: '2026-04-04',
+    end_exclusive: '2026-04-11',
+    granularity: 'day',
+    labels: ['anthropic', 'openai'],
+    series: [
+      {
+        time: '2026-04-08T00:00:00+09:00',
+        values: {
+          anthropic: { uncached_input: 500_000, cached_input: 1_500_000, output: 200_000, cache_creation: 100_000, requests: 25, cost: 14.5 },
+          openai: { uncached_input: 300_000, cached_input: 800_000, output: 150_000, cache_creation: 0, requests: 18, cost: 7.2 },
+        },
+      },
+      {
+        time: '2026-04-09T00:00:00+09:00',
+        values: {
+          anthropic: { uncached_input: 600_000, cached_input: 2_000_000, output: 250_000, cache_creation: 120_000, requests: 30, cost: 18.0 },
+          openai: { uncached_input: 400_000, cached_input: 900_000, output: 180_000, cache_creation: 0, requests: 22, cost: 9.1 },
+        },
+      },
+    ],
+    rows: [
+      {
+        provider: 'anthropic',
+        route: 'claude-code',
+        model: 'claude-opus-4-6',
+        requests: 55,
+        uncached_input: 1_100_000,
+        cached_input: 3_500_000,
+        output: 450_000,
+        cache_creation: 220_000,
+        cache_creation_5m: 120_000,
+        cache_creation_1h: 100_000,
+        cache_ttl_observed: 1,
+        reasoning: 80_000,
+        reasoning_observed: 1,
+        advisor_calls: 4,
+        est_cost: 32.5,
+      },
+      {
+        provider: 'openai',
+        route: 'codex',
+        model: 'gpt-5.4',
+        requests: 40,
+        uncached_input: 700_000,
+        cached_input: 1_700_000,
+        output: 330_000,
+        cache_creation: 0,
+        reasoning: 120_000,
+        reasoning_observed: 1,
+        est_cost: 16.3,
+      },
+      {
+        provider: 'google',
+        route: 'antigravity',
+        model: 'gemini-custom-preview',
+        requests: 5,
+        uncached_input: 100_000,
+        cached_input: 50_000,
+        output: 20_000,
+        cache_creation: 0,
+        est_cost: null,
+      },
+    ],
+    totals: {
+      uncached_input: 1_900_000,
+      cached_input: 5_250_000,
+      output: 800_000,
+      cache_creation: 220_000,
+      reasoning: 200_000,
+      reasoning_observed: 1,
+      requests: 100,
+      cost: 48.8,
+      unpriced: 1,
+    },
+    lifetime: {
+      uncached_input: 20_000_000,
+      cached_input: 80_000_000,
+      output: 10_000_000,
+      cache_creation: 3_000_000,
+      requests: 1500,
+      cost: 620.0,
+    },
+    cost: {
+      period: 48.8,
+      lifetime: 620.0,
+      coverage: 97.9,
+      lifetime_coverage: 98.5,
+      cache_savings: 42.1,
+      cache_estimated_tokens: 5_250_000,
+      by_type: { uncached_input: 18.2, cached_input: 5.4, output: 20.1, cache_creation: 5.1 },
+    },
+    prior: {
+      uncached_input: 1_500_000,
+      cached_input: 4_000_000,
+      output: 650_000,
+      cache_creation: 150_000,
+      mode: 'full',
+      running: false,
+      complete: true,
+      current_tokens: 8_170_000,
+      cost: 40.0,
+    },
+    compare: {
+      mode: 'previous',
+      label: '이전 7일',
+      start: '2026-03-28',
+      end_exclusive: '2026-04-04',
+      series: [
+        {
+          time: '2026-04-08T00:00:00+09:00',
+          compared_time: '2026-04-01T00:00:00+09:00',
+          values: { anthropic: { uncached_input: 400_000, cached_input: 1_000_000, output: 180_000, cache_creation: 80_000, requests: 20, cost: 11.0 } },
+        },
+        {
+          time: '2026-04-09T00:00:00+09:00',
+          compared_time: '2026-04-02T00:00:00+09:00',
+          values: { anthropic: { uncached_input: 450_000, cached_input: 1_200_000, output: 200_000, cache_creation: 90_000, requests: 22, cost: 13.0 } },
+        },
+      ],
+      elapsed: null,
+    },
+    heatmap: [
+      { dow: 1, hour: 10, tokens: 1_500_000, requests: 20, cost: 9.0 },
+      { dow: 3, hour: 15, tokens: 2_400_000, requests: 30, cost: 14.5 },
+    ],
+    efforts: [
+      { route: 'codex', model: 'gpt-5.4', effort: 'high', requests: 25, tokens: 1_800_000, output: 200_000, reasoning: 90_000, reasoning_observed: 1, cost: 12.0 },
+      { route: 'codex', model: 'gpt-5.4', effort: 'low', requests: 15, tokens: 930_000, output: 130_000, reasoning: 30_000, reasoning_observed: 1, cost: 4.3 },
+    ],
+    subscriptions: [
+      { route: 'claude-code', monthly_usd: 200, period_cost: 32.5, period_tokens: 5_270_000, monthly_equiv: 139.3, effective_usd: 46.7 },
+      { route: 'codex', monthly_usd: 20, period_cost: 16.3, period_tokens: 2_730_000, monthly_equiv: 69.9, effective_usd: 4.7 },
+    ],
+    reconciliation: {
+      unallocated_tokens: 150_000,
+      origin_tokens: { local: 7_500_000, cloud: 520_000, residual: 150_000 },
+      sources: ['claude-code', 'codex'],
+    },
+    sources: [
+      { name: 'claude-code', checked: NOW_SEC - 60, status: 'ok', detail: 'ok' },
+      { name: 'codex', checked: NOW_SEC - 60, status: 'ok', detail: 'ok' },
+    ],
+    collected_at: NOW_SEC - 60,
+    unpriced_models: ['gemini-custom-preview'],
+    project_budgets: { 'llm-usage-dashboard': { tokens: 10_000_000, usd: 100 } },
+    project_aliases: { 'old-dash': 'llm-usage-dashboard' },
+    project_month: {
+      month: '2026-04',
+      projects: {
+        'llm-usage-dashboard': { tokens: 8_500_000, cost: 82.0, priced_share: 100 },
+        'resource-guard': { tokens: 2_000_000, cost: 18.0, priced_share: 100 },
+      },
+    },
+    residual_label: '기타 클라이언트',
+    claude_accounts: [{ route: 'claude-code', label: '메인 계정' }],
+    scope: null,
+    scope_options: { route: ['claude-code', 'codex'], provider: ['anthropic', 'openai'] },
+    insights: {
+      quality: {},
+      cache: {
+        rate: 73.4,
+        rows: [{ provider: 'anthropic', route: 'claude-code', model: 'claude-opus-4-6', rate: 76.1 }],
+        series: [
+          { time: '2026-04-08', label: '04-08', rate: 71.0 },
+          { time: '2026-04-09', label: '04-09', rate: 75.5 },
+        ],
+      },
+      comparison: {
+        status: 'ready',
+        reason: 'ok',
+        current: 8_170_000,
+        previous: 6_300_000,
+        delta: 1_870_000,
+        percent: 29.7,
+        contributions: [
+          { provider: 'anthropic', route: 'claude-code', model: 'claude-opus-4-6', current: 5_270_000, previous: 4_000_000, delta: 1_270_000 },
+        ],
+      },
+      month: { total: 140.0, projected: 420.0, days_elapsed: 10, days_in_month: 30, alert_usd: 300 },
+    },
+    sessions: [
+      {
+        session: 'sess-abcdef123456',
+        route: 'claude-code',
+        project: 'llm-usage-dashboard',
+        kind: 'main',
+        first_ts: NOW_SEC - 7200,
+        last_ts: NOW_SEC - 300,
+        requests: 32,
+        uncached_input: 600_000,
+        cached_input: 2_100_000,
+        output: 240_000,
+        cache_creation: 110_000,
+        cost: 21.4,
+      },
+    ],
+    sessions_total: 1,
+    sessionless_requests: 2,
+    projects: [
+      {
+        project: 'llm-usage-dashboard',
+        sessions: 8,
+        last_ts: NOW_SEC - 300,
+        requests: 60,
+        uncached_input: 1_100_000,
+        cached_input: 3_400_000,
+        output: 500_000,
+        cache_creation: 150_000,
+        cost: 34.2,
+      },
+      {
+        project: 'resource-guard',
+        sessions: 3,
+        last_ts: NOW_SEC - 3600,
+        requests: 20,
+        uncached_input: 400_000,
+        cached_input: 1_000_000,
+        output: 150_000,
+        cache_creation: 50_000,
+        cost: 10.5,
+      },
+    ],
+    calendar: [
+      { day: '2026-04-08', tokens: 3_550_000, requests: 43, cost: 21.7 },
+      { day: '2026-04-09', tokens: 4_450_000, requests: 52, cost: 27.1 },
+    ],
+  };
+}
+
+export function makeReports(): ReportsResponse {
+  return {
+    this_week: {
+      week: '2026-W15',
+      start: '2026-04-06',
+      end: '2026-04-12',
+      tokens: 9_800_000,
+      requests: 320,
+      cost: 64.2,
+      cache_share: 72.5,
+      change_pct: 19.5,
+      totals: { tokens: 9_800_000, requests: 320, cost: 64.2, cache_share: 72.5 },
+      routes: [
+        { route: 'claude-code', tokens: 6_200_000, change_pct: 22.0, cost: 44.0 },
+        { route: 'codex', tokens: 3_600_000, change_pct: 15.0, cost: 20.2 },
+      ],
+      projects: [{ project: 'llm-usage-dashboard', tokens: 5_000_000, cost: 35.0 }],
+      accounts: [{ account: 'claude-code', label: '메인 계정', tokens: 6_200_000, requests: 200, cost: 44.0 }],
+      quota_use: [
+        { route: 'claude-code', bucket: '5h', observed_hours: 48, zero_hours: 2.5, resets_observed: 6, before_reset: 18, exhausted: 2, streak: 2 },
+      ],
+      facts: [{ kind: 'exhausted', week: '2026-W15', route: 'claude-code', bucket: '5h', count: 2, streak: 2 }],
+    },
+    reports: [
+      {
+        week: '2026-W14',
+        start: '2026-03-30',
+        end: '2026-04-05',
+        tokens: 8_200_000,
+        requests: 280,
+        cost: 55.0,
+        cache_share: 69.0,
+        totals: { tokens: 8_200_000, requests: 280, cost: 55.0, cache_share: 69.0 },
+        routes: [{ route: 'claude-code', tokens: 5_000_000, change_pct: -5.0, cost: 36.0 }],
+        projects: [{ project: 'llm-usage-dashboard', tokens: 4_100_000, cost: 28.0 }],
+        quota_use: [{ route: 'claude-code', bucket: '5h', observed_hours: 120, zero_hours: 1.0, resets_observed: 14, before_reset: 24, exhausted: 1 }],
+      },
+      {
+        week: '2026-W13',
+        start: '2026-03-23',
+        end: '2026-03-29',
+        tokens: 7_400_000,
+        requests: 250,
+        cost: 49.0,
+        cache_share: 67.5,
+        totals: { tokens: 7_400_000, requests: 250, cost: 49.0, cache_share: 67.5 },
+      },
+    ],
+    months: [
+      {
+        month: '2026-04',
+        partial: true,
+        totals: { tokens: 35_000_000, requests: 900, cost: 264 },
+        subscriptions: [
+          { route: 'claude-code', label: 'Claude Code', monthly_usd: 200, value: 200, ratio: 1.0, tokens: 25_000_000 },
+          { route: 'codex', label: 'Codex', monthly_usd: 20, value: 64, ratio: 3.2, tokens: 10_000_000 },
+        ],
+        projects: [{ project: 'llm-usage-dashboard', tokens: 18_000_000, cost: 120 }],
+        quota_use: [{ route: 'claude-code', bucket: '5h', observed_hours: 200, zero_hours: 3.0, exhausted: 2, before_reset: 19 }],
+      },
+      {
+        month: '2026-03',
+        partial: false,
+        totals: { tokens: 80_000_000, requests: 2100, cost: 660 },
+        subscriptions: [
+          { route: 'claude-code', label: 'Claude Code', monthly_usd: 200, value: 520, ratio: 2.6, tokens: 60_000_000 },
+          { route: 'codex', label: 'Codex', monthly_usd: 20, value: 140, ratio: 7.0, tokens: 20_000_000 },
+        ],
+      },
+      {
+        month: '2026-02',
+        partial: false,
+        totals: { tokens: 70_000_000, requests: 1800, cost: 540 },
+        subscriptions: [
+          { route: 'claude-code', label: 'Claude Code', monthly_usd: 200, value: 440, ratio: 2.2, tokens: 50_000_000 },
+        ],
+      },
+    ],
+    current_month: { ...makeOverview().current_month!, month: '2026-05' },
+  };
+}
+
+export function makeSystemDiagnostics(): SystemDiagnosticsResponse {
+  return {
+    database: {
+      bytes: 12_582_912,
+      wal_bytes: 524_288,
+      schema_version: 7,
+      table_counts: { events: 45_200, limits: 8_120, sessions: 310 },
+    },
+    backups: {
+      count: 3,
+      total_bytes: 30_000_000,
+      latest: { ts: NOW_SEC - 3600, ok: true, file: 'usage-2026-04-10.db.gz', size: 10_000_000 },
+      files: [{ name: 'usage-2026-04-10.db.gz', bytes: 10_000_000, mtime: NOW_SEC - 3600 }],
+      manual_backup_at: NOW_SEC - 7200,
+    },
+    hooks: {
+      status: 'warn',
+      detail: 'WSL ~/.claude/settings.json 훅 재등록 필요',
+      checked: NOW_SEC - 300,
+      repair_needed: true,
+      repair_command: 'llm-usage-hook install',
+    },
+    refresh: {
+      requested: NOW_SEC - 120,
+      completed: NOW_SEC - 115,
+      request_id: 10,
+      completed_id: 10,
+      pending_targets: null,
+    },
+    available_targets: ['claude', 'codex', 'antigravity', 'gemini'],
+  };
+}
+
+export function makeConfig(): ConfigResponse {
+  return {
+    subscription_routes: ['claude-code', 'codex', 'antigravity'],
+    subscription_prices: { 'claude-code': 200, codex: 20, antigravity: 20 },
+    subscription_price_history: { 'claude-code': [{ until: NOW_SEC - 86400 * 30, usd: 100 }] },
+    ended_subscriptions: {},
+    claude_accounts: [{ route: 'claude-code', label: '메인 계정', homes: [{ kind: 'linux' }] }],
+    claude_account_names: { 'claude-code': '메인 계정' },
+    antigravity_accounts: [{ route: 'antigravity', label: 'AGY 기본' }],
+    antigravity_account_names: { antigravity: 'AGY 기본' },
+    notify: {
+      channels: { telegram: true, discord: false, ntfy: false, webhook: false },
+      events: { low: true, reset: true, exhausted: true, source_error: true, value_alert: false },
+      quiet: [23, 7],
+    },
+    residual_label: '기타 클라이언트',
+    project_budgets: { 'llm-usage-dashboard': { tokens: 10_000_000, usd: 100 } },
+    project_aliases: { 'old-dash': 'llm-usage-dashboard' },
+    raw_projects: ['llm-usage-dashboard', 'resource-guard', 'old-dash'],
+    model_usage_30d: { 'claude-opus-4-6': 20_000_000, 'gpt-5.4': 15_000_000 },
+    thresholds: { low_percent: 20, unused_percent: 40, unused_hours: 12, stale_seconds: 1800, quota_hide_days: 7 },
+    pricing: {
+      'claude-opus-4-6': { input: 15, cached_input: 1.5, output: 75, cache_creation: 18.75 },
+      'gpt-5.4': { input: 2.5, cached_input: 0.25, output: 10, cache_creation: 0 },
+    },
+    refresh_seconds: 60,
+    value_alert_usd: 300,
+    upcoming: {},
+    today: '2026-04-10',
+    pricing_origins: { 'claude-opus-4-6': 'builtin', 'gpt-5.4': 'custom' },
+    pricing_builtin: ['claude-opus-4-6'],
+    models: [
+      { model: 'claude-opus-4-6', provider: 'anthropic', rate: { input: 15, cached_input: 1.5, output: 75, cache_creation: 18.75 }, key: 'claude-opus-4-6' },
+      { model: 'gpt-5.4', provider: 'openai', rate: { input: 2.5, cached_input: 0.25, output: 10, cache_creation: 0 }, key: 'gpt-5.4' },
+      { model: 'gemini-custom-preview', provider: 'google', rate: null, key: null },
+    ],
+  };
+}
+
+export function makeSessionDetail(): SessionDetailResponse {
+  return {
+    session: 'sess-abcdef123456',
+    project: 'llm-usage-dashboard',
+    kind: 'main',
+    first_ts: NOW_SEC - 7200,
+    last_ts: NOW_SEC - 300,
+    requests: 32,
+    totals: { uncached_input: 600_000, cached_input: 2_100_000, output: 240_000, cache_creation: 110_000 },
+    cache_share: 77.8,
+    cost: 21.4,
+    models: [
+      {
+        route: 'claude-code',
+        model: 'claude-opus-4-6',
+        requests: 32,
+        uncached_input: 600_000,
+        cached_input: 2_100_000,
+        output: 240_000,
+        cache_creation: 110_000,
+        cost: 21.4,
+      },
+    ],
+    hours: [{ hour: NOW_SEC - 3600, requests: 16, tokens: 1_500_000 }],
+    cache_hours: [
+      {
+        hour: NOW_SEC - 3600,
+        requests: 16,
+        tokens: 1_500_000,
+        uncached_input: 300_000,
+        cached_input: 1_050_000,
+        cache_creation: 50_000,
+        output: 100_000,
+        cache_share: 77.8,
+        avg_context: 93_750,
+      },
+    ],
+    efforts: [
+      { route: 'claude-code', model: 'claude-opus-4-6', effort: 'high', speed: 'standard', requests: 20, tokens: 2_000_000, output: 160_000, reasoning: 60_000, cost: 14.0 },
+    ],
+    tree: [
+      {
+        kind: 'main',
+        route: 'claude-code',
+        model: 'claude-opus-4-6',
+        requests: 28,
+        advisor_calls: 2,
+        tokens: 2_800_000,
+        output: 210_000,
+        reasoning: 50_000,
+        cache_share: 78.0,
+        children: [
+          {
+            kind: 'sub',
+            route: 'claude-code',
+            model: 'claude-sonnet-4-6',
+            requests: 4,
+            advisor_calls: 0,
+            tokens: 250_000,
+            output: 30_000,
+            reasoning: 0,
+            cache_share: 70.0,
+            children: [],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export function makeProjectDetail(): ProjectDetailResponse {
+  return {
+    project: 'llm-usage-dashboard',
+    aliases: ['old-dash'],
+    days: 30,
+    start: '2026-03-12',
+    models: [{ route: 'claude-code', model: 'claude-opus-4-6', tokens: 15_000_000, requests: 300, cost: 110.0 }],
+    daily: [
+      { day: '2026-04-08', tokens: 2_000_000, requests: 40 },
+      { day: '2026-04-09', tokens: 2_500_000, requests: 50 },
+    ],
+    sessions: [
+      { session: 'sess-abcdef123456', route: 'claude-code', tokens: 3_050_000, requests: 32, first_ts: NOW_SEC - 7200, last_ts: NOW_SEC - 300 },
+    ],
+    month: {
+      month: '2026-04',
+      days_elapsed: 10,
+      days_in_month: 30,
+      tokens: 8_500_000,
+      cost: 82.0,
+      projected_tokens: 25_500_000,
+      projected_cost: 246.0,
+      budget_ratio: 0.82,
+      projected_budget_ratio: 2.46,
+      budget: { tokens: 10_000_000, usd: 100 },
+    },
+  };
+}
+
+export function makeSimulatorResponse(overrides: Partial<SimulatorResponse> = {}): SimulatorResponse {
+  return {
+    period: '7d',
+    start: '2026-04-04',
+    end_exclusive: '2026-04-11',
+    elapsed_days: 7,
+    total_tokens: 8_000_000,
+    priced_tokens: 7_800_000,
+    coverage: 97.5,
+    baseline_api_period: 48.8,
+    simulated_api_period: 34.2,
+    baseline_api_monthly: 209.1,
+    simulated_api_monthly: 146.6,
+    savings_period: 14.6,
+    savings_monthly: 62.5,
+    savings_pct: 29.9,
+    subscription_monthly: 220.0,
+    subscription_period: 51.3,
+    baseline_vs_subscription: { api_monthly: 209.1, subscription_monthly: 220.0, delta_monthly: -10.9, ratio: 0.95, verdict: 'api_cheaper' },
+    simulated_vs_subscription: { api_monthly: 146.6, subscription_monthly: 220.0, delta_monthly: -73.4, ratio: 0.67, verdict: 'api_cheaper' },
+    by_route: [
+      { route: 'claude-code', tokens: 5_270_000, subscription_monthly: 200, baseline_api_period: 32.5, simulated_api_period: 17.9, baseline_api_monthly: 139.3, simulated_api_monthly: 76.7 },
+    ],
+    breakdown: [
+      { from_model: 'claude-opus-4-6', to_model: 'claude-sonnet-4-6', ratio: 0.5, shifted_tokens: 2_635_000, baseline_cost: 16.25, simulated_cost: 3.25, delta_cost: -13.0, target_priced: true },
+    ],
+    unpriced_targets: [],
+    unpriced_target_percent: null,
+    ...overrides,
+  };
+}
+
+export function makeCodexActivity(): CodexActivityResponse {
+  return {
+    account_key: 'acct-1',
+    account_status: 'ok',
+    sources: [{ name: 'codex-cloud', checked: NOW_SEC - 60, status: 'ok', detail: 'ok' }],
+    coverage: { tasks: { complete: true, checked: NOW_SEC - 60, pages: 2 } },
+    now: NOW_SEC,
+    items: [
+      {
+        id: 'task-key-1',
+        task_id: 'task_abc12345',
+        kind: 'cloud',
+        created: NOW_SEC - 3600,
+        updated: NOW_SEC - 1800,
+        status: 'completed',
+        checked: NOW_SEC - 60,
+        url: 'https://chatgpt.com/codex/tasks/task_abc12345',
+        detail_status: 'ok',
+        detail_error: null,
+        detail_checked: NOW_SEC - 60,
+        prs: [{ url: 'https://github.com/org/repo/pull/42', repo: 'org/repo', number: 42, state: 'open', title: 'Fix tests' }],
+        models: ['gpt-5.4'],
+        run_count: 2,
+        thread_count: 1,
+        consumption_status: 'ok',
+        consumption: { thread_id: 'thr_1', status: 'ok', checked: NOW_SEC - 60, payload: { credits: 12.5 }, stale: false },
+      },
+    ],
+    total: 1,
+    pr_count: 1,
+    page: 1,
+    page_size: 20,
+    unknown_dates: 0,
+    period: '7d',
+    start: '2026-04-04',
+    end_exclusive: '2026-04-11',
+    timezone: 'Asia/Seoul',
+  };
+}
+
+export function makeCodexActivityDetail(): CodexActivityDetailResponse {
+  const base = makeCodexActivity();
+  return {
+    account_key: base.account_key,
+    account_status: base.account_status,
+    sources: base.sources,
+    coverage: base.coverage,
+    now: base.now,
+    task: {
+      ...base.items[0],
+      runs: [
+        { turn_id: 'turn_1', thread_id: 'thr_1', model: 'gpt-5.4', status: 'completed', created: NOW_SEC - 3500, parent_thread: null },
+      ],
+      threads: [
+        { thread_id: 'thr_1', status: 'ok', checked: NOW_SEC - 60, payload: { credits: 12.5 }, stale: false },
+      ],
+    },
+  };
+}
+
+export function makeCodexConsumption(): CodexConsumptionResponse {
+  return {
+    account_key: 'acct-1',
+    account_status: 'ok',
+    sources: [{ name: 'codex-consumption', checked: NOW_SEC - 60, status: 'ok', detail: 'ok' }],
+    coverage: {},
+    now: NOW_SEC,
+    requested_days: 7,
+    units: 'credits',
+    date_basis: 'UTC',
+    start: '2026-04-04',
+    end: '2026-04-10',
+    missing_days: 0,
+    days: [
+      {
+        day: '2026-04-09',
+        units: 'credits',
+        attribution: [{ thread_source: 'cli', turn_trigger: 'user', model: 'gpt-5.4', surface: 'cli', value: '12.5' }],
+        models: [{ model: 'gpt-5.4', speed: 'standard', value: '12.5' }],
+        surfaces: [{ surface: 'cli', value: '12.5' }],
+        totals: { attribution: '12.5', models: '12.5', surfaces: '12.5' },
+        mismatch: false,
+        invalid_rows: 0,
+        checked: NOW_SEC - 60,
+      },
+    ],
+    plan: {
+      checked: NOW_SEC - 60,
+      data_as_of: NOW_SEC - 120,
+      coverage_complete: true,
+      approximate: false,
+      periods: [{ starts_at: NOW_SEC - 86400 * 7, ends_at: NOW_SEC + 86400 * 23, plan_type: 'pro', window_minutes: 10080, accounting_complete: true }],
+    },
+  };
+}
