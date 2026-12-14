@@ -103,7 +103,13 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
             c.execute('PRAGMA journal_mode=WAL')
             migrate(c)
         self._ensure_rollup()
-        os.chmod(path, 0o600)
+        for suffix in ('', '-wal', '-shm'):
+            sidecar = Path(str(path) + suffix)
+            if sidecar.exists():
+                try:
+                    os.chmod(sidecar, 0o600)
+                except OSError:
+                    pass
 
     @contextmanager
     def connect(self, timeout=15):

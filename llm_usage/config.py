@@ -124,7 +124,8 @@ def update_local(patch, config, *, pricing=None):
 def recover_import(local):
     """Finish recovery after an interrupted two-file restore before serving settings."""
     if local.with_name('.restore-pending').is_dir():
-        with local.with_name('pricing.lock').open('a+b') as lock:
+        fd = os.open(local.with_name('pricing.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(fd, 'a+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             _finish_import(local)
 

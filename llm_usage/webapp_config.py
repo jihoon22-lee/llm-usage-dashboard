@@ -26,6 +26,10 @@ def _number(value, lo, hi):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and lo <= value <= hi
 
 
+def _int_range(value, lo, hi):
+    return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+
+
 def register_config_routes(app, config, store, persist, json_object):
     """Attach /api/config* and /api/notify/test routes to `app`."""
     from . import webapp as _webapp
@@ -341,8 +345,8 @@ def register_config_routes(app, config, store, persist, json_object):
         }.items():
             if key not in body:
                 continue
-            if not _number(body[key], lo, hi):
-                abort(400, description=f'{key}는 {lo}~{hi} 범위여야 합니다.')
+            if not _int_range(body[key], lo, hi):
+                abort(400, description=f'{key}는 {lo}~{hi} 범위의 정수여야 합니다.')
             patch[key] = body[key]
         saved = persist(
             lambda current: {'thresholds': {**Store.DEFAULT_THRESHOLDS, **(current.get('thresholds') or {}), **patch}}
@@ -487,7 +491,14 @@ def register_config_routes(app, config, store, persist, json_object):
         path = pricing_write_path()
         if path:
             try:
-                overrides = json.loads(path.read_text())
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                fd = os.open(path.with_name('pricing.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+                with os.fdopen(fd, 'a+') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_SH)
+                    try:
+                        overrides = json.loads(path.read_text())
+                    finally:
+                        fcntl.flock(lock, fcntl.LOCK_UN)
                 if not isinstance(overrides, dict):
                     raise ValueError
             except FileNotFoundError:
@@ -576,7 +587,9 @@ def register_config_routes(app, config, store, persist, json_object):
                 if not isinstance(route, str) or not _webapp.ROUTE_RE.fullmatch(route) or not isinstance(info, dict):
                     abort(400, description='구독 종료 항목이 올바르지 않습니다.')
                 since = info.get('since')
-                clean_ended[route] = {'since': float(since) if _number(since, 1, 1e12) else time.time()}
+                if since is not None and not _number(since, 1, 1e12):
+                    abort(400, description='구독 종료 시각이 올바르지 않습니다.')
+                clean_ended[route] = {'since': float(since) if since is not None else time.time()}
             patch['ended_subscriptions'] = clean_ended
 
         if 'claude_account_names' in raw_settings:
@@ -664,8 +677,8 @@ def register_config_routes(app, config, store, persist, json_object):
                 'unused_hours': (1, 72),
             }.items():
                 if key in raw_th:
-                    if not _number(raw_th[key], lo, hi):
-                        abort(400, description=f'{key}는 {lo}~{hi} 범위여야 합니다.')
+                    if not _int_range(raw_th[key], lo, hi):
+                        abort(400, description=f'{key}는 {lo}~{hi} 범위의 정수여야 합니다.')
                     th_clean[key] = raw_th[key]
             patch['thresholds'] = {**Store.DEFAULT_THRESHOLDS, **th_clean}
 

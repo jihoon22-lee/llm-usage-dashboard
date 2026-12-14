@@ -85,6 +85,15 @@ def is_account_route(route):
     return is_claude(route) or is_antigravity(route)
 
 
+def account_sql(prefix=''):
+    """SQL expression mapping multi-account base routes to their effective account key."""
+    col = f'{prefix}.' if prefix else ''
+    return f"CASE WHEN {col}route IN ('claude-code','antigravity') THEN COALESCE({col}account,{col}route) ELSE {col}route END"
+
+
+ACCOUNT_SQL = account_sql()
+
+
 def route_events(route):
     """SQL filter for the usage events of a quota route. Claude and Antigravity accounts
     share their base route; pending/legacy NULL account events count for the original account."""

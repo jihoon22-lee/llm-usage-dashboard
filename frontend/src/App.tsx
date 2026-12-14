@@ -24,8 +24,11 @@ import type {
   ProviderStatusPayload,
   ReportsResponse,
   ResourceRow,
+  SourceRow,
   UsageResponse,
 } from './lib/types';
+
+const EMPTY_SOURCES: SourceRow[] = [];
 import { OverviewView } from './views/OverviewView';
 import { QuotaView } from './views/QuotaView';
 import type { SettingsTab } from './views/SettingsModal';
@@ -155,6 +158,7 @@ export function App() {
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
   const [selectedCodexTask, setSelectedCodexTask] = useState<string | null>(null);
+  const [refreshSeconds, setRefreshSeconds] = useState<number>(() => readMetaRefreshSeconds());
 
   const [query, setQuery] = useState<UsageQueryState>(() => readQueryFromUrl());
 
@@ -322,17 +326,17 @@ export function App() {
     return () => abortRef.current?.abort();
   }, [view, query]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Auto-refresh interval driven by <meta name="llm-refresh">
-  useEffect(() => {
-    const ms = readMetaRefreshSeconds() * 1000;
-    const id = setInterval(() => {
-      if (document.visibilityState === 'visible') void loadCurrentView();
-    }, ms);
-    return () => clearInterval(id);
-  }, [loadCurrentView]);
-
   const currentLoader = useRef(loadCurrentView);
   useEffect(() => { currentLoader.current = loadCurrentView; }, [loadCurrentView]);
+
+  // Auto-refresh interval driven by server refresh_seconds (updated live on settings save)
+  useEffect(() => {
+    const ms = refreshSeconds * 1000;
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') void currentLoader.current();
+    }, ms);
+    return () => clearInterval(id);
+  }, [refreshSeconds]);
 
   // Manual refresh with /api/collection completion tracking (B-4)
   const handleManualRefresh = useCallback(
@@ -389,6 +393,9 @@ export function App() {
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (settingsOpen || shortcutsOpen || selectedSession || selectedProject || selectedCodexTask) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -412,7 +419,17 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectView, openSettings, handleManualRefresh, handleToggleTheme]);
+  }, [
+    settingsOpen,
+    shortcutsOpen,
+    selectedSession,
+    selectedProject,
+    selectedCodexTask,
+    selectView,
+    openSettings,
+    handleManualRefresh,
+    handleToggleTheme,
+  ]);
 
   const currentStats = view === 'usage' && usage ? usage : limits;
   const offlineSince = getOfflineSince(
@@ -423,7 +440,7 @@ export function App() {
     view === 'reports' ? reportCalendar : null,
   );
   const collectedAt = currentStats?.collected_at ?? overview?.collected_at ?? null;
-  const allSources = currentStats?.sources || [];
+  const allSources = currentStats?.sources ?? EMPTY_SOURCES;
   const problems = sourceProblems(allSources);
 
   const expiringCount = useMemo(() => {
@@ -561,7 +578,15 @@ export function App() {
               open={settingsOpen}
               initialTab={settingsInitialTab}
               onClose={() => setSettingsOpen(false)}
-              onSaved={() => void loadCurrentView()}
+              onSaved={() => {
+                void loadCurrentView();
+                void api<{ refresh_seconds?: number }>('/api/bootstrap')
+                  .then((boot) => {
+                    const sec = Number(boot?.refresh_seconds);
+                    if (Number.isFinite(sec) && sec >= 30 && sec <= 3600) setRefreshSeconds(sec);
+                  })
+                  .catch(() => {});
+              }}
               themeMode={themeMode}
               accent={accent}
               onChangeTheme={(mode, acc) => {

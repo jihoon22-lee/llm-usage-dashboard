@@ -4,6 +4,7 @@
 // Data requests are never intercepted here: the React API client stores only
 // allowlisted read-only statistics GET responses in its own Cache Storage.
 const CACHE = 'llm-usage-v2';
+const MAX_CACHED_ASSETS = 32;
 const VERSIONED = /^[0-9a-f]{12}$/;
 const HASHED_ASSET = /-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?)$/;
 
@@ -48,6 +49,10 @@ self.addEventListener('fetch', (event) => {
         const response = await fetch(request);
         if (response.ok) {
           await cache.put(request, response.clone());
+          const keys = (await cache.keys()).filter((k) => new URL(k.url).pathname.startsWith('/assets/'));
+          for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_CACHED_ASSETS))) {
+            await cache.delete(stale);
+          }
         }
         return response;
       })()

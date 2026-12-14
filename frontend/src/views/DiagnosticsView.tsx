@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Activity, Bell, Check, Copy, Database, HardDriveDownload, RefreshCw, Terminal } from 'lucide-react';
 import { api } from '../lib/api';
 import {
@@ -111,6 +111,7 @@ export function DiagnosticsView({
   onTriggerRefresh: (targets?: string[]) => Promise<void>;
 }) {
   const [sysInfo, setSysInfo] = useState<SystemDiagnosticsResponse | null>(null);
+  const [sysError, setSysError] = useState('');
   const [notifyLog, setNotifyLog] = useState<NotifyLogEntry[]>([]);
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMsg, setBackupMsg] = useState('');
@@ -118,18 +119,29 @@ export function DiagnosticsView({
   const [refreshBusy, setRefreshBusy] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
-  const loadSystem = () => {
-    api<SystemDiagnosticsResponse>('/api/diagnostics/system')
-      .then(setSysInfo)
-      .catch(() => {});
-    api<{ log: NotifyLogEntry[] }>('/api/notify/log')
-      .then((res) => setNotifyLog(res.log || []))
-      .catch(() => {});
-  };
+  const loadSystem = useCallback((signal?: AbortSignal) => {
+    setSysError('');
+    Promise.all([
+      api<SystemDiagnosticsResponse>('/api/diagnostics/system', undefined, { signal }),
+      api<{ log: NotifyLogEntry[] }>('/api/notify/log', undefined, { signal }),
+    ])
+      .then(([info, logRes]) => {
+        if (signal?.aborted) return;
+        setSysInfo(info);
+        setNotifyLog(logRes.log || []);
+      })
+      .catch((e) => {
+        if (!signal?.aborted) {
+          setSysError(String((e as Error)?.message || e));
+        }
+      });
+  }, []);
 
   useEffect(() => {
-    loadSystem();
-  }, [sources]);
+    const ac = new AbortController();
+    loadSystem(ac.signal);
+    return () => ac.abort();
+  }, [sources, loadSystem]);
 
   const handleManualBackup = async () => {
     setBackupBusy(true);
@@ -185,6 +197,14 @@ export function DiagnosticsView({
 
   return (
     <section id="view-status" data-view="status" className="space-y-6">
+      {sysError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-[var(--low)]/40 bg-[var(--low-soft)] px-4 py-2 text-[12px] text-[var(--low)]"
+        >
+          진단 정보를 불러오지 못했습니다: {sysError}
+        </div>
+      )}
       {/* Operational Controls Row */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {/* DB & Schema Health */}

@@ -14,6 +14,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 
+from .db.schema import account_sql, is_account_route
 from .store import TOKENS, KST, identity, stamp
 from .util import is_nonnegative_int as number
 
@@ -443,7 +444,10 @@ def _supplements(c, received=None):
 
 
 def _account(c, row):
-    """Subscription account of an aggregate: the Claude account whose login read it."""
+    """Subscription account of an aggregate: the Claude or Antigravity account that owns it."""
+    if row['route'] == 'antigravity':
+        key = row['account_key']
+        return str(key) if key and str(key).startswith('antigravity') else 'antigravity'
     if row['route'] != 'claude-code':
         return row['route']
     found = (
@@ -656,7 +660,7 @@ def apply(
                 value = resolve_project(e.get('project'), aliases)
             else:
                 value = e.get(kind) or ('unknown' if kind == 'model' else None)
-            if kind == 'account' and value and not value.startswith('claude-code'):
+            if kind == 'account' and value and not is_account_route(value):
                 continue
             options = data.get('scope_options', {}).get(kind)
             if options is not None and value and value not in options:
@@ -752,7 +756,7 @@ def apply(
                 column = (
                     "COALESCE(e.project,'미분류')"
                     if kind == 'project'
-                    else "CASE WHEN e.route='claude-code' THEN COALESCE(e.account,'claude-code') ELSE e.route END"
+                    else account_sql('e')
                     if kind == 'account'
                     else 'e.' + kind
                 )

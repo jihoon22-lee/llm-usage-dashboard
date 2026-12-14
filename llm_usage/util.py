@@ -91,19 +91,25 @@ def validate_https_url(
 
 
 def check_public_host(host, port=443):
-    """Verify every DNS answer for `host` is a globally routable IP address."""
+    """Verify every DNS answer for `host` is a globally routable IP address and return resolved IPs."""
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         if not infos:
             raise ValueError('호스트 주소를 확인할 수 없습니다.') from None
+        ips = []
         for info in infos:
-            if not is_public_ip(info[4][0]):
+            addr = info[4][0]
+            if not is_public_ip(addr):
                 raise ValueError('사설 또는 로컬 네트워크 주소에는 알림을 보낼 수 없습니다.') from None
+            if addr not in ips:
+                ips.append(addr)
+        return ips
     else:
         if not is_public_ip(ip):
             raise ValueError('사설 또는 로컬 네트워크 주소에는 알림을 보낼 수 없습니다.')
+        return [str(ip)]
 
 
 def error_kind(exc):

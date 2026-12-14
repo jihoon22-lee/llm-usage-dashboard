@@ -587,7 +587,8 @@ def run(settings, once=False):
     faulthandler.enable()
     store = Store(settings['database'], thresholds=settings.get('thresholds'))
     lock = Path(settings['database']).parent / 'collector.lock'
-    with lock.open('w') as handle:
+    lock_fd = os.open(lock, os.O_CREAT | os.O_WRONLY, 0o600)
+    with os.fdopen(lock_fd, 'w') as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

@@ -9,6 +9,7 @@ import time
 from ..antigravity_accounts import is_antigravity
 from ..claude_accounts import is_claude
 from .schema import (
+    ACCOUNT_SQL,
     BUCKET_SQL,
     KST,
     METRICS,
@@ -24,7 +25,7 @@ from .schema import (
 
 class UsageMixin:
     # Subscription accounts: one per route, Claude Code and Antigravity split by account (pending = original).
-    ACCOUNT_SQL = "CASE WHEN route IN ('claude-code','antigravity') THEN COALESCE(account,route) ELSE route END"
+    ACCOUNT_SQL = ACCOUNT_SQL
     GROUPS = {
         'provider': 'provider',
         'route': 'route',

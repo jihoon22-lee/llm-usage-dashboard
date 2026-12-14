@@ -9,6 +9,8 @@ responses. Only transitions are sent (a quota becoming low, not every poll).
 import http.client
 import json
 import re
+import socket
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -90,15 +92,50 @@ def masked(notify):
     )
 
 
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect only to a pre-validated public IP while preserving original SNI and cert verification."""
+
+    def __init__(self, host, port=None, *, pinned_ips=(), **kwargs):
+        super().__init__(host, port=port, **kwargs)
+        self._pinned_ips = tuple(pinned_ips)
+
+    def connect(self):
+        last_err = None
+        for ip in self._pinned_ips:
+            try:
+                sock = socket.create_connection((ip, self.port), self.timeout, self.source_address)
+                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                return
+            except OSError as exc:
+                last_err = exc
+        raise last_err or OSError('no reachable validated IP')
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pinned_ips, context=None):
+        super().__init__(context=context or ssl.create_default_context())
+        self._pinned_ips = tuple(pinned_ips)
+
+    def https_open(self, req):
+        return self.do_open(
+            lambda host, **kw: _PinnedHTTPSConnection(host, pinned_ips=self._pinned_ips, context=self._context, **kw),
+            req,
+        )
+
+
 def _open(request, timeout):
     """Like every other outbound call, a redirect is not followed: it would repeat the request
     as a GET without the message, and the answer would read as a delivery."""
     from .limits import NoRedirect
 
     parts = urlsplit(request.full_url)
+    if parts.scheme not in ('https', 'http'):
+        raise ValueError('지원하지 않는 알림 URL 스킴입니다.')
+    handlers = [NoRedirect]
     if parts.scheme == 'https':
-        check_public_host(parts.hostname or '', parts.port or 443)
-    return urllib.request.build_opener(NoRedirect).open(request, timeout=timeout)
+        pinned_ips = check_public_host(parts.hostname or '', parts.port or 443)
+        handlers.append(_PinnedHTTPSHandler(pinned_ips))
+    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 
 
 def _post(url, payload, timeout):
