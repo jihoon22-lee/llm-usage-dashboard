@@ -1,12 +1,22 @@
 """Event ingestion, Codex counter rebuilds, and hourly rollup maintenance."""
 
+from typing import Any, TYPE_CHECKING
+
 import time
 
 from .schema import DETAILS, METRICS, NAMED_EFFORT_ROUTES, TOKENS, clean_label, identity, model_effort
 
 
 class EventsMixin:
-    def _ensure_rollup(self):
+    if TYPE_CHECKING:
+        INIT_TIMEOUT: float
+
+        def connect(self, timeout: Any = None) -> Any: ...
+        def state(self, c: Any, key: Any, default: Any = None) -> Any: ...
+        def save_state(self, c: Any, key: Any, value: Any) -> Any: ...
+        def bump_data_version(self, c: Any) -> Any: ...
+
+    def _ensure_rollup(self) -> None:
         """Hourly sums of events, kept by triggers so every write path (upserts, codex
         rebuilds, Antigravity merges, attribution backfills) updates it in the same
         transaction. Aggregations over whole hours read it instead of every event.
@@ -78,7 +88,7 @@ class EventsMixin:
     )
     ROLLUP_INSERT = 'INSERT INTO usage_hourly ' + ROLLUP_SELECT
 
-    def rebuild_rollup(self):
+    def rebuild_rollup(self) -> None:
         """Recompute usage_hourly from events in one transaction. The collector does this
         at start: a process running older code (no recursive triggers) may have written
         events while the triggers already existed."""
@@ -87,7 +97,7 @@ class EventsMixin:
             c.execute('DELETE FROM usage_hourly')
             c.execute(self.ROLLUP_INSERT)
 
-    def rollup_matches(self):
+    def rollup_matches(self) -> bool:
         """True when usage_hourly equals a fresh aggregation of events (daily self-check)."""
         with self.connect() as c:
             c.execute('BEGIN')
@@ -97,24 +107,24 @@ class EventsMixin:
 
     def event(
         self,
-        c,
-        key,
-        ts,
-        provider,
-        route,
-        model,
-        values,
-        session=None,
-        project=None,
-        agent_kind=None,
-        account=None,
-        parent_id=None,
-        requests=1,
-        allow_empty=False,
-        effort=None,
-        speed=None,
-        replace_attribution=False,
-    ):
+        c: Any,
+        key: Any,
+        ts: Any,
+        provider: Any,
+        route: Any,
+        model: Any,
+        values: Any,
+        session: Any = None,
+        project: Any = None,
+        agent_kind: Any = None,
+        account: Any = None,
+        parent_id: Any = None,
+        requests: int = 1,
+        allow_empty: bool = False,
+        effort: Any = None,
+        speed: Any = None,
+        replace_attribution: bool = False,
+    ) -> None:
         # Streaming snapshots are monotonic maxima per globally stable request ID.
         numbers = [max(0, int(values.get(k) or 0)) for k in TOKENS]
         if not any(numbers) and not allow_empty:
@@ -197,14 +207,14 @@ class EventsMixin:
             ),
         )
 
-    def turn_effort(self, c, session, ts, effort):
+    def turn_effort(self, c: Any, session: Any, ts: Any, effort: Any) -> Any:
         """Record the effort a Codex turn was set to. True when it is new."""
         effort = clean_label(effort)
         if not effort or not session or not ts:
             return False
         return bool(c.execute('INSERT OR IGNORE INTO session_effort VALUES (?,?,?)', (session, ts, effort)).rowcount)
 
-    def apply_turn_efforts(self, c, session):
+    def apply_turn_efforts(self, c: Any, session: Any) -> None:
         """Give the session's stored requests the effort of the turn they ran in."""
         latest = '(SELECT effort FROM session_effort s WHERE s.session=events.session AND s.ts<=events.ts ORDER BY s.ts DESC LIMIT 1)'
         changed = c.execute(
@@ -214,7 +224,9 @@ class EventsMixin:
         if changed:
             self.bump_data_version(c)
 
-    def codex_point(self, c, session, ts, provider, route, model, usage, last):
+    def codex_point(
+        self, c: Any, session: Any, ts: Any, provider: Any, route: Any, model: Any, usage: Any, last: Any
+    ) -> Any:
         keys = (
             'input_tokens',
             'cached_input_tokens',
@@ -239,7 +251,7 @@ class EventsMixin:
         ).rowcount
         return identity(session) if inserted else None
 
-    def discard_codex_point(self, c, session, ts, usage):
+    def discard_codex_point(self, c: Any, session: Any, ts: Any, usage: Any) -> Any:
         # Remove only this proven inherited observation, preserving other copies/history.
         keys = (
             'input_tokens',
@@ -255,7 +267,7 @@ class EventsMixin:
         removed = c.execute('DELETE FROM codex_points WHERE id=?', (key,)).rowcount
         return identity(session) if removed else None
 
-    def rebuild_codex(self, c, session, attrs=None):
+    def rebuild_codex(self, c: Any, session: Any, attrs: Any = None) -> None:
         # Rebuilding token deltas must not silently migrate historical project labels.
         projects = dict(
             c.execute(
@@ -296,10 +308,7 @@ class EventsMixin:
             if previous_ts == row['ts']:
                 ambiguous += 1
             # A partial copy starts from the known last request, then converges when full history arrives.
-            if previous is None or reset:
-                delta = last
-            else:
-                delta = [max(0, a - b) for a, b in zip(current, previous)]
+            delta = last if previous is None or reset else [max(0, a - b) for a, b in zip(current, previous)]
             if not any(last):
                 # A zero-request snapshot can restore a different cumulative baseline.
                 # It is not evidence of consumption, even when its total jumps upward.
@@ -345,12 +354,12 @@ class EventsMixin:
         )
         self.bump_data_version(c)
 
-    def import_error(self, c, source, record, kind):
+    def import_error(self, c: Any, source: Any, record: Any, kind: Any) -> None:
         c.execute(
             '''INSERT INTO import_errors VALUES (?,?,?,1,?) ON CONFLICT(source,record)
           DO UPDATE SET kind=excluded.kind,attempts=attempts+1,checked=excluded.checked''',
             (source, str(record), kind, time.time()),
         )
 
-    def error_count(self, c, source):
+    def error_count(self, c: Any, source: Any) -> Any:
         return c.execute('SELECT COUNT(*) FROM import_errors WHERE source=?', (source,)).fetchone()[0]

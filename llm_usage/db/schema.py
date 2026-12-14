@@ -1,5 +1,7 @@
 """Store schema constants and pure time/path/SQL helpers."""
 
+from typing import Any
+
 from datetime import datetime, timedelta
 import functools
 import hashlib
@@ -34,10 +36,10 @@ ONE_TIME_SOURCES = {'session-backfill'}
 # Reasoning effort as the tools record it. Per-token prices do not depend on it; what it
 # changes is how many tokens a request uses, so it is kept as a dimension of the usage.
 EFFORT_LEVELS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
-_EFFORT_SUFFIX = re.compile(r'(?: \((%s)\)|-(%s))$' % ('|'.join(EFFORT_LEVELS[1:]), '|'.join(EFFORT_LEVELS[1:])))
+_EFFORT_SUFFIX = re.compile(r'(?: \(({})\)|-({}))$'.format('|'.join(EFFORT_LEVELS[1:]), '|'.join(EFFORT_LEVELS[1:])))
 
 
-def clean_label(value):
+def clean_label(value: Any) -> Any:
     """A short lower-case word (an effort level, a speed tier) or None."""
     return value.lower() if isinstance(value, str) and re.fullmatch(r'[A-Za-z]{2,12}', value) else None
 
@@ -47,7 +49,7 @@ def clean_label(value):
 NAMED_EFFORT_ROUTES = ('devin', 'antigravity')
 
 
-def model_effort(model):
+def model_effort(model: Any) -> Any:
     """The effort a model name carries ('swe-2 (max)', 'claude-sonnet-5-5-high'), if any."""
     found = _EFFORT_SUFFIX.search(model or '')
     return (found.group(1) or found.group(2)) if found else None
@@ -71,7 +73,7 @@ BUCKET_SQL = {
 }
 
 
-def route_family(route):
+def route_family(route: Any) -> Any:
     """Canonical service family for a route ('claude-code:<id>' -> 'claude-code', 'antigravity:<id>' -> 'antigravity')."""
     if is_claude(route):
         return 'claude-code'
@@ -80,12 +82,21 @@ def route_family(route):
     return route
 
 
-def is_account_route(route):
+def is_account_route(route: Any) -> Any:
     """True when `route` belongs to a multi-account service family."""
     return is_claude(route) or is_antigravity(route)
 
 
-def route_events(route):
+def account_sql(prefix: str = '') -> str:
+    """SQL expression mapping multi-account base routes to their effective account key."""
+    col = f'{prefix}.' if prefix else ''
+    return f"CASE WHEN {col}route IN ('claude-code','antigravity') THEN COALESCE({col}account,{col}route) ELSE {col}route END"
+
+
+ACCOUNT_SQL = account_sql()
+
+
+def route_events(route: Any) -> tuple[Any, Any]:
     """SQL filter for the usage events of a quota route. Claude and Antigravity accounts
     share their base route; pending/legacy NULL account events count for the original account."""
     if route == 'claude-code':
@@ -99,7 +110,7 @@ def route_events(route):
     return 'route=?', (route,)
 
 
-def calendar_buckets(start, end, granularity):
+def calendar_buckets(start: Any, end: Any, granularity: Any) -> Any:
     if end <= start:
         raise ValueError('시작·종료일이 올바르지 않습니다.')
     cursor = start.replace(minute=0, second=0, microsecond=0)
@@ -126,7 +137,7 @@ def calendar_buckets(start, end, granularity):
     return result
 
 
-def stamp(value):
+def stamp(value: Any) -> Any:
     if value is None:
         return None
     if isinstance(value, (int, float)):
@@ -134,7 +145,7 @@ def stamp(value):
     return datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
 
 
-def identity(*parts):
+def identity(*parts: Any) -> Any:
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -142,7 +153,7 @@ GENERIC_FOLDERS = ('', 'projects', 'home', 'mnt', '~')
 
 
 @functools.lru_cache(maxsize=4096)
-def repository_root(cwd):
+def repository_root(cwd: Any) -> Any:
     """Main repository folder for a path inside a git checkout or linked worktree.
 
     A linked worktree's .git file points at <main>/.git/worktrees/<name>, so its
@@ -173,7 +184,7 @@ def repository_root(cwd):
     return None
 
 
-def project_label(cwd):
+def project_label(cwd: Any) -> Any:
     """Store a basename only; existing database labels are deliberately not migrated."""
     if not cwd:
         return None

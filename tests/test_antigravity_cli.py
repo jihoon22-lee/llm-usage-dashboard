@@ -36,12 +36,16 @@ EMAIL = 'primary@example.com'
 BASE = ('gemini-weekly', 'gemini-5h', '3p-weekly', '3p-5h')
 
 
+def _future_iso(offset_seconds):
+    return datetime.fromtimestamp(time.time() + offset_seconds, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
 def answer(**changes):
     """An answer like the real one: both weekly windows exhausted, 5-hour ones not applied."""
     buckets = {
-        'gemini-weekly': dict(window='weekly', remaining_fraction=0, reset_time='2026-12-13T02:12:51Z'),
+        'gemini-weekly': dict(window='weekly', remaining_fraction=0, reset_time=_future_iso(2 * 86400)),
         'gemini-5h': dict(window='5h', remaining_fraction=1, disabled=True),
-        '3p-weekly': dict(window='weekly', remaining_fraction=0, reset_time='2026-12-14T15:30:36Z'),
+        '3p-weekly': dict(window='weekly', remaining_fraction=0, reset_time=_future_iso(3 * 86400)),
         '3p-5h': dict(window='5h', remaining_fraction=1, disabled=True),
     }
     buckets.update(changes)
@@ -637,7 +641,7 @@ class CommandTests(unittest.TestCase):
         binary = self.agy(f'sleep 30 &\necho $! > {marker}\nsleep 30')
         started = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
-            read_agy_cli(binary, timeout=1)
+            read_agy_cli(binary, timeout=0.25)
         self.assertLess(time.monotonic() - started, 10)
         self.assertTrue(self.gone(int(marker.read_text())), 'helper process survived the timeout')
 
@@ -653,10 +657,10 @@ class CommandTests(unittest.TestCase):
             return False
 
     def gone(self, pid):
-        for _ in range(50):
+        for _ in range(100):
             if not self.alive(pid):
                 return True
-            time.sleep(0.1)
+            time.sleep(0.02)
         return False
 
     def test_a_helper_that_left_the_group_cannot_hold_the_collector(self):
@@ -664,7 +668,7 @@ class CommandTests(unittest.TestCase):
         binary = self.agy(f'setsid sleep 20 &\necho $! > {marker}\nsleep 30')
         started = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
-            read_agy_cli(binary, timeout=1)
+            read_agy_cli(binary, timeout=0.25)
         self.assertLess(time.monotonic() - started, 5)
         os.kill(int(marker.read_text()), 9)
 

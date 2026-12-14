@@ -293,7 +293,7 @@ class LocalServerTests(Base):
                 test.reply(self)
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True)
         self.worker.start()
         self.addCleanup(self.stop)
         env = {k: v for k, v in os.environ.items() if 'proxy' not in k.lower()}

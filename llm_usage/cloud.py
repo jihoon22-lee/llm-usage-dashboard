@@ -45,7 +45,9 @@ def _backoff(store, exc, pause, key='claude-cloud:retry'):
 def _fetch(url, headers):
     from .limits import NoRedirect
 
-    request = urllib.request.Request(url, headers=headers)
+    if not str(url).startswith(('https://', 'http://')):
+        raise ValueError('unsupported URL scheme')
+    request = urllib.request.Request(url, headers=headers)  # noqa: S310 — scheme validated above
     # Like the other account reads, the bearer token never follows a redirect.
     with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
         return json.load(response)
@@ -310,16 +312,9 @@ def _rekey(store, c):
         store.save_state(c, 'usage_evidence_version', (store.state(c, 'usage_evidence_version') or 0) + 1)
 
 
-def collect_claude_cloud(store, settings, fetch=None, account=None):
-    """Cloud sessions of one Claude account (the original account without a context)."""
-    from .claude_accounts import suffix
-    from .collect import model_provider
-    from .limits import claude_account, claude_headers, claude_target
+def _cloud_headers_and_key(store, path, settings, account_file, source):
+    from .limits import claude_account, claude_headers
 
-    fetch = fetch or _fetch
-    route, path, account_file = claude_target(settings, account)
-    tag = suffix(route)
-    source, supplement, retry = 'claude-cloud' + tag, 'claude-cloud-supplement' + tag, 'claude-cloud:retry' + tag
     try:
         auth = json.loads(path.read_text()).get('claudeAiOauth', {})
         organization = claude_account(path, settings, account_file).get('organization')
@@ -334,16 +329,163 @@ def collect_claude_cloud(store, settings, fetch=None, account=None):
             store.source(
                 c, source, 'error', 'Claude 인증 확인 필요 · Claude Code에서 로그인 갱신 후 자동 재확인합니다.'
             )
-        return
+        return None, None
     headers = {
         **claude_headers(auth['accessToken']),
         'anthropic-version': '2023-06-01',
         'x-organization-uuid': organization,
     }
-    account_key = identity('claude-account', organization)
+    return headers, identity('claude-account', organization)
+
+
+def _sync_cloud_session(store, fetch, headers, item, model_provider, account_key, route, source, pause, retry, stats):
+    key = 'claude-cloud:' + item['id']
+    with store.connect() as c:
+        seen = store.state(c, key)
+    if not isinstance(seen, dict) or seen.get('parser') != PARSER_VERSION:
+        seen = {}
+    supplement_retry = seen.get('supplement_retry_at', seen.get('checked', 0) + 86400)
+    supplement_paused = bool(
+        seen.get('supplement_unavailable')
+        and seen.get('updated') == item.get('updated_at')
+        and seen.get('parser') == PARSER_VERSION
+        and time.time() < supplement_retry
+    )
+    supplement_due = seen.get('supplement_unavailable') and not supplement_paused
+    if (
+        not seen.get('cursor')
+        and not seen.get('teleport_cursor')
+        and seen.get('parser') == PARSER_VERSION
+        and seen.get('updated') == item.get('updated_at')
+        and time.time() - seen.get('checked', 0) < 86400
+    ) and (seen.get('missing') or (not supplement_due and time.time() - (stamp(item.get('updated_at')) or 0) > 900)):
+        stats['missing'] += int(bool(seen.get('missing')))
+        stats['unavailable'] += int(supplement_paused)
+        return False
+    endpoint = 'teleport-events'
+    supplement_state = (
+        dict(supplement_unavailable=True, supplement_retry_at=supplement_retry) if supplement_paused else {}
+    )
+    scan_updated = (
+        seen.get('scan_updated', item.get('updated_at'))
+        if seen.get('cursor') or seen.get('teleport_cursor')
+        else item.get('updated_at')
+    )
+    try:
+        entries, teleport_cursor = _batch(fetch, headers, item, seen.get('teleport_cursor'), 'teleport-events')
+        with store.connect() as c:
+            if not seen.get('teleport_cursor') and not seen.get('cursor'):
+                c.execute('DELETE FROM import_errors WHERE source=?', (_errors(item),))
+            _ingest(
+                store,
+                c,
+                fetch,
+                headers,
+                item,
+                model_provider,
+                account_key=account_key,
+                entries=entries,
+                account=route,
+            )
+            if teleport_cursor:
+                store.save_state(
+                    c,
+                    key,
+                    dict(
+                        updated=scan_updated,
+                        scan_updated=scan_updated,
+                        teleport_cursor=teleport_cursor,
+                        cursor=seen.get('cursor'),
+                        parser=PARSER_VERSION,
+                        checked=time.time(),
+                        **supplement_state,
+                    ),
+                )
+        if teleport_cursor:
+            stats['unavailable'] += int(supplement_paused)
+            stats['backfilling'] += 1
+            return False
+        if supplement_paused:
+            stats['unavailable'] += 1
+            with store.connect() as c:
+                store.save_state(
+                    c,
+                    key,
+                    dict(updated=scan_updated, parser=PARSER_VERSION, checked=time.time(), **supplement_state),
+                )
+            return False
+        endpoint = 'events'
+        entries, cursor = _batch(fetch, headers, item, seen.get('cursor'))
+        with store.connect() as c:
+            _ingest(store, c, fetch, headers, item, model_provider, 'events', account_key, entries, account=route)
+            store.save_state(
+                c,
+                key,
+                dict(
+                    updated=scan_updated,
+                    scan_updated=scan_updated,
+                    cursor=cursor,
+                    parser=PARSER_VERSION,
+                    checked=time.time(),
+                ),
+            )
+        stats['backfilling'] += int(bool(cursor))
+        return False
+    except urllib.error.HTTPError as exc:
+        _backoff(store, exc, pause, retry)
+        exc.close()
+        return _handle_cloud_http_error(store, exc, endpoint, key, scan_updated, item, stats)
+    except Exception as exc:
+        log_exception(f'claude-cloud session {source}', exc)
+        stats['failed'] += 1
+        stats['errors'].append(type(exc).__name__)
+        return False
+
+
+def _handle_cloud_http_error(store, exc, endpoint, key, scan_updated, item, stats):
+    if exc.code == 404 and endpoint == 'events':
+        stats['unavailable'] += 1
+        with store.connect() as c:
+            store.save_state(
+                c,
+                key,
+                dict(
+                    updated=scan_updated,
+                    supplement_unavailable=True,
+                    supplement_retry_at=time.time() + 86400,
+                    parser=PARSER_VERSION,
+                    checked=time.time(),
+                ),
+            )
+        return False
+    if exc.code != 404:
+        stats['failed'] += 1
+        return exc.code in (401, 403, 429)
+    stats['missing'] += 1
+    with store.connect() as c:
+        store.save_state(
+            c,
+            key,
+            dict(updated=item.get('updated_at'), missing=True, parser=PARSER_VERSION, checked=time.time()),
+        )
+    return False
+
+
+def collect_claude_cloud(store, settings, fetch=None, account=None):
+    """Cloud sessions of one Claude account (the original account without a context)."""
+    from .claude_accounts import suffix
+    from .collect import model_provider
+    from .limits import claude_target
+
+    fetch = fetch or _fetch
+    route, path, account_file = claude_target(settings, account)
+    tag = suffix(route)
+    source, supplement, retry = 'claude-cloud' + tag, 'claude-cloud-supplement' + tag, 'claude-cloud:retry' + tag
+    headers, account_key = _cloud_headers_and_key(store, path, settings, account_file, source)
+    if headers is None:
+        return
     with store.connect() as c:
         pause = store.state(c, retry, {})
-        # Account-level cloud totals (usage_evidence) name their account route.
         store.save_state(c, 'claude_cloud_account:' + account_key, route)
         _rekey(store, c)
     if time.time() < pause.get('next_attempt', 0):
@@ -352,158 +494,19 @@ def collect_claude_cloud(store, settings, fetch=None, account=None):
         sessions = _sessions(fetch, headers)
     except Exception as exc:
         log_exception(f'claude-cloud sessions {source}', exc)
-        # Errors carry no response body or credentials.
         _backoff(store, exc, pause, retry)
         if isinstance(exc, urllib.error.HTTPError):
             exc.close()
         with store.connect() as c:
             store.source(c, source, 'error', f'클라우드 세션 목록 조회 실패 ({type(exc).__name__})')
         return
-    failed = missing = backfilling = unavailable = 0
-    errors = []
+    stats = dict(failed=0, missing=0, backfilling=0, unavailable=0, errors=[])
     for item in sessions:
-        key = 'claude-cloud:' + item['id']
-        with store.connect() as c:
-            seen = store.state(c, key)
-        # A cursor only proves that the same parser read the preceding pages.
-        # On an upgrade, replay both streams so new fields are recovered there too.
-        if not isinstance(seen, dict) or seen.get('parser') != PARSER_VERSION:
-            seen = {}
-        state = seen if isinstance(seen, dict) else {}
-        supplement_retry = state.get('supplement_retry_at', state.get('checked', 0) + 86400)
-        supplement_paused = bool(
-            state.get('supplement_unavailable')
-            and state.get('updated') == item.get('updated_at')
-            and state.get('parser') == PARSER_VERSION
-            and time.time() < supplement_retry
-        )
-        supplement_due = state.get('supplement_unavailable') and not supplement_paused
-        if (
-            isinstance(seen, dict)
-            and not seen.get('cursor')
-            and not seen.get('teleport_cursor')
-            and seen.get('parser') == PARSER_VERSION
-            and seen.get('updated') == item.get('updated_at')
-            and time.time() - seen.get('checked', 0) < 86400
+        if _sync_cloud_session(
+            store, fetch, headers, item, model_provider, account_key, route, source, pause, retry, stats
         ):
-            # Final snapshots can arrive after updated_at. Recheck recently active sessions.
-            if seen.get('missing') or (not supplement_due and time.time() - (stamp(item.get('updated_at')) or 0) > 900):
-                if seen.get('missing'):
-                    missing += 1
-                if supplement_paused:
-                    unavailable += 1
-                continue
-        try:
-            endpoint = 'teleport-events'
-            supplement_state = (
-                dict(supplement_unavailable=True, supplement_retry_at=supplement_retry) if supplement_paused else {}
-            )
-            scan_updated = (
-                state.get('scan_updated', item.get('updated_at'))
-                if state.get('cursor') or state.get('teleport_cursor')
-                else item.get('updated_at')
-            )
-            entries, teleport_cursor = _batch(fetch, headers, item, state.get('teleport_cursor'), 'teleport-events')
-            with store.connect() as c:
-                # Read from its start again: what it could not read before is counted anew.
-                if not state.get('teleport_cursor') and not state.get('cursor'):
-                    c.execute('DELETE FROM import_errors WHERE source=?', (_errors(item),))
-                _ingest(
-                    store,
-                    c,
-                    fetch,
-                    headers,
-                    item,
-                    model_provider,
-                    account_key=account_key,
-                    entries=entries,
-                    account=route,
-                )
-                if teleport_cursor:
-                    store.save_state(
-                        c,
-                        key,
-                        dict(
-                            updated=scan_updated,
-                            scan_updated=scan_updated,
-                            teleport_cursor=teleport_cursor,
-                            cursor=state.get('cursor'),
-                            parser=PARSER_VERSION,
-                            checked=time.time(),
-                            **supplement_state,
-                        ),
-                    )
-            if teleport_cursor:
-                if supplement_paused:
-                    unavailable += 1
-                backfilling += 1
-                continue
-            if supplement_paused:
-                unavailable += 1
-                with store.connect() as c:
-                    store.save_state(
-                        c,
-                        key,
-                        dict(updated=scan_updated, parser=PARSER_VERSION, checked=time.time(), **supplement_state),
-                    )
-                continue
-            # Preserve the established transcript path even when the supplemental
-            # endpoint fails. Only commit its checkpoint after a full page walk.
-            endpoint = 'events'
-            cursor = seen.get('cursor') if isinstance(seen, dict) else None
-            entries, cursor = _batch(fetch, headers, item, cursor)
-            with store.connect() as c:
-                _ingest(store, c, fetch, headers, item, model_provider, 'events', account_key, entries, account=route)
-                store.save_state(
-                    c,
-                    key,
-                    dict(
-                        updated=scan_updated,
-                        scan_updated=scan_updated,
-                        cursor=cursor,
-                        parser=PARSER_VERSION,
-                        checked=time.time(),
-                    ),
-                )
-            if cursor:
-                backfilling += 1
-        except urllib.error.HTTPError as exc:
-            _backoff(store, exc, pause, retry)
-            exc.close()
-            if exc.code == 404 and endpoint == 'events':
-                unavailable += 1
-                with store.connect() as c:
-                    store.save_state(
-                        c,
-                        key,
-                        dict(
-                            updated=scan_updated,
-                            supplement_unavailable=True,
-                            supplement_retry_at=time.time() + 86400,
-                            parser=PARSER_VERSION,
-                            checked=time.time(),
-                        ),
-                    )
-                continue
-            if exc.code != 404:
-                failed += 1
-                if exc.code in (401, 403, 429):
-                    break
-                continue
-            # Like `claude --teleport`: a session without a transcript is not retried until it changes.
-            missing += 1
-            with store.connect() as c:
-                store.save_state(
-                    c,
-                    key,
-                    dict(updated=item.get('updated_at'), missing=True, parser=PARSER_VERSION, checked=time.time()),
-                )
-        except Exception as exc:
-            log_exception(f'claude-cloud session {source}', exc)
-            failed += 1
-            errors.append(type(exc).__name__)
+            break
     with store.connect() as c:
-        # Entries skipped in this account's sessions, as a local source counts its bad lines.
         current = {_errors(item) for item in sessions}
         lo, hi = prefix_bounds('claude-cloud:')
         unreadable = sum(
@@ -514,13 +517,19 @@ def collect_claude_cloud(store, settings, fetch=None, account=None):
             )
             if name in current
         )
+    failed, missing, backfilling, unavailable = (
+        stats['failed'],
+        stats['missing'],
+        stats['backfilling'],
+        stats['unavailable'],
+    )
     detail = (
         f'클라우드 세션 {len(sessions)}개 확인 · 원격 기록 API(읽기 전용)'
         + (f' · 기록 없음 {missing}개' if missing else '')
         + (f' · 읽기 실패 {failed}개, 다음 수집에서 재시도' if failed else '')
         + (f' · 해석 실패 {unreadable}건' if unreadable else '')
         + (f' · 과거 이벤트 이어 읽기 {backfilling}개' if backfilling else '')
-        + (' · ' + ','.join(sorted(set(errors))) if errors else '')
+        + (' · ' + ','.join(sorted(set(stats['errors']))) if stats['errors'] else '')
     )
     with store.connect() as c:
         if not failed:

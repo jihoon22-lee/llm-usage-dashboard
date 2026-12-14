@@ -62,6 +62,7 @@ class LimitsResponse(TypedDict, total=False):
     limits: list[QuotaRow]
     sources: list[SourceRow]
     now: float
+    collected_at: float | None
     history_days: int
     claude_accounts: list[dict[str, Any]]
     antigravity_accounts: list[dict[str, Any]]
@@ -95,6 +96,7 @@ class OverviewResponse(TypedDict, total=False):
     models: list[dict[str, Any]]
     projects: list[dict[str, Any]]
     month: dict[str, Any] | None
+    current_month: dict[str, Any] | None
     facts: list[dict[str, Any]]
 
 
@@ -103,8 +105,8 @@ class UsageResponse(TypedDict, total=False):
     start: str
     end_exclusive: str
     granularity: str
-    group: str
     scope: str | None
+    scope_options: dict[str, list[str]]
     labels: list[str]
     series: list[dict[str, Any]]
     rows: list[dict[str, Any]]
@@ -123,6 +125,7 @@ class UsageResponse(TypedDict, total=False):
     collected_at: float | None
     unpriced_models: list[str]
     project_budgets: dict[str, Any]
+    project_aliases: dict[str, str]
     project_month: dict[str, Any] | None
     residual_label: str
     claude_accounts: list[dict[str, Any]]
@@ -133,12 +136,15 @@ class UsageResponse(TypedDict, total=False):
     sessionless_requests: int
     projects: list[dict[str, Any]]
     calendar: list[dict[str, Any]]
+    coverage: str
+    token_note: str
 
 
-class ReportsResponse(TypedDict):
+class ReportsResponse(TypedDict, total=False):
     reports: list[dict[str, Any]]
     this_week: dict[str, Any] | None
     months: list[dict[str, Any]]
+    current_month: dict[str, Any] | None
 
 
 class ProviderStatusComponent(TypedDict):

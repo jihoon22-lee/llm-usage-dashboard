@@ -194,22 +194,8 @@ def step_request(raw, models, model_aliases, enum_models):
     )
 
 
-def save_request(store, c, aliases, record):
-    """Merge ID aliases and select one coherent snapshot; never sum copies."""
-    marks = ','.join('?' for _ in aliases)
-    keys = {
-        r[0]
-        for r in c.execute('SELECT request_id FROM antigravity_request_aliases WHERE alias IN (' + marks + ')', aliases)
-    }
-    key = min(keys | set(aliases))
-    previous = []
-    conflict = False
-    for old in sorted(keys):
-        row = c.execute('SELECT data,conflict FROM antigravity_requests WHERE id=?', (old,)).fetchone()
-        if row:
-            previous.append(json.loads(row['data']))
-            conflict = conflict or bool(row['conflict'])
-    candidates = previous + [record]
+def _select_best_antigravity_snapshot(previous, record, conflict):
+    candidates = [*previous, record]
 
     def rank(row):
         return (
@@ -229,10 +215,7 @@ def save_request(store, c, aliases, record):
             if not (all(a <= b for a, b in zip(left, right)) or all(a >= b for a, b in zip(left, right))):
                 conflict = True
     best['ts'] = min(row['ts'] for row in candidates)
-    # The conversation of any copy names the session; copies share the conversation file name.
     best['session'] = best.get('session') or next((row['session'] for row in candidates if row.get('session')), None)
-    # Ownership is first observed per request, independently of the best token snapshot.
-    # A login change can replay the entire conversation under the new home identity.
     owners = [row for row in candidates if row.get('account')]
     if owners:
         owner = owners[0]
@@ -252,6 +235,25 @@ def save_request(store, c, aliases, record):
             best['provider'] = known[0]['provider']
     if best['provider'] == 'Unknown':
         best['provider'] = API_MAKERS.get(best['api_provider'], 'Unknown')
+    return best, conflict
+
+
+def save_request(store, c, aliases, record):
+    """Merge ID aliases and select one coherent snapshot; never sum copies."""
+    marks = ','.join('?' for _ in aliases)
+    keys = {
+        r[0]
+        for r in c.execute('SELECT request_id FROM antigravity_request_aliases WHERE alias IN (' + marks + ')', aliases)
+    }
+    key = min(keys | set(aliases))
+    previous = []
+    conflict = False
+    for old in sorted(keys):
+        row = c.execute('SELECT data,conflict FROM antigravity_requests WHERE id=?', (old,)).fetchone()
+        if row:
+            previous.append(json.loads(row['data']))
+            conflict = conflict or bool(row['conflict'])
+    best, conflict = _select_best_antigravity_snapshot(previous, record, conflict)
     existing_event = c.execute("SELECT account FROM events WHERE id=? AND route='antigravity'", (key,)).fetchone()
     account_changed = existing_event is not None and existing_event['account'] != best.get('account')
     for old in keys - {key}:
@@ -266,9 +268,6 @@ def save_request(store, c, aliases, record):
         'INSERT OR REPLACE INTO antigravity_requests VALUES (?,?,?,?,?)',
         (key, best['ts'], best['model'], json.dumps(best, sort_keys=True), int(conflict)),
     )
-    # Unlike component-wise MAX, this retains a real snapshot and its output split.
-    # Explicit columns keep the project NULL (the conversation DB records no workspace).
-    # REPLACE writes a whole new row, so the effort the model name states is written with it.
     c.execute(
         'INSERT OR REPLACE INTO events (id,ts,provider,route,model,uncached_input,cached_input,output,cache_creation,reasoning,session,agent_kind,account,reasoning_observed,effort) '
         'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -390,9 +389,8 @@ def _account_for_path(path, home_routes):
         return None
     best = None
     for root, route in home_routes.items():
-        if real == root or real.startswith(root + os.sep):
-            if best is None or len(root) > len(best[0]):
-                best = (root, route)
+        if (real == root or real.startswith(root + os.sep)) and (best is None or len(root) > len(best[0])):
+            best = (root, route)
     return best[1] if best else None
 
 

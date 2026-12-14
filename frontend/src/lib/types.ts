@@ -27,6 +27,7 @@ export interface SourceRow {
   status: string;
   detail: string;
   last_success?: number | null;
+  stale?: boolean;
 }
 
 export type ProviderState = 'normal' | 'degraded' | 'outage' | 'maintenance' | 'unknown';
@@ -234,9 +235,14 @@ export interface LimitsResponse {
   sources: SourceRow[];
   claude_accounts: ClaudeAccount[];
   antigravity_accounts?: ClaudeAccount[];
+  quota_policies?: Record<string, unknown>;
+  history_days?: number;
+  retention_days?: number;
   low_percent?: number;
   quota_hide_days?: number;
   stale_seconds?: number;
+  unused_percent?: number;
+  unused_hours?: number;
   now?: number;
   collected_at?: number | null;
 }

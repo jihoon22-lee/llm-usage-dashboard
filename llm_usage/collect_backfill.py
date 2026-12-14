@@ -1,5 +1,7 @@
 """One-time normalization upgrades and session/project attribution backfill."""
 
+from typing import Any
+
 import json
 from pathlib import Path
 import sqlite3
@@ -10,13 +12,13 @@ from .sqlite_ro import open_readonly
 from .store import Store, identity, project_label
 
 
-def _collect():
+def _collect() -> Any:
     from . import collect
 
     return collect
 
 
-def prepare_normalization(store, settings):
+def prepare_normalization(store: Any, settings: Any) -> bool:
     """Never discard retained history before a complete, reviewable replacement exists."""
     with store.connect() as c:
         version = store.state(c, 'normalized_version', 0)
@@ -99,7 +101,7 @@ def prepare_normalization(store, settings):
     return True
 
 
-def _codex_meta(line):
+def _codex_meta(line: Any) -> Any:
     try:
         d = json.loads(line)
     except ValueError:
@@ -107,7 +109,7 @@ def _codex_meta(line):
     return d.get('payload', {}) if d.get('type') == 'session_meta' else None
 
 
-def _codex_kind(meta):
+def _codex_kind(meta: Any) -> str:
     source = meta.get('source')
     if meta.get('thread_source') == 'subagent' or (isinstance(source, dict) and source.get('subagent')):
         return 'sub'
@@ -116,7 +118,7 @@ def _codex_kind(meta):
     return 'main'
 
 
-def backfill_jsonl(store, path, route):
+def backfill_jsonl(store: Any, path: Any, route: Any) -> None:
     """Attribute pre-migration events from one JSONL record file."""
     if route.startswith('codex'):
         meta = None
@@ -128,7 +130,7 @@ def backfill_jsonl(store, path, route):
                 if meta:
                     break
         sid = (meta or {}).get('id') or (meta or {}).get('session_id')
-        if not sid:
+        if not sid or meta is None:
             return
         with store.connect() as c:
             c.execute(
@@ -166,7 +168,7 @@ def backfill_jsonl(store, path, route):
                 store.bump_data_version(c)
 
 
-def backfill_opencode(store, path):
+def backfill_opencode(store: Any, path: Any) -> None:
     src = open_readonly(path)
     try:
         has_session = (
@@ -188,7 +190,7 @@ def backfill_opencode(store, path):
         store.bump_data_version(c)
 
 
-def backfill_devin(store, settings):
+def backfill_devin(store: Any, settings: Any) -> None:
     from .devin import roots, open_db
 
     for name, path in roots(settings):
@@ -229,7 +231,7 @@ def backfill_devin(store, settings):
             store.bump_data_version(c)
 
 
-def backfill_attribution(store, settings):
+def backfill_attribution(store: Any, settings: Any) -> None:
     """One-time session/project/agent_kind attribution for pre-migration events."""
     with store.connect() as c:
         if store.state(c, 'backfill_v2'):

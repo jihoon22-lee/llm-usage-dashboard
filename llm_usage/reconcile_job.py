@@ -10,6 +10,8 @@ and writes the result as JSON on stdout. The settings travel on stdin because th
 secrets that must not appear in a process list.
 """
 
+from typing import Any
+
 import json
 import os
 from pathlib import Path
@@ -31,7 +33,15 @@ class ReconcileFailed(RuntimeError):
     check's own error type, a timeout, or how the process ended; never a path or message."""
 
 
-def run_reconcile(database, settings, *, timeout=TIMEOUT, ping=None, poll=POLL_SECONDS, command=None):
+def run_reconcile(
+    database: Any,
+    settings: Any,
+    *,
+    timeout: Any = TIMEOUT,
+    ping: Any = None,
+    poll: Any = POLL_SECONDS,
+    command: Any = None,
+) -> Any:
     """reconcile(database, settings) in a child process; returns its result.
 
     ping() is called about every `poll` seconds while the child runs. A child still
@@ -47,7 +57,7 @@ def run_reconcile(database, settings, *, timeout=TIMEOUT, ping=None, poll=POLL_S
         env={k: v for k, v in os.environ.items() if k not in SYSTEMD_KEYS},
     )
     deadline = time.monotonic() + timeout
-    data = payload
+    data: bytes | None = payload
     try:
         while True:
             try:
@@ -77,7 +87,7 @@ def run_reconcile(database, settings, *, timeout=TIMEOUT, ping=None, poll=POLL_S
     return result
 
 
-def stop(process):
+def stop(process: Any) -> None:
     """End a child that is still running (SIGABRT, then SIGKILL) and close its pipes."""
     if process.poll() is None:
         try:
@@ -91,7 +101,7 @@ def stop(process):
             pipe.close()
 
 
-def exit_text(code):
+def exit_text(code: Any) -> Any:
     if code < 0:
         try:
             return 'signal ' + signal.Signals(-code).name
@@ -100,14 +110,14 @@ def exit_text(code):
     return f'exit {code}'
 
 
-def _decode(out):
+def _decode(out: Any) -> Any:
     try:
         return json.loads(out or b'null')
     except ValueError:
         return None
 
 
-def main():
+def main() -> None:
     import faulthandler
 
     # SIGABRT from the parent (a hang) or a crash prints every thread's stack to stderr,

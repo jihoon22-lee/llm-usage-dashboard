@@ -1,3 +1,4 @@
+from typing import Any
 import json
 import fcntl
 import threading
@@ -6,7 +7,7 @@ import os
 from pathlib import Path
 
 
-def config_path():
+def config_path() -> Any:
     return Path(os.environ.get('LLM_USAGE_CONFIG', Path.home() / '.config/llm-usage/config.json'))
 
 
@@ -28,7 +29,7 @@ LOCAL_KEYS = {
 }
 
 
-def account_names(config):
+def account_names(config: Any) -> Any:
     """Combined user display names for multi-account services (Claude + Antigravity)."""
     cfg = config or {}
     merged = {}
@@ -39,24 +40,24 @@ def account_names(config):
     return merged
 
 
-def local_path(config):
+def local_path(config: Any) -> Any:
     return Path(config['database']).parent / 'local.json'
 
 
-def ended_routes(config):
+def ended_routes(config: Any) -> Any:
     """Subscriptions the user marked as ended: no quota polling, folded quota cards."""
     ended = (config or {}).get('ended_subscriptions')
     return {route for route in ended if isinstance(route, str)} if isinstance(ended, dict) else set()
 
 
-def _read_json(path):
+def _read_json(path: Any) -> Any:
     try:
         return json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return {}
 
 
-def with_local(data):
+def with_local(data: Any) -> dict[str, Any]:
     """Overlay the web-edited keys stored in local.json on a config mapping."""
     if data.get('database'):
         recover_import(local_path(data))
@@ -66,7 +67,7 @@ def with_local(data):
     return {**data, **{key: local[key] for key in LOCAL_KEYS if key in local}}
 
 
-def local_problem(data):
+def local_problem(data: Any) -> Any:
     """Why local.json cannot be used (the error's type), or None. Reading falls back to
     the base settings then, which must be said: alerts, prices and ended subscriptions
     set in the web UI stop applying. A missing file is not a problem."""
@@ -81,14 +82,14 @@ def local_problem(data):
     return None if isinstance(value, dict) else 'NotAnObject'
 
 
-def settings():
+def settings() -> Any:
     return with_local(json.loads(config_path().read_text()))
 
 
 _local_lock = threading.RLock()
 
 
-def update_local(patch, config, *, pricing=None):
+def update_local(patch: Any, config: Any, *, pricing: Any = None) -> Any:
     """Commit a mapping or a current-config -> patch callable before publishing it.
 
     The stable sidecar inode serializes processes across atomic local.json replaces.
@@ -121,15 +122,16 @@ def update_local(patch, config, *, pricing=None):
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def recover_import(local):
+def recover_import(local: Any) -> None:
     """Finish recovery after an interrupted two-file restore before serving settings."""
     if local.with_name('.restore-pending').is_dir():
-        with local.with_name('pricing.lock').open('a+b') as lock:
+        fd = os.open(local.with_name('pricing.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(fd, 'a+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             _finish_import(local)
 
 
-def _finish_import(local):
+def _finish_import(local: Any) -> None:
     # The pricing writer lock protects both publication and recovery. Moving
     # local.json out of the journal is the commit point.
     pending = local.with_name('.restore-pending')
@@ -146,7 +148,7 @@ def _finish_import(local):
         os.replace(pending, Path(temp) / 'finished')
 
 
-def _publish_bundle(local, settings, prices):
+def _publish_bundle(local: Any, settings: Any, prices: Any) -> None:
     """Publish staged files under both writer locks, preserving the old pair on failure."""
     pricing = local.with_name('pricing.json')
     pending = local.with_name('.restore-pending')
@@ -169,7 +171,7 @@ def _publish_bundle(local, settings, prices):
             _finish_import(local)
 
 
-def atomic_json(path, data):
+def atomic_json(path: Any, data: Any) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent)

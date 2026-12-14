@@ -25,6 +25,8 @@
    in release mode a failed check rolls back to the previous release
 """
 
+from typing import Any
+
 import argparse
 from contextlib import closing
 import io
@@ -55,7 +57,7 @@ UV_VERSION = '0.12.23'
 ENVIRONMENT_MARKER = 'ENVIRONMENT'
 
 
-def run(*args, check=True, capture=False):
+def run(*args: Any, check: bool = True, capture: bool = False) -> Any:
     return subprocess.run(
         args,
         cwd=PROJECT,
@@ -66,17 +68,17 @@ def run(*args, check=True, capture=False):
     )
 
 
-def unit(name, prop):
+def unit(name: Any, prop: Any) -> Any:
     return run('systemctl', 'show', name, '-p', prop, '--value', capture=True).stdout.strip()
 
 
-def started(name):
+def started(name: Any) -> Any:
     """Monotonic start time of the unit's current activation, in microseconds."""
     value = unit(name, 'ActiveEnterTimestampMonotonic')
     return int(value) if value.isdigit() else 0
 
 
-def deployment_database():
+def deployment_database() -> Any:
     """Resolve the two installed services' config before changing a release link.
 
     Never evaluate systemd environment text as shell code. EnvironmentFile-based
@@ -116,7 +118,7 @@ def deployment_database():
         ) from None
 
 
-def heartbeat(database):
+def heartbeat(database: Any) -> Any:
     try:
         with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as c:
             row = c.execute("SELECT data FROM state WHERE key='collector'").fetchone()
@@ -125,7 +127,7 @@ def heartbeat(database):
         return 0
 
 
-def wait(predicate, seconds):
+def wait(predicate: Any, seconds: Any) -> bool:
     deadline = time.time() + seconds
     while time.time() < deadline:
         if predicate():
@@ -134,7 +136,7 @@ def wait(predicate, seconds):
     return False
 
 
-def healthy():
+def healthy() -> Any:
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
             'http://127.0.0.1:8766/healthz', timeout=2
@@ -147,7 +149,7 @@ def healthy():
 # ---- releases -------------------------------------------------------------
 
 
-def build_frontend(release):
+def build_frontend(release: Any) -> None:
     """Build the React/Vite bundle into release/llm_usage/web/dist and discard node_modules."""
     frontend = release / 'frontend'
     if not (frontend / 'package.json').is_file():
@@ -163,7 +165,7 @@ def build_frontend(release):
         raise RuntimeError('프론트엔드 빌드 산출물(llm_usage/web/dist/index.html)이 생성되지 않았습니다.')
 
 
-def build_release(commit, root=RELEASE_ROOT, *, frontend=False):
+def build_release(commit: Any, root: Any = RELEASE_ROOT, *, frontend: bool = False) -> Any:
     """Export a commit's tracked files into releases/<commit> once; returns the folder."""
     releases = root / 'releases'
     target = releases / commit
@@ -186,12 +188,14 @@ def build_release(commit, root=RELEASE_ROOT, *, frontend=False):
     return target
 
 
-def base_python():
+def base_python() -> Any:
     """The interpreter this checkout's .venv was made from; release environments use it too."""
     return os.path.realpath(PROJECT / '.venv/bin/python')
 
 
-def prepare_environment(release, python=None, uv=('uvx', '--from', f'uv=={UV_VERSION}', 'uv')):
+def prepare_environment(
+    release: Any, python: Any = None, uv: Any = ('uvx', '--from', f'uv=={UV_VERSION}', 'uv')
+) -> None:
     """Give a release its own .venv from its own uv.lock (no dev group), once.
 
     A virtual environment records absolute paths, so it is made in the release's final
@@ -231,7 +235,7 @@ def prepare_environment(release, python=None, uv=('uvx', '--from', f'uv=={UV_VER
     os.replace(marker, release / ENVIRONMENT_MARKER)
 
 
-def environment(release):
+def environment(release: Any) -> None:
     """prepare_environment for the deployer: a failure stops before any service change."""
     try:
         prepare_environment(release)
@@ -242,12 +246,12 @@ def environment(release):
         )
 
 
-def current_release(root=RELEASE_ROOT):
+def current_release(root: Any = RELEASE_ROOT) -> Any:
     link = root / 'current'
     return Path(os.readlink(link)) if link.is_symlink() else None
 
 
-def switch(target, root=RELEASE_ROOT):
+def switch(target: Any, root: Any = RELEASE_ROOT) -> None:
     """Point root/current at target atomically."""
     link = root / 'current'
     staging = root / 'current.new'
@@ -257,12 +261,12 @@ def switch(target, root=RELEASE_ROOT):
     os.replace(staging, link)
 
 
-def record_health(target, status, root=RELEASE_ROOT):
+def record_health(target: Any, status: Any, root: Any = RELEASE_ROOT) -> None:
     with (root / 'history').open('a') as handle:
         handle.write(f'{int(time.time())} {target.name} {status}\n')
 
 
-def running_release(target, database):
+def running_release(target: Any, database: Any) -> Any:
     # Seed an upgraded installation from the actual running units. Legacy link
     # history also includes failed starts and --prepare, so cannot establish health.
     for name in ('llm-usage.service', 'llm-usage-collector.service'):
@@ -277,7 +281,7 @@ def running_release(target, database):
     return healthy() and 0 <= time.time() - heartbeat(database) <= 180
 
 
-def previous_release(root=RELEASE_ROOT):
+def previous_release(root: Any = RELEASE_ROOT) -> Any:
     """The release that was current before the present one, if it still exists."""
     current = current_release(root)
     try:
@@ -301,7 +305,7 @@ def previous_release(root=RELEASE_ROOT):
     return None
 
 
-def prune(root=RELEASE_ROOT, keep=KEEP):
+def prune(root: Any = RELEASE_ROOT, keep: Any = KEEP) -> None:
     """Keep the newest releases plus the current and previous ones."""
     releases = sorted(
         (p for p in (root / 'releases').glob('*') if p.is_dir() and not p.name.startswith('.')),
@@ -314,17 +318,17 @@ def prune(root=RELEASE_ROOT, keep=KEEP):
             shutil.rmtree(old)
 
 
-def release_mode(root=RELEASE_ROOT):
+def release_mode(root: Any = RELEASE_ROOT) -> bool:
     return unit('llm-usage.service', 'WorkingDirectory') == str(root / 'current')
 
 
-def unit_program(name):
+def unit_program(name: Any) -> Any:
     """The program a unit starts, from `systemctl show -p ExecStart` (`{ path=... ; argv[]=... }`)."""
     found = re.search(r'\bpath=(\S+)', unit(name, 'ExecStart'))
     return found[1] if found else ''
 
 
-def release_environment_mode(root=RELEASE_ROOT):
+def release_environment_mode(root: Any = RELEASE_ROOT) -> Any:
     """Both units start their program from current/.venv (packaging/system_update.py --release)."""
     prefix = str(root / 'current/.venv/bin') + '/'
     return all(unit_program(name).startswith(prefix) for name in ('llm-usage.service', 'llm-usage-collector.service'))
@@ -333,7 +337,7 @@ def release_environment_mode(root=RELEASE_ROOT):
 # ---- deployment -----------------------------------------------------------
 
 
-def restart(before_web, before_collector, database):
+def restart(before_web: Any, before_collector: Any, database: Any) -> Any:
     if run('sudo', '-n', 'systemctl', 'restart', 'llm-usage.service', check=False, capture=True).returncode != 0:
         return 'denied'
     if not wait(healthy, 60):
@@ -347,14 +351,14 @@ def restart(before_web, before_collector, database):
     return None if wait(lambda: heartbeat(database) > mark, 180) else 'no heartbeat'
 
 
-def tree_checks():
+def tree_checks() -> None:
     if run('git', 'rev-parse', '--abbrev-ref', 'HEAD', capture=True).stdout.strip() != 'main':
         sys.exit('main 체크아웃에서만 배포합니다.')
     if run('git', 'status', '--porcelain', capture=True).stdout.strip():
         sys.exit('커밋되지 않은 변경이 있습니다.')
 
 
-def code_checks(python):
+def code_checks(python: Any) -> None:
     """The JavaScript/TypeScript checks and the unit tests, run from this clean checkout with `python`."""
     run('node', '--check', str(PROJECT / 'llm_usage/web/sw.js'))
     frontend = PROJECT / 'frontend'
@@ -366,7 +370,7 @@ def code_checks(python):
     run(python, '-m', 'unittest', 'discover', '-s', 'tests', '-q')
 
 
-def checks():
+def checks() -> None:
     tree_checks()
     frontend = PROJECT / 'frontend'
     if (frontend / 'package.json').is_file():
@@ -389,7 +393,7 @@ def checks():
             os.replace(index, dist / 'index.html')
 
 
-def deploy_release(target, rollback_to, label, database):
+def deploy_release(target: Any, rollback_to: Any, label: Any, database: Any) -> Any:
     before = (started('llm-usage.service'), started('llm-usage-collector.service'))
     if rollback_to is not None and running_release(rollback_to, database):
         record_health(rollback_to, 'healthy')
@@ -422,7 +426,7 @@ def deploy_release(target, rollback_to, label, database):
     sys.exit(f'배포 확인 실패({problem}): 이전 릴리스 {rollback_to.name[:12]}로 되돌렸습니다.')
 
 
-def smoke_origin(value):
+def smoke_origin(value: Any) -> Any:
     """Validate a live target before checks or service mutations; stdlib only."""
     try:
         if (
@@ -461,7 +465,7 @@ def smoke_origin(value):
         ) from None
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         '--smoke', action='store_true', help='Also run tests/browser_smoke.py against the private origin'

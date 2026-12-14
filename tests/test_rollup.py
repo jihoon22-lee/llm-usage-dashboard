@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import random
+import shutil
 import tempfile
 import unittest
 
@@ -29,17 +30,17 @@ def fresh_rollup(c):
 
 
 class RollupTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name) / 'usage.db'
-        self.store = Store(self.path)
+    @classmethod
+    def setUpClass(cls):
+        cls._seed_tmp = tempfile.TemporaryDirectory()
+        cls._seed_path = Path(cls._seed_tmp.name) / 'seed.db'
+        store = Store(cls._seed_path)
         rng = random.Random(7)
-        with self.store.connect() as c:
+        with store.connect() as c:
             for i in range(1500):
                 ts = NOW - rng.uniform(0, 40 * 86400)
                 route = rng.choice(['codex', 'claude-code', 'devin', 'antigravity'])
-                self.store.event(
+                store.event(
                     c,
                     f'e{i}',
                     ts,
@@ -56,7 +57,7 @@ class RollupTests(unittest.TestCase):
                 )
             # Streaming maxima (update), attribution backfill (update), removals (delete).
             for i in range(0, 1500, 7):
-                self.store.event(c, f'e{i}', 0, 'OpenAI', 'codex', 'm1', {k: 9000 for k in TOKENS})
+                store.event(c, f'e{i}', 0, 'OpenAI', 'codex', 'm1', {k: 9000 for k in TOKENS})
             c.execute("UPDATE events SET project='p9',session='s9' WHERE project IS NULL AND id LIKE 'e1%'")
             c.execute("DELETE FROM events WHERE id LIKE 'e2%'")
             # Account attribution moves events between accounts (update).
@@ -71,6 +72,19 @@ class RollupTests(unittest.TestCase):
                 "INSERT OR REPLACE INTO events (id,ts,provider,route,model,uncached_input,cached_input,output,cache_creation,reasoning) "
                 "SELECT id,ts+7200,provider,'antigravity',model,1,2,3,4,0 FROM events WHERE id LIKE 'e3%'"
             )
+        with store.connect() as c:
+            c.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._seed_tmp.cleanup()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'usage.db'
+        shutil.copy2(self._seed_path, self.path)
+        self.store = Store(self.path)
 
     def test_triggers_keep_the_rollup_equal_to_a_fresh_aggregation(self):
         with self.store.connect() as c:

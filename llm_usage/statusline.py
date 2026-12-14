@@ -4,7 +4,9 @@ The original command receives exactly the original input; its output and exit
 status are preserved. This file intentionally depends only on Python stdlib.
 """
 
-from contextlib import closing
+from typing import Any
+
+from contextlib import closing, suppress
 import argparse
 import hashlib
 import sqlite3
@@ -21,7 +23,7 @@ import time
 HOOK_VERSION = 1
 
 
-def sanitize(route, data):
+def sanitize(route: Any, data: Any) -> dict[str, Any]:
     key = 'rate_limits' if route == 'claude-code' else 'quota'
     fields = (
         ('used_percentage', 'resets_at')
@@ -35,9 +37,9 @@ def sanitize(route, data):
         safe = {}
         for field in fields:
             value = row.get(field)
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-                safe[field] = value
-            elif field == 'reset_time' and isinstance(value, str) and re.fullmatch(r'[0-9TZ:+. -]{10,40}', value):
+            if (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)) or (
+                field == 'reset_time' and isinstance(value, str) and re.fullmatch(r'[0-9TZ:+. -]{10,40}', value)
+            ):
                 safe[field] = value
         if safe:
             result[bucket] = safe
@@ -48,7 +50,7 @@ TOKEN_FIELDS = ('total_input_tokens', 'total_output_tokens', 'context_window_siz
 CURRENT_FIELDS = ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
 
 
-def token_fields(value, fields):
+def token_fields(value: Any, fields: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
     return {
@@ -58,7 +60,7 @@ def token_fields(value, fields):
     }
 
 
-def field_state(data, key):
+def field_state(data: Any, key: Any) -> Any:
     return (
         'missing'
         if key not in data
@@ -70,7 +72,7 @@ def field_state(data, key):
     )
 
 
-def token_observation(data):
+def token_observation(data: Any) -> dict[str, Any]:
     """Context counters are observations, not yet validated billable usage."""
     session = data.get('conversation_id') or data.get('session_id')
     session = hashlib.sha256(session.encode()).hexdigest() if isinstance(session, str) and session else None
@@ -94,7 +96,7 @@ def token_observation(data):
     )
 
 
-def validate_observation(value):
+def validate_observation(value: Any) -> Any:
     """Reapply the allowlist on import; never trust an inbox's arbitrary JSON."""
     if not isinstance(value, dict):
         raise ValueError('invalid observation')
@@ -113,11 +115,11 @@ def validate_observation(value):
     return clean
 
 
-def observation_key(value):
+def observation_key(value: Any) -> Any:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def record_tokens(directory, data, checked):
+def record_tokens(directory: Any, data: Any, checked: Any) -> None:
     value = token_observation(data)
     path = directory / 'antigravity-tokens.db'
     # SQLite serializes concurrent TUI callbacks on Windows and WSL. No raw stdin.
@@ -135,7 +137,7 @@ def record_tokens(directory, data, checked):
         c.execute('DELETE FROM observations WHERE last_seen<?', (checked - 30 * 86400,))
 
 
-def claude_target(environ=None):
+def claude_target(environ: Any = None) -> Any:
     """(inbox file name, hashed account) for the Claude config home this process uses.
 
     The default home keeps claude-code.json; another CLAUDE_CONFIG_DIR home writes its
@@ -145,7 +147,7 @@ def claude_target(environ=None):
         try:
             from .claudehook import config_home, native_account
         except ImportError:
-            from claudehook import config_home, native_account
+            from claudehook import config_home, native_account  # type: ignore[no-redef]
     except ImportError:
         # An older install without the hook module: unidentified, default name only.
         return ('claude-code.json', None) if not environ.get('CLAUDE_CONFIG_DIR') else (None, None)
@@ -156,7 +158,7 @@ def claude_target(environ=None):
     return f'claude-code@{tag}.json', native_account(account_file)
 
 
-def antigravity_target(directory, environ=None):
+def antigravity_target(directory: Any, environ: Any = None) -> tuple[Any, Any]:
     """(inbox file name, hashed account) for the Antigravity home this process uses.
 
     The default home keeps antigravity.json; an alternate ANTIGRAVITY_HOME or a
@@ -194,7 +196,7 @@ def antigravity_target(directory, environ=None):
     return f'antigravity@{tag}.json', account
 
 
-def main():
+def main() -> Any:
     parser = argparse.ArgumentParser()
     parser.add_argument('--route', choices=['claude-code', 'antigravity'], required=True)
     parser.add_argument('--directory', required=True)
@@ -219,18 +221,16 @@ def main():
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
-    except Exception:
-        pass  # A collector failure must never alter the coding tool's display.
+    except Exception:  # noqa: S110 — collector failure must never alter coding tool display
+        pass
     if args.route == 'antigravity':
-        try:
+        with suppress(Exception):  # Quota capture and original display remain independent.
             record_tokens(directory, json.loads(raw), time.time())
-        except Exception:
-            pass  # Quota capture and the original display remain independent.
     try:
         command = json.loads((directory / (args.route + '-original.json')).read_text()).get('command')
     except (OSError, ValueError, AttributeError):
         command = None  # Broken wiring must not break the tool's display.
-    code = subprocess.run(command, shell=True, input=raw).returncode if command else 0
+    code = subprocess.run(command, shell=True, input=raw).returncode if command else 0  # noqa: S602
     # Opt-in quota summary written by the collector; a missing or old file adds nothing.
     try:
         summary = directory / 'summary.txt'

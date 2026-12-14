@@ -6,6 +6,8 @@ a status page that cannot be read is not a failure of the dashboard's own collec
 so it raises no action-needed state, doctor finding or notification. A value that was
 not received is stored as missing, never as operational."""
 
+from typing import Any
+
 from concurrent.futures import ThreadPoolExecutor
 import json
 import socket
@@ -51,13 +53,13 @@ TEXT_LIMIT = 200
 class StatusFetchError(Exception):
     """Carries only an error type ("HTTP 503", "timeout"), never a response body."""
 
-    def __init__(self, kind, retry_after=0):
+    def __init__(self, kind: Any, retry_after: Any = 0) -> None:
         super().__init__(kind)
         self.kind = kind
         self.retry_after = retry_delay(retry_after, time.time()) if retry_after else 0
 
 
-def _user_agent():
+def _user_agent() -> Any:
     try:
         from importlib.metadata import version
 
@@ -66,13 +68,15 @@ def _user_agent():
         return 'llm-usage'
 
 
-def fetch(url, opener=None, timeout=TIMEOUT):
+def fetch(url: Any, opener: Any = None, timeout: Any = TIMEOUT) -> Any:
     """One plain GET of a fixed HTTPS status page: no cookies, no auth, no redirects,
     at most MAX_BYTES, a JSON object or a StatusFetchError."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != SCHEME or parts.hostname not in ALLOWED_HOSTS:
         raise StatusFetchError('invalid destination')
-    request = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': _user_agent()})
+    request = urllib.request.Request(  # noqa: S310 — scheme and host allowlisted above
+        url, headers={'Accept': 'application/json', 'User-Agent': _user_agent()}
+    )
     opener = opener or urllib.request.build_opener(NoRedirect)
     deadline = time.monotonic() + timeout
     try:
@@ -99,7 +103,7 @@ def fetch(url, opener=None, timeout=TIMEOUT):
         exc.close()
         kind = f'HTTP {code} (redirect refused)' if 300 <= code < 400 else f'HTTP {code}'
         raise StatusFetchError(kind, retry_after) from None
-    except (TimeoutError, socket.timeout):
+    except TimeoutError:
         raise StatusFetchError('timeout') from None
     except urllib.error.URLError as exc:
         kind = 'timeout' if isinstance(exc.reason, (TimeoutError, socket.timeout)) else 'network error'
@@ -115,11 +119,11 @@ def fetch(url, opener=None, timeout=TIMEOUT):
     return data
 
 
-def _text(value):
+def _text(value: Any) -> Any:
     return (value.strip()[:TEXT_LIMIT] or None) if isinstance(value, str) else None
 
 
-def _worse(a, b):
+def _worse(a: Any, b: Any) -> Any:
     """The worse of two component statuses; an unrecognised one counts as missing."""
     if a not in SEVERITY:
         return b if b in SEVERITY else None
@@ -128,7 +132,7 @@ def _worse(a, b):
     return a if SEVERITY[a] >= SEVERITY[b] else b
 
 
-def summarize(route, data):
+def summarize(route: Any, data: Any) -> dict[str, Any]:
     """The parts of a summary that matter here. Every key may be missing."""
     status = data.get('status') if isinstance(data.get('status'), dict) else {}
     indicator = status.get('indicator') if status.get('indicator') in INDICATORS else None
@@ -177,7 +181,7 @@ def summarize(route, data):
     )
 
 
-def display_state(entry, now):
+def display_state(entry: Any, now: Any) -> str:
     """normal / degraded / outage / maintenance / unknown. A failed, missing or stale
     (no success within STALE_AFTER) result is unknown, never normal."""
     if not isinstance(entry, dict) or entry.get('error'):
@@ -199,13 +203,13 @@ def display_state(entry, now):
     return 'unknown'
 
 
-def _read(store):
+def _read(store: Any) -> Any:
     with store.connect() as c:
         value = store.state(c, STATE_KEY, {})
     return value if isinstance(value, dict) else {}
 
 
-def _check(route, url, previous, opener):
+def _check(route: Any, url: Any, previous: Any, opener: Any) -> Any:
     """One page; never raises. Returns the entry to store."""
     entry = dict(previous) if isinstance(previous, dict) else {}
     entry['provider'] = PAGES[route][0]
@@ -228,7 +232,7 @@ def _check(route, url, previous, opener):
     return entry
 
 
-def poll(store, settings, opener=None):
+def poll(store: Any, settings: Any, opener: Any = None) -> None:
     """Called from the collector's cycle. Never raises. `provider_status: false` turns the
     fetch off and removes the stored value."""
     try:
@@ -258,7 +262,7 @@ def poll(store, settings, opener=None):
         log_exception('provider status', exc)
 
 
-def payload(store, config, now=None):
+def payload(store: Any, config: Any, now: Any = None) -> dict[str, Any]:
     """The read-only `/api/collection` field. Reads the stored value only; never fetches."""
     now = time.time() if now is None else now
     if (config or {}).get('provider_status') is False:

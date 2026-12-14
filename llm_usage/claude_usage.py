@@ -72,7 +72,7 @@ def call_split(usage, total):
         complete &= (
             raw_five is not None
             and raw_hour is not None
-            and (raw_total is None or type(raw_total) is int and raw_total == call_five + call_hour)
+            and (raw_total is None or (type(raw_total) is int and raw_total == call_five + call_hour))
         )
         five += call_five
         hour += call_hour

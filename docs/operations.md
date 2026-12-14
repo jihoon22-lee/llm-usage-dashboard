@@ -55,7 +55,7 @@ system_update.py는 릴리스와 환경 파일이 있는지만 확인하며 릴�
 ```bash
 git fetch origin --tags
 git switch main
-git merge --ff-only v0.16.7
+git merge --ff-only v0.16.8
 .venv/bin/python packaging/deploy.py
 ```
 
@@ -79,6 +79,10 @@ rollback은 릴리스 환경에서 이전 릴리스를 그 환경과 함께 다�
 
 브라우저 smoke는 배포 이후 별도 검사이므로 실패가 자동 rollback으로 연결되지 않습니다. 배포 확인에 실패해 이전 릴리스로 복귀할 때는 배포기가 복귀 재시작도 같은 health·heartbeat로 확인하고, 확인되지 않으면 그 사실을 알리고 끝납니다. 그 경우 서비스 상태를 직접 확인해야 합니다.
 공개 CI/릴리스는 운영 자동 배포가 아닙니다. [기여 안내](../CONTRIBUTING.md)의 합성 검사와 실제 사설 인증을 구분합니다.
+
+## 0.16.8 업데이트
+
+0.16.7에서 업데이트하면 첫 기동 때 DB 스키마가 6에서 7로 자동 올라가며 `events(project, ts)` 복합 인덱스를 생성합니다(기존 데이터 변환·삭제 없음). 런타임 의존성은 같고 개발 의존성만 `filelock>=4.3.0`으로 갱신되었으며, 릴리스 배포기(`packaging/deploy.py`)가 새 프런트엔드 번들(초기 엔트리 청크 분리)을 자동 빌드합니다. 롤백 시 0.16.7 코드도 추가 인덱스가 있는 DB를 그대로 읽을 수 있으나, `schema_version` 차이가 `doctor` 경고로 표시될 수 있으므로 필요 시 기존 일일 백업 시점을 확인해 두세요.
 
 ## 0.16.7 업데이트
 

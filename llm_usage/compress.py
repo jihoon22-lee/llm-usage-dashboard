@@ -1,5 +1,7 @@
 """HTTP response compression (zstd preferred, gzip fallback) and weak ETag support."""
 
+from typing import Any
+
 import gzip
 import hashlib
 
@@ -23,7 +25,7 @@ COMPRESSIBLE_TYPES = frozenset(
 )
 
 
-def parse_accept_encoding(header):
+def parse_accept_encoding(header: Any) -> Any:
     """Return {encoding: q_value} for an Accept-Encoding header."""
     prefs = {}
     if not header:
@@ -44,7 +46,7 @@ def parse_accept_encoding(header):
     return prefs
 
 
-def choose_encoding(header):
+def choose_encoding(header: Any) -> Any:
     """Choose 'zstd' or 'gzip' according to Accept-Encoding, preferring zstd on ties."""
     prefs = parse_accept_encoding(header)
     if not prefs:
@@ -64,7 +66,7 @@ def choose_encoding(header):
     return candidates[0][2]
 
 
-def compress_bytes(data, encoding):
+def compress_bytes(data: Any, encoding: Any) -> Any:
     if encoding == 'zstd':
         return _zstd.compress(data, level=3)
     if encoding == 'gzip':
@@ -72,14 +74,14 @@ def compress_bytes(data, encoding):
     raise ValueError(f'unsupported encoding: {encoding}')
 
 
-def _append_vary(response, value):
+def _append_vary(response: Any, value: Any) -> None:
     existing = [v.strip() for v in (response.headers.get('Vary') or '').split(',') if v.strip()]
     if not any(v.lower() == value.lower() for v in existing):
         existing.append(value)
         response.headers['Vary'] = ', '.join(existing)
 
 
-def apply_etag_and_compression(request, response, *, cacheable=False):
+def apply_etag_and_compression(request: Any, response: Any, *, cacheable: bool = False) -> Any:
     """Apply weak ETag/304 (for cacheable static routes) and zstd/gzip compression."""
     if not (200 <= response.status_code < 300):
         return response

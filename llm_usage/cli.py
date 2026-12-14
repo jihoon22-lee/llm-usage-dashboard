@@ -1,3 +1,4 @@
+from typing import Any
 import argparse
 import json
 import os
@@ -12,20 +13,20 @@ from .config import atomic_json, config_path, settings
 from .store import Store
 
 
-def _windows_path(path):
+def _windows_path(path: Any) -> Any:
     text = str(path)
     match = re.fullmatch(r'/mnt/([a-zA-Z])/(.+)', text)
     if (
         not match
         or any(part in ('.', '..', '') for part in match[2].split('/'))
         or any(ch in text for ch in '\\"%!&|<>^`$')
-        or any(ch.isspace() and ch != ' ' or ord(ch) < 32 or ord(ch) == 127 for ch in text)
+        or any((ch.isspace() and ch != ' ') or ord(ch) < 32 or ord(ch) == 127 for ch in text)
     ):
         raise ValueError('Windows 홈은 안전한 절대 /mnt/<drive>/... 경로여야 합니다.')
     return match[1].upper() + ':\\' + match[2].replace('/', '\\')
 
 
-def windows_homes(values):
+def windows_homes(values: Any) -> Any:
     """Only explicit, existing WSL drive paths with a verified Windows conversion."""
     homes = []
     seen = set()
@@ -49,12 +50,12 @@ def windows_homes(values):
     return homes
 
 
-def windows_hook_command(wrapper, route, directory):
+def windows_hook_command(wrapper: Any, route: Any, directory: Any) -> str:
     # Quotes protect spaces; expansion/control characters are rejected above.
     return f'python "{_windows_path(wrapper)}" --route {route} --directory "{_windows_path(directory)}"'
 
 
-def initialize(selected_windows_homes=None):
+def initialize(selected_windows_homes: Any = None) -> None:
     path = config_path()
     if path.exists():
         return
@@ -75,14 +76,16 @@ def initialize(selected_windows_homes=None):
         ]:
             if (home / rel).exists():
                 sources.append(dict(name=platform + ' ' + rel, route=route, kind='jsonl', path=str(home / rel)))
-        for rel in ('.local/share/opencode/opencode.db', 'AppData/Roaming/opencode/opencode.db'):
-            if (home / rel).exists():
-                sources.append(
-                    dict(name=platform + ' OpenCode', route='opencode-go', kind='opencode', path=str(home / rel))
-                )
-        for rel in ('.local/share/devin/cli/sessions.db', 'AppData/Roaming/devin/cli/sessions.db'):
-            if (home / rel).exists():
-                sources.append(dict(name=platform + ' Devin', route='devin', kind='devin', path=str(home / rel)))
+        sources.extend(
+            dict(name=platform + ' OpenCode', route='opencode-go', kind='opencode', path=str(home / rel))
+            for rel in ('.local/share/opencode/opencode.db', 'AppData/Roaming/opencode/opencode.db')
+            if (home / rel).exists()
+        )
+        sources.extend(
+            dict(name=platform + ' Devin', route='devin', kind='devin', path=str(home / rel))
+            for rel in ('.local/share/devin/cli/sessions.db', 'AppData/Roaming/devin/cli/sessions.db')
+            if (home / rel).exists()
+        )
         inboxes.append(str(home / '.local/share/llm-usage/status'))
     atomic_json(
         path,
@@ -105,7 +108,7 @@ def initialize(selected_windows_homes=None):
 ACCOUNT_HOOK_EVENTS = ('SessionStart', 'UserPromptSubmit', 'Stop')
 
 
-def install_account_hooks(config, script, directory):
+def install_account_hooks(config: Any, script: Any, directory: Any) -> Any:
     """Add the account hook to one Claude settings file next to existing hooks.
 
     Homes that share this file (zerosub CLAUDE_CONFIG_DIR homes link to it) all run
@@ -141,7 +144,7 @@ def install_account_hooks(config, script, directory):
     return changed
 
 
-def install_hooks(selected_windows_homes=None):
+def install_hooks(selected_windows_homes: Any = None) -> None:
     import shlex
     import time
     from . import claudehook, statusline
@@ -187,7 +190,7 @@ def install_hooks(selected_windows_homes=None):
             print(f'상태 표시줄 연결: {config}')
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description='LLM Usage · 개인 구독 한도와 토큰 사용 기록')
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('usage')

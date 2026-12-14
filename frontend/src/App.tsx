@@ -1,48 +1,34 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CodexTaskDrawer, ProjectDrawer, SessionDrawer, ShortcutModal } from './components/Drawers';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header, type ViewId } from './components/Header';
-import { api, getOfflineSince, readMetaRefreshSeconds } from './lib/api';
-import {
-  expiringResources,
-  kstToday,
-  setAntigravityAccounts,
-  setClaudeAccounts,
-  setResidualName,
-  sourceProblems,
-} from './lib/format';
-import {
-  applyTheme,
-  getSavedAccent,
-  getSavedThemeMode,
-  type AccentColor,
-  type ThemeMode,
-} from './lib/theme';
-import type {
-  LimitsResponse,
-  OverviewResponse,
-  ProviderStatusPayload,
-  ReportsResponse,
-  ResourceRow,
-  UsageResponse,
-} from './lib/types';
+import { useDashboardData } from './hooks/useDashboardData';
+import { useTheme } from './hooks/useTheme';
+import { defaultUsageQuery, useUrlState } from './hooks/useUrlState';
+import { getOfflineSince } from './lib/api';
+import { expiringResources, sourceProblems } from './lib/format';
+import type { ResourceRow, SourceRow } from './lib/types';
 import { OverviewView } from './views/OverviewView';
-import { QuotaView } from './views/QuotaView';
 import type { SettingsTab } from './views/SettingsModal';
-import type { UsageQueryState, UsageSubTab } from './views/UsageView';
 
-// Route-level code splitting for heavier secondary views (P2)
+const EMPTY_SOURCES: SourceRow[] = [];
+
+const QuotaView = lazy(() => import('./views/QuotaView').then((m) => ({ default: m.QuotaView })));
 const UsageView = lazy(() => import('./views/UsageView').then((m) => ({ default: m.UsageView })));
 const ReportsView = lazy(() => import('./views/ReportsView').then((m) => ({ default: m.ReportsView })));
 const DiagnosticsView = lazy(() => import('./views/DiagnosticsView').then((m) => ({ default: m.DiagnosticsView })));
 const SettingsModal = lazy(() => import('./views/SettingsModal').then((m) => ({ default: m.SettingsModal })));
-
-const LEGACY_VIEWS: Record<string, ViewId> = {
-  plan: 'quota',
-  analysis: 'usage',
-  insights: 'reports',
-  sources: 'status',
-};
+const SessionDrawer = lazy(() =>
+  import('./components/drawers/SessionDrawer').then((m) => ({ default: m.SessionDrawer }))
+);
+const ProjectDrawer = lazy(() =>
+  import('./components/drawers/ProjectDrawer').then((m) => ({ default: m.ProjectDrawer }))
+);
+const CodexTaskDrawer = lazy(() =>
+  import('./components/drawers/CodexTaskDrawer').then((m) => ({ default: m.CodexTaskDrawer }))
+);
+const ShortcutModal = lazy(() =>
+  import('./components/drawers/ShortcutModal').then((m) => ({ default: m.ShortcutModal }))
+);
 
 const VIEW_LABELS: Record<ViewId, string> = {
   overview: '개요',
@@ -52,67 +38,23 @@ const VIEW_LABELS: Record<ViewId, string> = {
   status: '진단',
 };
 
-const VALID_PERIODS = new Set(['1h', 'today', '7d', '30d', 'all', 'custom']);
-const VALID_GRANS = new Set(['hour', 'day', 'week', 'month']);
-const VALID_GROUPS = new Set(['provider', 'route', 'model', 'project', 'account', 'effort']);
-const VALID_COMPARES = new Set(['', 'previous', 'week', 'month']);
-const VALID_SUBTABS = new Set<UsageSubTab>(['trend', 'projects', 'efficiency', 'codex']);
-
-function defaultUsageQuery(): UsageQueryState {
-  const today = kstToday();
-  return {
-    period: '7d',
-    start: today,
-    end: today,
-    granularity: 'day',
-    group: 'provider',
-    scope: '',
-    compare: '',
-    cumulative: false,
-  };
+interface OverlayState {
+  settingsOpen: boolean;
+  settingsInitialTab: SettingsTab;
+  shortcutsOpen: boolean;
+  selectedSession: string | null;
+  selectedProject: string | null;
+  selectedCodexTask: string | null;
 }
 
-function readViewFromUrl(): ViewId {
-  const params = new URLSearchParams(window.location.search);
-  const raw = params.get('view') || '';
-  if (raw in LEGACY_VIEWS) {
-    const mapped = LEGACY_VIEWS[raw];
-    params.set('view', mapped);
-    window.history.replaceState(null, '', `/?${params.toString()}`);
-    return mapped;
-  }
-  if (raw === 'quota' || raw === 'usage' || raw === 'reports' || raw === 'status' || raw === 'overview') {
-    return raw;
-  }
-  return 'overview';
-}
-
-function readQueryFromUrl(): UsageQueryState {
-  const params = new URLSearchParams(window.location.search);
-  const base = defaultUsageQuery();
-  const period = params.get('period') || base.period;
-  const granularity = params.get('granularity') || base.granularity;
-  const group = params.get('group') || base.group;
-  const compare = params.get('compare') || '';
-  const start = params.get('start') || base.start;
-  const end = params.get('end') || base.end;
-  return {
-    period: VALID_PERIODS.has(period) ? period : base.period,
-    start: /^\d{4}-\d{2}-\d{2}$/.test(start) ? start : base.start,
-    end: /^\d{4}-\d{2}-\d{2}$/.test(end) ? end : base.end,
-    granularity: VALID_GRANS.has(granularity) ? granularity : base.granularity,
-    group: VALID_GROUPS.has(group) ? group : base.group,
-    scope: params.get('scope') || '',
-    compare: VALID_COMPARES.has(compare) ? compare : '',
-    cumulative: params.get('cumulative') === '1',
-  };
-}
-
-function readSubTabFromUrl(): UsageSubTab {
-  const params = new URLSearchParams(window.location.search);
-  const sub = params.get('sub') as UsageSubTab | null;
-  return sub && VALID_SUBTABS.has(sub) ? sub : 'trend';
-}
+const INITIAL_OVERLAYS: OverlayState = {
+  settingsOpen: false,
+  settingsInitialTab: 'general',
+  shortcutsOpen: false,
+  selectedSession: null,
+  selectedProject: null,
+  selectedCodexTask: null,
+};
 
 function ViewFallback() {
   return (
@@ -128,267 +70,29 @@ function ViewFallback() {
 }
 
 export function App() {
-  const [view, setView] = useState<ViewId>(() => readViewFromUrl());
-  const [usageSubTab, setUsageSubTab] = useState<UsageSubTab>(() => readSubTabFromUrl());
+  const { view, setView, usageSubTab, setUsageSubTab, query, setQuery } = useUrlState();
+  const { themeMode, accent, resolvedTheme, toggleTheme, setTheme } = useTheme();
+  const { state, loadCurrentView, handleManualRefresh, syncRefreshSeconds } = useDashboardData(view, query);
   const [efficiencyMonth, setEfficiencyMonth] = useState<string>('current');
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedThemeMode());
-  const [accent, setAccent] = useState<AccentColor>(() => getSavedAccent());
-  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() =>
-    applyTheme(getSavedThemeMode(), getSavedAccent())
+  const [overlays, setOverlays] = useState<OverlayState>(INITIAL_OVERLAYS);
+
+  const patchOverlays = useCallback((patch: Partial<OverlayState>) => {
+    setOverlays((cur) => ({ ...cur, ...patch }));
+  }, []);
+
+  const openSettings = useCallback(
+    (tab: SettingsTab = 'general') => patchOverlays({ settingsInitialTab: tab, settingsOpen: true }),
+    [patchOverlays]
   );
 
-  const [overview, setOverview] = useState<OverviewResponse | null>(null);
-  const [limits, setLimits] = useState<LimitsResponse | null>(null);
-  // Providers' public status pages; never cached offline, so a failed read is simply unknown.
-  const [providerStatus, setProviderStatus] = useState<ProviderStatusPayload | null>(null);
-  const [usage, setUsage] = useState<UsageResponse | null>(null);
-  const [reports, setReports] = useState<ReportsResponse | null>(null);
-  const [reportCalendar, setReportCalendar] = useState<Pick<UsageResponse, 'calendar'> | null>(null);
-  const [usageLoading, setUsageLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [notice, setNotice] = useState('');
-  const [error, setError] = useState('');
+  const hasOpenOverlay =
+    overlays.settingsOpen ||
+    overlays.shortcutsOpen ||
+    Boolean(overlays.selectedSession || overlays.selectedProject || overlays.selectedCodexTask);
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [selectedSession, setSelectedSession] = useState<string | null>(null);
-  const [selectedProject, setSelectedProject] = useState<string | null>(null);
-  const [selectedCodexTask, setSelectedCodexTask] = useState<string | null>(null);
-
-  const [query, setQuery] = useState<UsageQueryState>(() => readQueryFromUrl());
-
-  const abortRef = useRef<AbortController | null>(null);
-  // Counts completed loads: new data clears a view's render error (see ErrorBoundary).
-  const [loads, setLoads] = useState(0);
-  const refreshController = useRef(new AbortController());
-  const refreshCount = useRef(0);
-
-  const showNotice = useCallback((text: string) => {
-    setNotice(text);
-    window.setTimeout(() => setNotice((cur) => (cur === text ? '' : cur)), 4000);
-  }, []);
-
-  // Sync view & usage filter state to URL query parameters (P2)
-  useEffect(() => {
-    const params = new URLSearchParams();
-    if (view !== 'overview') params.set('view', view);
-    if (view === 'usage') {
-      if (query.period !== '7d') params.set('period', query.period);
-      if (query.period === 'custom') {
-        params.set('start', query.start);
-        params.set('end', query.end);
-      }
-      if (query.granularity !== 'day') params.set('granularity', query.granularity);
-      if (query.group !== 'provider') params.set('group', query.group);
-      if (query.scope) params.set('scope', query.scope);
-      if (query.compare) params.set('compare', query.compare);
-      if (query.cumulative) params.set('cumulative', '1');
-      if (usageSubTab !== 'trend') params.set('sub', usageSubTab);
-    }
-    const qs = params.toString();
-    const target = qs ? `/?${qs}` : '/';
-    if (window.location.pathname + window.location.search !== target) {
-      window.history.replaceState(null, '', target);
-    }
-  }, [view, query, usageSubTab]);
-
-  // Apply theme & listen to system color scheme changes
-  useEffect(() => {
-    setResolvedTheme(applyTheme(themeMode, accent));
-    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
-    const onChange = () => {
-      if (themeMode === 'system') setResolvedTheme(applyTheme('system', accent));
-    };
-    mq?.addEventListener?.('change', onChange);
-    return () => mq?.removeEventListener?.('change', onChange);
-  }, [themeMode, accent]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    refreshController.current = controller;
-    return () => controller.abort();
-  }, []);
-
-  const selectView = useCallback((next: ViewId) => {
-    setView(next);
-  }, []);
-
-  const openSettings = useCallback((tab: SettingsTab = 'general') => {
-    setSettingsInitialTab(tab);
-    setSettingsOpen(true);
-  }, []);
-
-  const fetchLimits = useCallback(async (signal?: AbortSignal) => {
-    const data = await api<LimitsResponse>('/api/limits', undefined, { signal });
-    setClaudeAccounts(data.claude_accounts);
-    setAntigravityAccounts(data.antigravity_accounts);
-    setLimits(data);
-    return data;
-  }, []);
-
-  const fetchProviderStatus = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const col = await api<{ provider_status?: ProviderStatusPayload }>('/api/collection', undefined, { signal });
-      setProviderStatus(col.provider_status ?? null);
-    } catch {
-      // Not an error of the dashboard's own collection: shown as 상태 미확인, never as the last value.
-      if (!signal?.aborted) setProviderStatus(null);
-    }
-  }, []);
-
-  const fetchOverview = useCallback(
-    async (signal?: AbortSignal) => {
-      const [ov] = await Promise.all([
-        api<OverviewResponse>('/api/overview', undefined, { signal }),
-        fetchLimits(signal),
-      ]);
-      setOverview(ov);
-    },
-    [fetchLimits]
-  );
-
-  const fetchUsage = useCallback(async (q: UsageQueryState, signal?: AbortSignal) => {
-    setUsageLoading(true);
-    try {
-      const params = new URLSearchParams({
-        period: q.period,
-        granularity: q.granularity,
-        group: q.group,
-        sections: 'all',
-      });
-      if (q.period === 'custom') {
-        params.set('start', q.start);
-        params.set('end', q.end);
-      }
-      if (q.scope) params.set('scope', q.scope);
-      if (q.compare) params.set('compare', q.compare);
-      if (q.cumulative) params.set('cumulative', '1');
-      const data = await api<UsageResponse>(`/api/usage?${params.toString()}`, undefined, { signal });
-      setClaudeAccounts(data.claude_accounts);
-      setAntigravityAccounts(data.antigravity_accounts);
-      setResidualName(data.residual_label);
-      setUsage(data);
-    } finally {
-      setUsageLoading(false);
-    }
-  }, []);
-
-  const fetchReportsOnly = useCallback(async (signal?: AbortSignal) => {
-    const rep = await api<ReportsResponse>('/api/reports', undefined, { signal });
-    setReports(rep);
-    return rep;
-  }, []);
-
-  const fetchReports = useCallback(
-    async (signal?: AbortSignal) => {
-      const [, data] = await Promise.all([
-        fetchReportsOnly(signal),
-        api<Pick<UsageResponse, 'calendar'>>('/api/usage?period=7d&sections=insights', undefined, { signal }),
-      ]);
-      setReportCalendar(data);
-    },
-    [fetchReportsOnly]
-  );
-
-  const loadCurrentView = useCallback(async () => {
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
-    setError('');
-    try {
-      if (view === 'overview') await fetchOverview(ac.signal);
-      else if (view === 'quota' || view === 'status') {
-        void fetchProviderStatus(ac.signal);
-        await fetchLimits(ac.signal);
-      }
-      else if (view === 'usage')
-        await Promise.all([
-          fetchUsage(query, ac.signal),
-          limits ? Promise.resolve() : fetchLimits(ac.signal),
-          reports ? Promise.resolve() : fetchReportsOnly(ac.signal),
-        ]);
-      else if (view === 'reports') await Promise.all([fetchReports(ac.signal), fetchLimits(ac.signal)]);
-      setLoads((n) => n + 1);
-    } catch (e) {
-      if (!ac.signal.aborted) {
-        setError(String((e as Error)?.message || e));
-      }
-    }
-  }, [view, query, fetchOverview, fetchLimits, fetchProviderStatus, fetchUsage, fetchReportsOnly, fetchReports, limits, reports]);
-
-  useEffect(() => {
-    void loadCurrentView();
-    return () => abortRef.current?.abort();
-  }, [view, query]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Auto-refresh interval driven by <meta name="llm-refresh">
-  useEffect(() => {
-    const ms = readMetaRefreshSeconds() * 1000;
-    const id = setInterval(() => {
-      if (document.visibilityState === 'visible') void loadCurrentView();
-    }, ms);
-    return () => clearInterval(id);
-  }, [loadCurrentView]);
-
-  const currentLoader = useRef(loadCurrentView);
-  useEffect(() => { currentLoader.current = loadCurrentView; }, [loadCurrentView]);
-
-  // Manual refresh with /api/collection completion tracking (B-4)
-  const handleManualRefresh = useCallback(
-    async (targets?: string[]) => {
-      const { signal } = refreshController.current;
-      refreshCount.current++;
-      setRefreshing(true);
-      setError('');
-      try {
-        const res = await api<{ accepted?: boolean; request_id?: number }>(
-          '/api/refresh',
-          targets ? { targets } : {},
-          { method: 'POST', signal }
-        );
-        const reqId = res?.request_id ?? 0;
-        if (reqId > 0) {
-          let completed = false;
-          for (let attempt = 0; attempt < 12; attempt++) {
-            await new Promise<void>((resolve) => window.setTimeout(resolve, 1200));
-            if (signal.aborted) return;
-            try {
-              const col = await api<{ completed_id?: number }>('/api/collection', undefined, { signal });
-              if ((col.completed_id ?? 0) >= reqId) {
-                completed = true;
-                break;
-              }
-            } catch {
-              break;
-            }
-          }
-          if (signal.aborted) return;
-          await currentLoader.current();
-          showNotice(completed ? '수집 갱신을 완료했습니다.' : '갱신 요청을 보냈습니다. 백그라운드에서 계속 반영됩니다.');
-        } else {
-          if (signal.aborted) return;
-          await currentLoader.current();
-          showNotice('화면을 새로고침했습니다.');
-        }
-      } catch (e) {
-        if (!signal.aborted) setError(String((e as Error)?.message || e));
-      } finally {
-        refreshCount.current--;
-        if (!signal.aborted && refreshCount.current === 0) setRefreshing(false);
-      }
-    },
-    [showNotice]
-  );
-
-  const handleToggleTheme = useCallback(() => {
-    const next: ThemeMode = resolvedTheme === 'dark' ? 'light' : 'dark';
-    setThemeMode(next);
-  }, [resolvedTheme]);
-
-  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (hasOpenOverlay) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -400,30 +104,32 @@ export function App() {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === '1') selectView('overview');
-      else if (e.key === '2') selectView('quota');
-      else if (e.key === '3') selectView('usage');
-      else if (e.key === '4') selectView('reports');
-      else if (e.key === '5') selectView('status');
+      if (e.key === '1') setView('overview');
+      else if (e.key === '2') setView('quota');
+      else if (e.key === '3') setView('usage');
+      else if (e.key === '4') setView('reports');
+      else if (e.key === '5') setView('status');
       else if (e.key === ',') openSettings('general');
-      else if (e.key === '?') setShortcutsOpen(true);
+      else if (e.key === '?') patchOverlays({ shortcutsOpen: true });
       else if (e.key === 'r') void handleManualRefresh();
-      else if (e.key === 't') handleToggleTheme();
+      else if (e.key === 't') toggleTheme();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectView, openSettings, handleManualRefresh, handleToggleTheme]);
+  }, [hasOpenOverlay, setView, openSettings, patchOverlays, handleManualRefresh, toggleTheme]);
 
+  const { overview, limits, providerStatus, usage, reports, reportCalendar, usageLoading, refreshing, notice, error, loads } =
+    state;
   const currentStats = view === 'usage' && usage ? usage : limits;
   const offlineSince = getOfflineSince(
     limits,
     view === 'overview' ? overview : null,
     view === 'usage' ? usage : null,
     view === 'reports' || (view === 'usage' && usageSubTab === 'efficiency') ? reports : null,
-    view === 'reports' ? reportCalendar : null,
+    view === 'reports' ? reportCalendar : null
   );
   const collectedAt = currentStats?.collected_at ?? overview?.collected_at ?? null;
-  const allSources = currentStats?.sources || [];
+  const allSources = currentStats?.sources ?? EMPTY_SOURCES;
   const problems = sourceProblems(allSources);
 
   const expiringCount = useMemo(() => {
@@ -438,7 +144,7 @@ export function App() {
     <div className="min-h-screen flex flex-col">
       <Header
         view={view}
-        onSelectView={selectView}
+        onSelectView={setView}
         collectedAt={collectedAt}
         offlineSince={offlineSince}
         refreshing={refreshing}
@@ -446,10 +152,10 @@ export function App() {
         problemCount={problems.action.length}
         expiringCount={expiringCount}
         onOpenSettings={() => openSettings('general')}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenShortcuts={() => patchOverlays({ shortcutsOpen: true })}
         resolvedTheme={resolvedTheme}
         themeMode={themeMode}
-        onToggleTheme={handleToggleTheme}
+        onToggleTheme={toggleTheme}
       />
 
       <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 pt-5 pb-20 sm:px-6 sm:pb-8">
@@ -479,28 +185,30 @@ export function App() {
             <OverviewView
               overview={overview}
               limits={limits}
-              onOpenQuota={() => selectView('quota')}
+              onOpenQuota={() => setView('quota')}
               onOpenUsageScope={(scope) => {
                 setQuery((q) => ({ ...q, scope, period: '30d', granularity: 'day' }));
                 setUsageSubTab('trend');
-                selectView('usage');
+                setView('usage');
               }}
-              onOpenProject={setSelectedProject}
+              onOpenProject={(name) => patchOverlays({ selectedProject: name })}
               onOpenEfficiency={(monthKey) => {
                 if (monthKey) setEfficiencyMonth(monthKey);
                 setUsageSubTab('efficiency');
-                selectView('usage');
+                setView('usage');
               }}
               onOpenDay={(isoDay) => {
                 setQuery((q) => ({ ...q, period: 'custom', start: isoDay, end: isoDay, granularity: 'hour' }));
                 setUsageSubTab('trend');
-                selectView('usage');
+                setView('usage');
               }}
             />
           )}
 
           {view === 'quota' && (
-            <QuotaView limits={limits} providerStatus={providerStatus} onReload={() => void loadCurrentView()} />
+            <Suspense fallback={<ViewFallback />}>
+              <QuotaView limits={limits} providerStatus={providerStatus} onReload={() => void loadCurrentView()} />
+            </Suspense>
           )}
 
           {view === 'usage' && (
@@ -515,9 +223,9 @@ export function App() {
                 onChangeQuery={(patch) => setQuery((prev) => ({ ...prev, ...patch }))}
                 onResetQuery={() => setQuery(defaultUsageQuery())}
                 onChangeSubTab={setUsageSubTab}
-                onOpenSession={setSelectedSession}
-                onOpenProject={setSelectedProject}
-                onOpenCodexTask={setSelectedCodexTask}
+                onOpenSession={(id) => patchOverlays({ selectedSession: id })}
+                onOpenProject={(name) => patchOverlays({ selectedProject: name })}
+                onOpenCodexTask={(key) => patchOverlays({ selectedCodexTask: key })}
                 onOpenPricingSettings={() => openSettings('pricing')}
               />
             </Suspense>
@@ -541,38 +249,60 @@ export function App() {
         </ErrorBoundary>
       </main>
 
-      <ErrorBoundary label="세션 상세" resetKey={selectedSession} floating>
-        <SessionDrawer sessionId={selectedSession} onClose={() => setSelectedSession(null)} />
-      </ErrorBoundary>
-      <ErrorBoundary label="프로젝트 상세" resetKey={selectedProject} floating>
-        <ProjectDrawer
-          projectName={selectedProject}
-          onClose={() => setSelectedProject(null)}
-          onSelectSession={setSelectedSession}
-        />
-      </ErrorBoundary>
-      <ErrorBoundary label="Codex 작업 상세" resetKey={selectedCodexTask} floating>
-        <CodexTaskDrawer taskKey={selectedCodexTask} onClose={() => setSelectedCodexTask(null)} />
-      </ErrorBoundary>
-      {settingsOpen && (
-        <ErrorBoundary label="설정" floating>
+      {overlays.selectedSession && (
+        <ErrorBoundary label="세션 상세" resetKey={overlays.selectedSession} floating>
           <Suspense fallback={null}>
-            <SettingsModal
-              open={settingsOpen}
-              initialTab={settingsInitialTab}
-              onClose={() => setSettingsOpen(false)}
-              onSaved={() => void loadCurrentView()}
-              themeMode={themeMode}
-              accent={accent}
-              onChangeTheme={(mode, acc) => {
-                setThemeMode(mode);
-                setAccent(acc);
-              }}
+            <SessionDrawer
+              sessionId={overlays.selectedSession}
+              onClose={() => patchOverlays({ selectedSession: null })}
             />
           </Suspense>
         </ErrorBoundary>
       )}
-      <ShortcutModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      {overlays.selectedProject && (
+        <ErrorBoundary label="프로젝트 상세" resetKey={overlays.selectedProject} floating>
+          <Suspense fallback={null}>
+            <ProjectDrawer
+              projectName={overlays.selectedProject}
+              onClose={() => patchOverlays({ selectedProject: null })}
+              onSelectSession={(sid) => patchOverlays({ selectedSession: sid })}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {overlays.selectedCodexTask && (
+        <ErrorBoundary label="Codex 작업 상세" resetKey={overlays.selectedCodexTask} floating>
+          <Suspense fallback={null}>
+            <CodexTaskDrawer
+              taskKey={overlays.selectedCodexTask}
+              onClose={() => patchOverlays({ selectedCodexTask: null })}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {overlays.settingsOpen && (
+        <ErrorBoundary label="설정" floating>
+          <Suspense fallback={null}>
+            <SettingsModal
+              open={overlays.settingsOpen}
+              initialTab={overlays.settingsInitialTab}
+              onClose={() => patchOverlays({ settingsOpen: false })}
+              onSaved={() => {
+                void loadCurrentView();
+                syncRefreshSeconds();
+              }}
+              themeMode={themeMode}
+              accent={accent}
+              onChangeTheme={setTheme}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {overlays.shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutModal open={overlays.shortcutsOpen} onClose={() => patchOverlays({ shortcutsOpen: false })} />
+        </Suspense>
+      )}
     </div>
   );
 }

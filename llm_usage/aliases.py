@@ -1,11 +1,13 @@
 """Non-destructive project alias validation and query-time resolution."""
 
+from typing import Any
+
 MAX_ALIASES = 200
 MAX_NAME_LEN = 200
 UNCLASSIFIED = '미분류'
 
 
-def _valid_name(value):
+def _valid_name(value: Any) -> Any:
     return (
         isinstance(value, str)
         and 0 < len(value.strip()) <= MAX_NAME_LEN
@@ -13,7 +15,7 @@ def _valid_name(value):
     )
 
 
-def validate_aliases(raw):
+def validate_aliases(raw: Any) -> Any:
     """Validate a {source_project: canonical_project} mapping.
 
     Rejects self-mappings, chains (a -> b -> c), and cycles so canonical names
@@ -37,7 +39,7 @@ def validate_aliases(raw):
     return clean
 
 
-def safe_aliases(raw):
+def safe_aliases(raw: Any) -> Any:
     """Best-effort clean dict from stored config (never raises on corrupted disk data)."""
     if not isinstance(raw, dict):
         return {}
@@ -47,7 +49,7 @@ def safe_aliases(raw):
         return {}
 
 
-def resolve_project(name, aliases):
+def resolve_project(name: Any, aliases: Any) -> Any:
     """Map a raw project label (or None/'') to its canonical display name."""
     label = name or UNCLASSIFIED
     if not aliases:
@@ -55,7 +57,7 @@ def resolve_project(name, aliases):
     return aliases.get(label, label)
 
 
-def raw_names_for(canonical, aliases):
+def raw_names_for(canonical: Any, aliases: Any) -> Any:
     """Return every raw project label that resolves to `canonical`."""
     if not aliases:
         return [canonical]

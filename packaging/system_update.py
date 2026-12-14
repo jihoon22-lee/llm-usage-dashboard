@@ -17,6 +17,8 @@ web health and a running collector are checked; on failure the unit files this r
 replaced are put back and the services restarted from them.
 """
 
+from typing import Any
+
 import argparse
 import os
 from pathlib import Path
@@ -41,7 +43,7 @@ COLLECTOR_SETTINGS = {'Restart': 'always', 'WatchdogSec': '1800', 'NotifyAccess'
 ENVIRONMENT_MARKER = 'ENVIRONMENT'
 
 
-def sudoers_text(owner):
+def sudoers_text(owner: Any) -> str:
     systemctl = shutil.which('systemctl') or '/usr/bin/systemctl'
     return (
         f'# Managed by llm-usage packaging/system_update.py: restart only, no other commands.\n'
@@ -49,7 +51,7 @@ def sudoers_text(owner):
     )
 
 
-def set_service_keys(text, values):
+def set_service_keys(text: Any, values: Any) -> Any:
     """Replace or add keys inside the [Service] section only."""
     lines = text.splitlines()
     out = []
@@ -74,7 +76,7 @@ def set_service_keys(text, values):
     return '\n'.join(out) + '\n'
 
 
-def service_value(text, key):
+def service_value(text: Any, key: Any) -> Any:
     """A key's value inside the [Service] section, or None."""
     section = None
     for line in text.splitlines():
@@ -86,7 +88,7 @@ def service_value(text, key):
     return None
 
 
-def with_program(command, program, name):
+def with_program(command: Any, program: Any, name: Any) -> Any:
     """ExecStart with its program swapped for `program` and the arguments kept as they are."""
     current, _, arguments = (command or '').partition(' ')
     if not current.startswith('/') or Path(current).name != name:
@@ -94,7 +96,7 @@ def with_program(command, program, name):
     return f'{program} {arguments}'.rstrip()
 
 
-def healthy(seconds=60):
+def healthy(seconds: Any = 60) -> bool:
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
@@ -109,7 +111,7 @@ def healthy(seconds=60):
     return False
 
 
-def collector_state():
+def collector_state() -> dict[str, Any]:
     shown = subprocess.run(
         ['systemctl', 'show', 'llm-usage-collector.service', '-p', 'ActiveState', '-p', 'SubState', '-p', 'MainPID'],
         check=True,
@@ -119,7 +121,7 @@ def collector_state():
     return dict(line.split('=', 1) for line in shown.splitlines() if '=' in line)
 
 
-def collector_running(settle=15):
+def collector_running(settle: Any = 15) -> Any:
     """The same collector process runs for `settle` seconds: Restart=always would otherwise
     hide a crash loop behind an active unit."""
     first = collector_state()
@@ -131,7 +133,7 @@ def collector_running(settle=15):
     )
 
 
-def restart_and_check():
+def restart_and_check() -> str | None:
     """None when both services came back; otherwise what failed."""
     if subprocess.run(['systemctl', 'restart', 'llm-usage.service']).returncode != 0:
         return '재시작'
@@ -142,7 +144,7 @@ def restart_and_check():
     return None
 
 
-def restore(backup):
+def restore(backup: Any) -> Any:
     """Put back the unit files this run replaced, then start the services from them."""
     restored = [unit for unit in (WEB, COLLECTOR) if (backup / unit.name).exists()]
     for unit in restored:
@@ -152,7 +154,7 @@ def restore(backup):
     return restored
 
 
-def install_sudoers(owner, backup):
+def install_sudoers(owner: Any, backup: Any) -> bool:
     text = sudoers_text(owner)
     if SUDOERS.exists():
         if SUDOERS.read_text() == text:
@@ -170,7 +172,7 @@ def install_sudoers(owner, backup):
     return True
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--owner', help='Non-root service owner (defaults to SUDO_USER)')
     parser.add_argument('--no-restart', action='store_true')

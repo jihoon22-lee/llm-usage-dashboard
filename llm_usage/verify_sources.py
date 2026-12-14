@@ -26,7 +26,7 @@ VALUES = ('uncached_input', 'cached_input', 'output', 'cache_creation', 'reasoni
 # few hundred thousand of them. Slots and tuples for the small sets (a request names one
 # model and one session almost always) keep that to a fraction of dicts holding sets.
 class _CodexWant:
-    __slots__ = ('session', 'numbers', 'observed', 'models', 'accounts')
+    __slots__ = ('accounts', 'models', 'numbers', 'observed', 'session')
 
     def __init__(self, session, numbers, observed, models, accounts):
         self.session = session
@@ -37,7 +37,7 @@ class _CodexWant:
 
 
 class _ClaudeWant:
-    __slots__ = ('numbers', 'observed', 'pairs', 'models', 'sessions', 'parent')
+    __slots__ = ('models', 'numbers', 'observed', 'pairs', 'parent', 'sessions')
 
     def __init__(self, numbers, observed, pairs, models, sessions, parent):
         self.numbers = numbers
@@ -56,7 +56,7 @@ def _one(value):
 
 def _with(values, value):
     hash(value)
-    return values if value in values else values + (value,)
+    return values if value in values else (*values, value)
 
 
 def _shared(value):
@@ -212,9 +212,10 @@ def _claude_component(usage):
                     if five is None or hour is None:
                         raise ValueError('missing cache split')
                     five, hour = _number(five), _number(hour)
-                    if call.get('cache_creation_input_tokens') is not None:
-                        if five + hour != _number(call['cache_creation_input_tokens']):
-                            raise ValueError('call cache split differs')
+                    if call.get('cache_creation_input_tokens') is not None and five + hour != _number(
+                        call['cache_creation_input_tokens']
+                    ):
+                        raise ValueError('call cache split differs')
                     split.append((five, hour))
                 pair = tuple(map(sum, zip(*split)))
                 if not calls or sum(pair) != numbers[3]:
@@ -466,10 +467,7 @@ def _aside_line(data, session, expected):
     pair = (numbers[3] - hour, hour) if raw_hour is not None and hour <= numbers[3] else None
     if not any(numbers):
         return
-    if rid and route == 'claude-code':
-        key = identity(route, rid)
-    else:
-        key = identity('aside', route, rid or f'{session}:{ts}')
+    key = identity(route, rid) if rid and route == 'claude-code' else identity('aside', route, rid or f'{session}:{ts}')
     want = expected.setdefault(
         key, dict(route=route, numbers=numbers, pairs=set(), models=set(), sessions=set(), observed=0)
     )

@@ -4,6 +4,8 @@ Every value here is computed from recorded observations; nothing is filled in fo
 a window, hour or bucket that was not observed.
 """
 
+from typing import Any
+
 import statistics
 
 EVENT_DAYS = 30
@@ -13,7 +15,9 @@ SPIKE_FLOOR = 5_000_000
 SPIKE_TOKENS = 'uncached_input+cached_input+output+cache_creation'
 
 
-def quota_events(c, route, bucket, source, now, days=EVENT_DAYS, since=0):
+def quota_events(
+    c: Any, route: Any, bucket: Any, source: Any, now: Any, days: Any = EVENT_DAYS, since: int = 0
+) -> dict[str, Any]:
     """Exhaustion (remaining reaching 0 from above) and recovery (a new reset with
     more remaining) observed in one source's history of a bucket."""
     rows = c.execute(
@@ -42,7 +46,7 @@ def quota_events(c, route, bucket, source, now, days=EVENT_DAYS, since=0):
     )
 
 
-def usage_spike(c, now, days=SPIKE_DAYS):
+def usage_spike(c: Any, now: Any, days: Any = SPIKE_DAYS) -> dict[str, Any] | None:
     """The current or last full hour when it is far above this account's usual hours.
 
     Baseline: the 95th percentile of the non-empty hours in the previous `days`,

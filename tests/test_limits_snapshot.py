@@ -221,7 +221,7 @@ class StateFileTests(unittest.TestCase):
         from llm_usage import collect
 
         source = Path(collect.__file__).read_text()
-        self.assertIn("if current_settings.get('statusline_summary'):\n                    write_summaries(", source)
+        self.assertRegex(source, r"if current_settings\.get\('statusline_summary'\):\s+write_summaries\(")
 
     def test_collector_does_not_ingest_the_snapshot_or_its_temp_file(self):
         write_summaries(self.store, self.settings)

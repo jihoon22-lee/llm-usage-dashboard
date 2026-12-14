@@ -8,6 +8,8 @@ or cannot be read is reported as such, never as 0 or as healthy. Output carries 
 states, sizes and error types only: no source detail text, messages or credentials.
 """
 
+from typing import Any
+
 from datetime import datetime
 import json
 import math
@@ -46,11 +48,11 @@ _ERROR_TYPE = re.compile(r'[A-Za-z][A-Za-z0-9_.]{0,60}(?:\([A-Za-z0-9_.]{1,40}\)
 _UNSET = object()
 
 
-def check(name, title, status, message, **details):
+def check(name: Any, title: Any, status: Any, message: Any, **details: Any) -> dict[str, Any]:
     return dict(name=name, title=title, status=status, message=message, details=details)
 
 
-def error_type(value):
+def error_type(value: Any) -> Any:
     """The type part of a stored error ('OSError: No space left' -> 'OSError'), or None."""
     if not isinstance(value, str):
         return None
@@ -58,7 +60,7 @@ def error_type(value):
     return head if _ERROR_TYPE.fullmatch(head) else None
 
 
-def _number(value):
+def _number(value: Any) -> Any:
     return (
         float(value)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -66,7 +68,7 @@ def _number(value):
     )
 
 
-def _size(n):
+def _size(n: Any) -> str:
     if n is None:
         return '알 수 없음'
     for unit, scale in (('GB', 1024**3), ('MB', 1024**2), ('KB', 1024)):
@@ -75,7 +77,7 @@ def _size(n):
     return f'{n}B'
 
 
-def _age(seconds):
+def _age(seconds: Any) -> str:
     seconds = int(seconds)
     if seconds < 120:
         return f'{seconds}초 전'
@@ -86,11 +88,11 @@ def _age(seconds):
     return f'{seconds // DAY}일 전'
 
 
-def _when(ts):
+def _when(ts: Any) -> Any:
     return datetime.fromtimestamp(ts, KST).strftime('%Y-%m-%d %H:%M KST')
 
 
-def _file_bytes(path):
+def _file_bytes(path: Any) -> Any:
     """Size, None when the file does not exist; other stat errors propagate."""
     try:
         return Path(path).stat().st_size
@@ -98,7 +100,7 @@ def _file_bytes(path):
         return None
 
 
-def load_config():
+def load_config() -> tuple[Any, Any]:
     """(config, None) or (None, error type). Plain JSON: settings() may write."""
     try:
         data = json.loads(config_path().read_text())
@@ -109,7 +111,7 @@ def load_config():
     return data, None
 
 
-def stale_seconds(config):
+def stale_seconds(config: Any) -> Any:
     """The heartbeat allowance the status page uses. As in config.with_local, a thresholds
     mapping in local.json replaces the one in config.json; Store fills in the default."""
     thresholds = config.get('thresholds')
@@ -124,13 +126,13 @@ def stale_seconds(config):
     return value if value is not None and lo <= value <= hi else Store.DEFAULT_THRESHOLDS['stale_seconds']
 
 
-def read_state(c, key):
+def read_state(c: Any, key: Any) -> Any:
     """The decoded state value, _UNSET when no row exists; bad JSON raises ValueError."""
     row = c.execute('SELECT data FROM state WHERE key=?', (key,)).fetchone()
     return _UNSET if row is None else json.loads(row[0])
 
 
-def _guarded(name, title, fn):
+def _guarded(name: Any, title: Any, fn: Any) -> Any:
     """One check's failure (a missing table, an unreadable value) is its own finding."""
     try:
         return fn()
@@ -140,7 +142,7 @@ def _guarded(name, title, fn):
         return check(name, title, WARNING, f'기록을 읽을 수 없음 ({type(exc).__name__})')
 
 
-def check_collector(c, now, stale):
+def check_collector(c: Any, now: Any, stale: Any) -> Any:
     title = '수집기 heartbeat'
     value = read_state(c, 'collector')
     if value is _UNSET:
@@ -163,7 +165,7 @@ def check_collector(c, now, stale):
     return check('collector', title, OK, _age(max(age, 0)), **details)
 
 
-def _daily(name, title, value, now, stale, never):
+def _daily(name: Any, title: Any, value: Any, now: Any, stale: Any, never: Any) -> Any:
     """Backup and reconciliation share the status page's rule: a failed run is an error,
     an ok one older than a day plus the heartbeat allowance is overdue."""
     if value is _UNSET:
@@ -187,11 +189,11 @@ def _daily(name, title, value, now, stale, never):
     return check(name, title, OK, f'성공 · {when}', **details)
 
 
-def check_backup(c, now, stale):
+def check_backup(c: Any, now: Any, stale: Any) -> Any:
     return _daily('backup', '일일 백업', read_state(c, 'backup'), now, stale, '아직 실행되지 않음')
 
 
-def check_verify(c, now, stale):
+def check_verify(c: Any, now: Any, stale: Any) -> Any:
     from .verify import VERIFY_FORMAT, partial
 
     value = read_state(c, 'verify')
@@ -205,12 +207,12 @@ def check_verify(c, now, stale):
     return result
 
 
-def _clean_name(name):
+def _clean_name(name: Any) -> Any:
     text = ''.join(ch for ch in str(name) if ch.isprintable())
     return text[:80]
 
 
-def check_sources(c):
+def check_sources(c: Any) -> Any:
     title = '수집 소스'
     total = c.execute('SELECT COUNT(*) FROM sources').fetchone()[0]
     failing = [
@@ -225,7 +227,7 @@ def check_sources(c):
     return check('sources', title, OK, f'오류 상태 없음 ({total}개)', total=total, errors=[])
 
 
-def check_database(path, c):
+def check_database(path: Any, c: Any) -> Any:
     title = '데이터베이스'
     size = _file_bytes(path)
     wal = _file_bytes(str(path) + '-wal')
@@ -236,7 +238,7 @@ def check_database(path, c):
     return check('database', title, OK, message, path=str(path), bytes=size, wal_bytes=wal, free_bytes=free)
 
 
-def check_schema(c):
+def check_schema(c: Any) -> Any:
     version = current_version(c)
     details = dict(version=version, code_version=SCHEMA_VERSION)
     if version == SCHEMA_VERSION:
@@ -254,7 +256,7 @@ def check_schema(c):
     )
 
 
-def check_disk(directory, db_bytes):
+def check_disk(directory: Any, db_bytes: Any) -> Any:
     title = '디스크 여유 공간'
     try:
         free = shutil.disk_usage(directory).free
@@ -269,7 +271,7 @@ def check_disk(directory, db_bytes):
     return check('disk', title, OK, _size(free), **details)
 
 
-def systemctl_show(unit):
+def systemctl_show(unit: Any) -> dict[str, Any] | None:
     """Unit properties, or None when systemctl is missing, fails or times out."""
     binary = shutil.which('systemctl')
     if not binary:
@@ -293,7 +295,7 @@ def systemctl_show(unit):
     return dict(line.split('=', 1) for line in done.stdout.splitlines() if '=' in line)
 
 
-def check_unit(unit, show):
+def check_unit(unit: Any, show: Any) -> Any:
     props = show(unit)
     name = 'unit:' + unit
     if not props or not props.get('LoadState'):
@@ -311,7 +313,7 @@ def check_unit(unit, show):
     return check(name, unit, PROBLEM, text, **details)
 
 
-def run_checks(now=None, show=systemctl_show):
+def run_checks(now: Any = None, show: Any = systemctl_show) -> tuple[Any, Any]:
     """(database path or None, list of checks)."""
     now = time.time() if now is None else now
     checks = []
@@ -344,7 +346,7 @@ def run_checks(now=None, show=systemctl_show):
     return path, checks
 
 
-def _database_checks(path, now, stale, names):
+def _database_checks(path: Any, now: Any, stale: Any, names: Any) -> Any:
     try:
         exists = path.is_file()
     except OSError:
@@ -374,7 +376,7 @@ def _database_checks(path, now, stale, names):
         con.close()
 
 
-def overall(checks):
+def overall(checks: Any) -> Any:
     statuses = {c['status'] for c in checks}
     for status in (PROBLEM, WARNING, UNKNOWN):
         if status in statuses:
@@ -382,14 +384,15 @@ def overall(checks):
     return OK
 
 
-def exit_code(checks):
+def exit_code(checks: Any) -> Any:
     return max((EXIT_CODES[c['status']] for c in checks), default=0)
 
 
-def render(path, checks):
-    lines = [f'LLM Usage 점검 · DB {path if path else "알 수 없음"}']
-    for c in checks:
-        lines.append(f'[{LABELS[c["status"]]}] {c["title"]}: {c["message"]}')
+def render(path: Any, checks: Any) -> Any:
+    lines = [
+        f'LLM Usage 점검 · DB {path if path else "알 수 없음"}',
+        *(f'[{LABELS[c["status"]]}] {c["title"]}: {c["message"]}' for c in checks),
+    ]
     counts = {s: sum(c['status'] == s for c in checks) for s in (PROBLEM, WARNING, UNKNOWN)}
     lines.append(
         f'결과: 문제 {counts[PROBLEM]} · 경고 {counts[WARNING]} · 미확인 {counts[UNKNOWN]} (종료 코드 {exit_code(checks)})'
@@ -397,7 +400,7 @@ def render(path, checks):
     return '\n'.join(lines)
 
 
-def main(as_json=False, now=None, show=systemctl_show, out=print):
+def main(as_json: bool = False, now: Any = None, show: Any = systemctl_show, out: Any = print) -> Any:
     path, checks = run_checks(now=now, show=show)
     code = exit_code(checks)
     if as_json:

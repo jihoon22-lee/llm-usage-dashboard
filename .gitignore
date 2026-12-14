@@ -21,4 +21,5 @@ build/
 dist/
 .pytest_cache/
 frontend/node_modules/
+frontend/coverage/
 llm_usage/web/dist/

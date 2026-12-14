@@ -5,6 +5,8 @@ period (request records plus the reconciled server totals). The facts only descr
 recorded: no forecast, no expected pace and no advice to switch accounts.
 """
 
+from typing import Any
+
 from datetime import datetime, timedelta
 import time
 
@@ -26,20 +28,20 @@ COST_SHARE_FLOOR = 20.0
 COST_SHARE_GAP = 15.0
 
 
-def _day(moment):
+def _day(moment: Any) -> Any:
     return moment.strftime('%Y-%m-%d')
 
 
-def _point_total(point):
+def _point_total(point: Any) -> Any:
     return sum(token_total(v) for v in point['values'].values())
 
 
-def _timeline(usage, now):
+def _timeline(usage: Any, now: Any) -> list[Any]:
     """Tokens per series point; points that start after `now` have not happened (None)."""
     return [None if stamp(p['time']) > now else _point_total(p) for p in usage['series']]
 
 
-def _prior(usage):
+def _prior(usage: Any) -> dict[str, Any] | None:
     prior = usage.get('prior')
     if not prior:
         return None
@@ -53,7 +55,7 @@ def _prior(usage):
     )
 
 
-def _period(usage, now):
+def _period(usage: Any, now: Any) -> dict[str, Any]:
     cost = usage.get('cost') or {}
     return dict(
         start=usage['start'],
@@ -67,7 +69,7 @@ def _period(usage, now):
     )
 
 
-def _projects(store, start, end, pricing=None, project_aliases=None):
+def _projects(store: Any, start: Any, end: Any, pricing: Any = None, project_aliases: Any = None) -> tuple[Any, Any]:
     """Tokens and estimated cost per project in [start, end). Tokens are counted as the usage
     tab counts a `project:` scope: the records plus the server totals wholly inside the range.
     The cost covers the records only (a server total has no token types to price) and is None
@@ -100,7 +102,7 @@ def _projects(store, start, end, pricing=None, project_aliases=None):
     return totals, costs
 
 
-def _ranked(totals, denominator, costs=None, cost_total=None):
+def _ranked(totals: Any, denominator: Any, costs: Any = None, cost_total: Any = None) -> Any:
     """The top entries by tokens, each with its estimated cost and share of the period's cost
     where it has one."""
     top = sorted(((k, v) for k, v in totals.items() if v > 0), key=lambda kv: (-kv[1], kv[0]))[:TOP]
@@ -119,7 +121,7 @@ def _ranked(totals, denominator, costs=None, cost_total=None):
     return ranked
 
 
-def _models(usage):
+def _models(usage: Any) -> tuple[Any, Any, Any]:
     """Models over every service, so a row equals the usage tab's `model:` scope. A model's
     cost is the sum over the services that priced it."""
     totals, routes, costs = {}, {}, {}
@@ -136,7 +138,7 @@ def _models(usage):
     return totals, {model: route for model, (route, _) in routes.items()}, costs
 
 
-def _cost_facts(models, costs, tokens, cost_total):
+def _cost_facts(models: Any, costs: Any, tokens: Any, cost_total: Any) -> list[Any]:
     """The model whose share of the estimated cost most exceeds its share of the tokens."""
     if not tokens or not cost_total:
         return []
@@ -152,7 +154,7 @@ def _cost_facts(models, costs, tokens, cost_total):
     return [dict(kind='cost_share', model=name, cost_share=cost_share, token_share=token_share, cost=costs[name])]
 
 
-def _recent(usage, now):
+def _recent(usage: Any, now: Any) -> tuple[Any, Any]:
     days = [p['time'][:10] for p in usage['series']]
     services = {}
     for i, point in enumerate(usage['series']):
@@ -175,7 +177,7 @@ def _recent(usage, now):
     ), per_day
 
 
-def _month(store):
+def _month(store: Any) -> dict[str, Any] | None:
     """The last settled month's list-price value against what its subscriptions cost."""
     from .monthly import recent
 
@@ -209,7 +211,16 @@ def _month(store):
     )
 
 
-def current_month_summary(store, now, *, pricing=None, subscriptions=None, ended=None, names=None, price_history=None):
+def current_month_summary(
+    store: Any,
+    now: Any,
+    *,
+    pricing: Any = None,
+    subscriptions: Any = None,
+    ended: Any = None,
+    names: Any = None,
+    price_history: Any = None,
+) -> dict[str, Any] | None:
     """Observed subscription value for the running KST calendar month (no forecast)."""
     from .monthly import month_start, shift
     from .subscriptions import clean_history
@@ -275,28 +286,27 @@ def current_month_summary(store, now, *, pricing=None, subscriptions=None, ended
     )
 
 
-def _window(row):
+def _window(row: Any) -> dict[str, Any]:
     """A quota window as the page names it: route, bucket and the labels recorded with it."""
     return {k: row[k] for k in ('route', 'bucket', 'display_name', 'account_label') if row.get(k) is not None}
 
 
-def week_facts(report):
+def week_facts(report: Any) -> Any:
     """Quota exhaustion, time spent at 0% and the largest service change of a stored week. The
     개요 tab reads the latest week's; the reports tab shows each week's above its tables."""
     if not report:
         return []
-    facts = []
     streaks = {(q['route'], q['bucket']): q.get('streak', 0) for q in report.get('quota_use') or []}
-    for e in sorted(report.get('exhausted') or [], key=lambda e: -e['count'])[:2]:
-        facts.append(
-            dict(
-                kind='exhausted',
-                week=report['start'],
-                **_window(e),
-                count=e['count'],
-                streak=streaks.get((e['route'], e['bucket']), 0),
-            )
+    facts = [
+        dict(
+            kind='exhausted',
+            week=report['start'],
+            **_window(e),
+            count=e['count'],
+            streak=streaks.get((e['route'], e['bucket']), 0),
         )
+        for e in sorted(report.get('exhausted') or [], key=lambda e: -e['count'])[:2]
+    ]
     zero = max(
         (q for q in report.get('quota_use') or [] if (q.get('zero_hours') or 0) >= 1),
         key=lambda q: q['zero_hours'],
@@ -327,7 +337,7 @@ def week_facts(report):
     return facts
 
 
-def _usage_facts(recent, per_day, heatmap):
+def _usage_facts(recent: Any, per_day: Any, heatmap: Any) -> Any:
     facts = []
     active = [v for v in per_day if v > 0]
     if len(active) >= 7:
@@ -349,7 +359,7 @@ def _usage_facts(recent, per_day, heatmap):
     return facts
 
 
-def _subscription_facts(prices, usage, month):
+def _subscription_facts(prices: Any, usage: Any, month: Any) -> Any:
     """Subscriptions with no record in the 30 days, and last month's lowest value against price."""
     facts = []
     tokens = {}
@@ -391,16 +401,16 @@ def _subscription_facts(prices, usage, month):
 
 
 def build(
-    store,
-    now=None,
+    store: Any,
+    now: Any = None,
     *,
-    pricing=None,
-    subscriptions=None,
-    ended=None,
-    names=None,
-    project_aliases=None,
-    price_history=None,
-):
+    pricing: Any = None,
+    subscriptions: Any = None,
+    ended: Any = None,
+    names: Any = None,
+    project_aliases: Any = None,
+    price_history: Any = None,
+) -> dict[str, Any]:
     """The 개요 response. `subscriptions`: the monthly prices of the subscriptions not ended."""
     from .reports import recent as reports
 

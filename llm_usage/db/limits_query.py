@@ -1,5 +1,7 @@
 """Quota limit storage, source status tracking, and limit snapshot queries."""
 
+from typing import Any, TYPE_CHECKING
+
 from datetime import datetime
 import json
 import re
@@ -25,14 +27,20 @@ from .schema import (
 
 
 class LimitsMixin:
-    def state(self, c, key, default=None):
+    if TYPE_CHECKING:
+        thresholds: dict[str, Any]
+
+        def connect(self) -> Any: ...
+        def bump_data_version(self, c: Any) -> Any: ...
+
+    def state(self, c: Any, key: Any, default: Any = None) -> Any:
         row = c.execute('SELECT data FROM state WHERE key=?', (key,)).fetchone()
         return json.loads(row[0]) if row else default
 
-    def save_state(self, c, key, data):
+    def save_state(self, c: Any, key: Any, data: Any) -> None:
         c.execute('INSERT OR REPLACE INTO state VALUES (?,?)', (key, json.dumps(data)))
 
-    def source(self, c, name, status, detail='', checked=None):
+    def source(self, c: Any, name: Any, status: Any, detail: str = '', checked: Any = None) -> None:
         c.execute(
             'INSERT INTO sources VALUES (?,?,?,?) ON CONFLICT(name) DO UPDATE SET '
             'checked=excluded.checked,status=excluded.status,detail=excluded.detail '
@@ -70,7 +78,7 @@ class LimitsMixin:
                 'INSERT OR REPLACE INTO quota_interruptions VALUES (?,?,?)', (name, checked or time.time(), status)
             )
 
-    def _repeated_unavailable(self, c, name, status):
+    def _repeated_unavailable(self, c: Any, name: Any, status: Any) -> bool:
         """An interruption marks a failed poll between two readings of a source, so that interval
         is not counted as observed. A source that stays unavailable (a desktop app that is not
         running) already has its mark until it gives a reading again; repeating it every poll
@@ -86,7 +94,7 @@ class LimitsMixin:
             'SELECT 1 FROM limit_history WHERE checked>=? AND source=? LIMIT 1', (last[0], name)
         ).fetchone()
 
-    def source_changed(self, c, name, status, detail='', checked=None):
+    def source_changed(self, c: Any, name: Any, status: Any, detail: str = '', checked: Any = None) -> None:
         """source() for frequent callers: skip the write when nothing would change.
 
         Without an explicit time only a status or text change is written; the stored
@@ -101,7 +109,7 @@ class LimitsMixin:
             return
         self.source(c, name, status, detail, checked)
 
-    def prune_history(self, c):
+    def prune_history(self, c: Any) -> None:
         now = time.time()
         if now - self.state(c, 'history_pruned', 0) >= 86400:
             retention = now - self.thresholds['retention_days'] * 86400
@@ -112,7 +120,17 @@ class LimitsMixin:
             # What is older than any prune's cutoff is gone, even if retention_days grows later.
             self.save_state(c, 'history_cutoff', max(retention, self.state(c, 'history_cutoff', 0)))
 
-    def limit(self, c, route, bucket, remaining, resets, checked, source, metadata=None):
+    def limit(
+        self,
+        c: Any,
+        route: Any,
+        bucket: Any,
+        remaining: Any,
+        resets: Any,
+        checked: Any,
+        source: Any,
+        metadata: Any = None,
+    ) -> Any:
         from ..resources import account, number, quota_context, SKEW
 
         received = time.time()
@@ -159,18 +177,198 @@ class LimitsMixin:
         self.prune_history(c)
         return changed
 
-    def limits(self, now=None, ended=None, names=None):
+    def _resolve_limit_source(self, row: Any, sources: Any, ended: Any) -> tuple[Any, Any]:
+        src = sources.get(row['source'], {})
+        account_src = (
+            sources.get(account_source(row['route']), {})
+            if is_claude(row['route'])
+            else sources.get(agy_account_source(row['route']), {})
+            if is_antigravity(row['route'])
+            else {}
+        )
+        # `agy usage` is itself that account's answer: a Paseo cache that failed
+        # afterwards does not take back a value the CLI has just given.
+        answered = is_antigravity(row['route']) and row['source'].startswith('antigravity-cli')
+        if (
+            not answered
+            and account_src.get('checked', 0) >= (row['checked'] or 0)
+            and account_src.get('status') in ('error', 'unavailable')
+        ):
+            src = account_src
+        user_ended = row['route'] in ended
+        if not user_ended and src.get('status') == 'ended' and str(src.get('detail', '')).startswith(USER_ENDED_DETAIL):
+            src = {
+                **src,
+                'status': 'unavailable',
+                'detail': '구독 추적 재개 · 다음 수집에서 한도를 다시 확인합니다.',
+            }
+        return src, user_ended
+
+    def _enrich_limit_row(
+        self,
+        row: Any,
+        now: Any,
+        sources: Any,
+        accounts: Any,
+        contexts: Any,
+        snapshots: Any,
+        labels: Any,
+        history: Any,
+        ended: Any,
+    ) -> None:
+        from ..insights import quota_decreases, quota_trends, window_seconds
+        from ..resources import SKEW
+
+        checked, resets = row['checked'], row['resets']
+        owner = accounts.get(row['route'])
+        context = contexts.get((row['route'], row['bucket']), {})
+        metadata = json.loads(context.get('data', '{}'))
+        previous_account = bool(
+            owner and checked is not None and (context.get('epoch') != owner['epoch'] or checked < owner['since'])
+        )
+        row.update(
+            account_epoch=owner['epoch'] if owner else None,
+            identity_verified=bool(owner and owner['account_key']),
+            previous_account=previous_account,
+            scope=metadata,
+        )
+        snapshot = snapshots.get(row['route'], {})
+        omitted = bool(
+            snapshot.get('source') == row['source']
+            and snapshot.get('checked', 0) >= (checked or 0)
+            and row['bucket'] not in snapshot.get('buckets', [])
+        )
+        row['omitted_latest'] = omitted
+        row['not_applicable'] = omitted and row['bucket'] in snapshot.get('absent', [])
+        row['retired'] = bool(omitted and previous_account and snapshot.get('checked', 0) >= owner['since'])
+        row['family'] = route_family(row['route'])
+        row['account_label'] = labels.get(row['route'])
+        src, user_ended = self._resolve_limit_source(row, sources, ended)
+        stale = bool(
+            previous_account
+            or (
+                checked
+                and (
+                    checked > now + SKEW
+                    or now - checked > self.thresholds['stale_seconds']
+                    or (resets and resets <= now)
+                    or src.get('status') == 'unavailable'
+                )
+            )
+        )
+        status = (
+            'ended'
+            if user_ended or src.get('status') == 'ended'
+            else 'error'
+            if src.get('status') == 'error'
+            else 'unavailable'
+            if omitted or row['remaining'] is None or src.get('status') == 'unavailable'
+            else 'stale'
+            if stale
+            else 'fresh'
+        )
+        row.update(
+            status=status,
+            stale=stale or user_ended,
+            user_ended=user_ended,
+            reset_kst=datetime.fromtimestamp(resets, KST).isoformat() if resets else None,
+            seconds_to_reset=max(0, int(resets - now)) if resets else None,
+            detail=USER_ENDED_DETAIL if user_ended else src.get('detail', ''),
+            last_attempt=src.get('checked'),
+        )
+        row_hist = [] if previous_account else history.get((row['route'], row['bucket']), [])
+        row['trends'] = quota_trends(row_hist, now, row['status'])
+        row['decreases'] = quota_decreases(row_hist, now)
+        row['history_source'] = row_hist[-1]['source'] if row_hist else None
+        row['window'] = None
+        row['window_seconds'] = window_seconds(row['bucket'])
+        row['history'] = [{k: p[k] for k in HISTORY_FIELDS} for p in row_hist]
+
+    @staticmethod
+    def _limit_note(row: Any, agy: Any, other: Any) -> str | None:
+        if row.get('user_ended'):
+            return '설정에서 구독 종료로 표시했습니다. 한도·초기화 조회를 멈췄고 사용 기록은 계속 집계합니다.'
+        if other and row['status'] != 'fresh' and other['status'] == 'fresh' and other['source'] == 'antigravity-app':
+            return (
+                f"앱이 지금 {'주간' if agy[2] == '5h' else '5시간'} 창을 보고하고 있어 "
+                '이 창의 현재값은 확인할 수 없습니다. 마지막 관측값입니다.'
+            )
+        if row.get('retired'):
+            return '계정·요금제 변경 전 관측입니다. 변경 후 계정 응답에 이 한도가 없어 현재 한도에서 제외했습니다.'
+        if row.get('previous_account'):
+            return '계정·구독 조건 변경 전 관측입니다.'
+        if row.get('omitted_latest'):
+            return '최근 계정 응답에서 이 한도를 확인하지 못했습니다. 이전 관측값입니다.'
+        if row['scope'].get('identity_unverified'):
+            return '로컬 관측의 계정을 확인하지 못했습니다. 계정 조회 후 작업 전망을 제공합니다.'
+        if row['scope'].get('reset_unparsed'):
+            return '원본 초기화 시각을 해석하지 못했습니다. 시간 전망을 보류합니다.'
+        return None
+
+    @classmethod
+    def _attach_blocking_and_notes(cls, rows: Any) -> None:
+        from ..insights import even_use
+
+        by_key = {(r['route'], r['bucket']): r for r in rows}
+        for row in rows:
+            parent_bucket = QUOTA_PARENTS.get((route_family(row['route']), row['bucket']))
+            if row['route'] == 'codex' and row['bucket'].endswith(' · 300분'):
+                parent_bucket = row['bucket'].removesuffix('300분') + '10080분'
+            parent = by_key.get((row['route'], parent_bucket))
+            blocked = (
+                parent and parent['status'] == 'fresh' and parent['remaining'] is not None and parent['remaining'] <= 0
+            )
+            row['blocked_by'] = (
+                {k: parent[k] for k in ('bucket', 'resets', 'seconds_to_reset')}
+                if blocked and parent is not None
+                else None
+            )
+            agy = re.fullmatch(r'(gemini|3p)-(5h|weekly)', row['bucket']) if is_antigravity(row['route']) else None
+            other = agy and by_key.get((row['route'], f"{agy[1]}-{'weekly' if agy[2] == '5h' else '5h'}"))
+            row['note'] = cls._limit_note(row, agy, other)
+            row['baseline'] = even_use(row)
+
+    @staticmethod
+    def _attach_window_usage(c: Any, rows: Any, now: Any, accounts: Any) -> None:
+        from ..insights import token_total, window_seconds
+        from ..signals import quota_events
+
+        sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS) + ',COALESCE(SUM(requests),0) AS requests'
+        for row in rows:
+            span = window_seconds(row['bucket'])
+            if row['resets'] and span:
+                start, end = row['resets'] - span, min(now, row['resets'])
+                if end > start:
+                    where, args = route_events(row['route'])
+                    r = c.execute(
+                        'SELECT ' + sums + ' FROM events WHERE ' + where + ' AND ts>=? AND ts<?', (*args, start, end)
+                    ).fetchone()
+                    row['window'] = dict(
+                        start=start,
+                        end=end,
+                        open=end < row['resets'],
+                        requests=r['requests'],
+                        tokens=token_total(dict(r)),
+                    )
+            row['events'] = (
+                quota_events(
+                    c,
+                    row['route'],
+                    row['bucket'],
+                    row['history_source'] or row['source'],
+                    now,
+                    since=accounts.get(row['route'], {}).get('since', 0),
+                )
+                if row['checked']
+                else None
+            )
+
+    def limits(self, now: Any = None, ended: Any = None, names: Any = None) -> dict[str, Any]:
         """Quota rows; `ended` holds the subscriptions the user marked as ended and
         `names` the user's names for Claude accounts."""
-        from ..insights import (
-            attach_scopes,
-            even_use,
-            quota_decreases,
-            quota_history,
-            quota_trends,
-            token_total,
-            window_seconds,
-        )
+        from ..insights import attach_scopes, quota_history
+        from ..resources import inventory
+        from ..store_ops import live_sources
 
         now = now or time.time()
         ended = set(ended or ())
@@ -180,13 +378,10 @@ class LimitsMixin:
             sources = {r['name']: dict(r) for r in c.execute('SELECT * FROM sources')}
             for row in rows:
                 row['display_name'] = self.state(c, 'label:' + row['route'] + ':' + row['bucket'], row['bucket'])
-            from ..resources import inventory, SKEW
-
             accounts = {r['route']: dict(r) for r in c.execute('SELECT * FROM resource_accounts')}
             contexts = {(r['route'], r['bucket']): dict(r) for r in c.execute('SELECT * FROM quota_context')}
             claude = describe_claude(c, names, ended)
             antigravity = describe_antigravity(c, names, ended)
-            # Other Claude and Antigravity accounts are quota routes of their own beside the original one.
             routes = list(
                 dict.fromkeys(
                     [
@@ -207,193 +402,21 @@ class LimitsMixin:
                 selected_sources={(r['route'], r['bucket']): r['source'] for r in rows},
                 since_by_route={route: a['since'] for route, a in accounts.items()},
             )
-            # A sole non-default home still needs its account label beside the original route.
             labels = {}
             if any(a['route'] != 'claude-code' for a in claude):
                 labels.update({a['route']: a['label'] for a in claude})
             if any(a['route'] != 'antigravity' for a in antigravity):
                 labels.update({a['route']: a['label'] for a in antigravity})
-            for route in routes:
-                if not any(r['route'] == route for r in rows):
-                    rows.append(
-                        dict(route=route, bucket='미제공', remaining=None, resets=None, checked=None, source=route)
-                    )
+            present_routes = {r['route'] for r in rows}
+            rows.extend(
+                dict(route=route, bucket='미제공', remaining=None, resets=None, checked=None, source=route)
+                for route in routes
+                if route not in present_routes
+            )
             for row in rows:
-                checked, resets = row['checked'], row['resets']
-                owner = accounts.get(row['route'])
-                context = contexts.get((row['route'], row['bucket']), {})
-                metadata = json.loads(context.get('data', '{}'))
-                # A placeholder for a route with no reading was observed under no account.
-                previous_account = bool(
-                    owner
-                    and checked is not None
-                    and (context.get('epoch') != owner['epoch'] or checked < owner['since'])
-                )
-                row.update(
-                    account_epoch=owner['epoch'] if owner else None,
-                    identity_verified=bool(owner and owner['account_key']),
-                    previous_account=previous_account,
-                    scope=metadata,
-                )
-                src = sources.get(row['source'], {})
-                snapshot = snapshots.get(row['route'], {})
-                omitted = bool(
-                    snapshot.get('source') == row['source']
-                    and snapshot.get('checked', 0) >= (checked or 0)
-                    and row['bucket'] not in snapshot.get('buckets', [])
-                )
-                row['omitted_latest'] = omitted
-                row['not_applicable'] = omitted and row['bucket'] in snapshot.get('absent', [])
-                # The account or plan changed and the new one's response no longer has this
-                # window (a plan's 30-day window during a switch, an old model window): it is
-                # an observation of the earlier conditions, not a current quota.
-                row['retired'] = bool(omitted and previous_account and snapshot.get('checked', 0) >= owner['since'])
-                row['family'] = route_family(row['route'])
-                row['account_label'] = labels.get(row['route'])
-                account = (
-                    sources.get(account_source(row['route']), {})
-                    if is_claude(row['route'])
-                    else sources.get(agy_account_source(row['route']), {})
-                    if is_antigravity(row['route'])
-                    else {}
-                )
-                # `agy usage` is itself that account's answer: a Paseo cache that failed
-                # afterwards does not take back a value the CLI has just given.
-                answered = is_antigravity(row['route']) and row['source'].startswith('antigravity-cli')
-                if (
-                    not answered
-                    and account.get('checked', 0) >= (row['checked'] or 0)
-                    and account.get('status') in ('error', 'unavailable')
-                ):
-                    src = account
-                user_ended = row['route'] in ended
-                if (
-                    not user_ended
-                    and src.get('status') == 'ended'
-                    and str(src.get('detail', '')).startswith(USER_ENDED_DETAIL)
-                ):
-                    # Tracking was switched back on; the next poll replaces this marker.
-                    src = {
-                        **src,
-                        'status': 'unavailable',
-                        'detail': '구독 추적 재개 · 다음 수집에서 한도를 다시 확인합니다.',
-                    }
-                stale = bool(
-                    previous_account
-                    or (
-                        checked
-                        and (
-                            checked > now + SKEW
-                            or now - checked > self.thresholds['stale_seconds']
-                            or (resets and resets <= now)
-                            or src.get('status') == 'unavailable'
-                        )
-                    )
-                )
-                row.update(
-                    status='ended'
-                    if user_ended
-                    else 'error'
-                    if src.get('status') == 'error'
-                    else 'ended'
-                    if src.get('status') == 'ended'
-                    else 'unavailable'
-                    if omitted or row['remaining'] is None or src.get('status') == 'unavailable'
-                    else 'stale'
-                    if stale
-                    else 'fresh',
-                    stale=stale or user_ended,
-                    user_ended=user_ended,
-                    reset_kst=datetime.fromtimestamp(resets, KST).isoformat() if resets else None,
-                    seconds_to_reset=max(0, int(resets - now)) if resets else None,
-                    detail=USER_ENDED_DETAIL if user_ended else src.get('detail', ''),
-                    last_attempt=src.get('checked'),
-                )
-                row['history'] = history.get((row['route'], row['bucket']), [])
-                if previous_account:
-                    row['history'] = []
-                row['trends'] = quota_trends(row['history'], now, row['status'])
-                row['decreases'] = quota_decreases(row['history'], now)
-                row['history_source'] = row['history'][-1]['source'] if row['history'] else None
-                row['window'] = None
-                row['window_seconds'] = window_seconds(row['bucket'])
-                # Per-point route/bucket/source repeat the row; keep what the chart reads.
-                row['history'] = [{k: p[k] for k in HISTORY_FIELDS} for p in row['history']]
-            # A shorter window cannot be used while the longer window of the same quota is
-            # exhausted. Only a current observation blocks: a stale or expired upper value
-            # is not carried onto another bucket, and the lower bucket's value is kept.
-            by_key = {(r['route'], r['bucket']): r for r in rows}
-            for row in rows:
-                parent_bucket = QUOTA_PARENTS.get((route_family(row['route']), row['bucket']))
-                if row['route'] == 'codex' and row['bucket'].endswith(' · 300분'):
-                    parent_bucket = row['bucket'].removesuffix('300분') + '10080분'
-                parent = by_key.get((row['route'], parent_bucket))
-                blocked = (
-                    parent
-                    and parent['status'] == 'fresh'
-                    and parent['remaining'] is not None
-                    and parent['remaining'] <= 0
-                )
-                row['blocked_by'] = (
-                    {k: parent[k] for k in ('bucket', 'resets', 'seconds_to_reset')} if blocked else None
-                )
-                # The desktop app reports only the window that currently binds a model family,
-                # so the other window keeps its last observation; say why it is not current.
-                agy = re.fullmatch(r'(gemini|3p)-(5h|weekly)', row['bucket']) if is_antigravity(row['route']) else None
-                other = agy and by_key.get((row['route'], f"{agy[1]}-{'weekly' if agy[2] == '5h' else '5h'}"))
-                row['note'] = (
-                    '설정에서 구독 종료로 표시했습니다. 한도·초기화 조회를 멈췄고 사용 기록은 계속 집계합니다.'
-                    if row.get('user_ended')
-                    else f"앱이 지금 {'주간' if agy[2] == '5h' else '5시간'} 창을 보고하고 있어 이 창의 현재값은 확인할 수 없습니다. 마지막 관측값입니다."
-                    if other
-                    and row['status'] != 'fresh'
-                    and other['status'] == 'fresh'
-                    and other['source'] == 'antigravity-app'
-                    else '계정·요금제 변경 전 관측입니다. 변경 후 계정 응답에 이 한도가 없어 현재 한도에서 제외했습니다.'
-                    if row.get('retired')
-                    else '계정·구독 조건 변경 전 관측입니다.'
-                    if row.get('previous_account')
-                    else '최근 계정 응답에서 이 한도를 확인하지 못했습니다. 이전 관측값입니다.'
-                    if row.get('omitted_latest')
-                    else '로컬 관측의 계정을 확인하지 못했습니다. 계정 조회 후 작업 전망을 제공합니다.'
-                    if row['scope'].get('identity_unverified')
-                    else '원본 초기화 시각을 해석하지 못했습니다. 시간 전망을 보류합니다.'
-                    if row['scope'].get('reset_unparsed')
-                    else None
-                )
-                row['baseline'] = even_use(row)
-            sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS) + ',COALESCE(SUM(requests),0) AS requests'
-            for row in rows:
-                span = window_seconds(row['bucket'])
-                if not row['resets'] or not span:
-                    continue
-                start, end = row['resets'] - span, min(now, row['resets'])
-                if end <= start:
-                    continue
-                where, args = route_events(row['route'])
-                r = c.execute(
-                    'SELECT ' + sums + ' FROM events WHERE ' + where + ' AND ts>=? AND ts<?', (*args, start, end)
-                ).fetchone()
-                row['window'] = dict(
-                    start=start, end=end, open=end < row['resets'], requests=r['requests'], tokens=token_total(dict(r))
-                )
-            from ..signals import quota_events
-
-            for row in rows:
-                row['events'] = (
-                    quota_events(
-                        c,
-                        row['route'],
-                        row['bucket'],
-                        row['history_source'] or row['source'],
-                        now,
-                        since=accounts.get(row['route'], {}).get('since', 0),
-                    )
-                    if row['checked']
-                    else None
-                )
-            from ..store_ops import live_sources
-
+                self._enrich_limit_row(row, now, sources, accounts, contexts, snapshots, labels, history, ended)
+            self._attach_blocking_and_notes(rows)
+            self._attach_window_usage(c, rows, now, accounts)
             public_sources = live_sources(self, c, now)
             collected_at = self.state(c, 'last_local')
         attach_scopes(rows)

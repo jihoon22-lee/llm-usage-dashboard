@@ -3,7 +3,7 @@ requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "llm-usage-dashboard"
-version = "0.16.7"
+version = "0.16.8"
 description = "Private self-hosted LLM quota and usage dashboard"
 readme = "README.md"
 license = "MIT"
@@ -25,20 +25,34 @@ include = ["llm_usage*"]
 dev = ["pip-audit==2.10.1", "playwright==1.65.2", "ruff==0.17.5"]
 
 [tool.uv]
-# pip-audit's file cache must not resolve the vulnerable pre-4.2.1 releases.
-constraint-dependencies = ["filelock>=4.2.1"]
+# pip-audit's file cache must not resolve the vulnerable pre-4.3.0 releases.
+constraint-dependencies = ["filelock>=4.3.0"]
 
 [tool.ruff]
 line-length = 120
 target-version = "py311"
 
 [tool.ruff.lint]
-# Pyflakes and bugbear: unused names, undefined names and likely bugs. Style is the formatter's.
-select = ["F", "B"]
+# Pyflakes, bugbear, complexity, modernization, security, simplification, and perf rules.
+select = ["F", "B", "C901", "UP", "RUF", "SIM", "PERF", "S"]
 # B905: zip() pairs sequences this code builds to the same length.
 # B007: a loop that unpacks a row often needs only some of its fields.
 # B023: the closures defined in loops here are called within the same iteration.
-ignore = ["B905", "B007", "B023"]
+# S603/S607: subprocess calls use explicit argv lists (no shell interpolation); PATH lookups are intentional.
+# S608: SQL queries interpolate only fixed module constants / allowlisted table or column names with bound ? params.
+ignore = ["B905", "B007", "B023", "S603", "S607", "S608"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 25
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["S", "C901", "SIM", "PERF", "RUF", "UP"]
+"scripts/*.py" = ["S", "C901", "SIM", "PERF", "RUF", "UP"]
 
 [tool.ruff.format]
 quote-style = "preserve"
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+disable_error_code = ["var-annotated"]

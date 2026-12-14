@@ -5,6 +5,8 @@ service's only ReadWritePaths location. VACUUM INTO reads one consistent snapsho
 and does not block WAL writers, so collection does not pause.
 """
 
+from typing import Any
+
 from datetime import datetime
 import fcntl
 import gzip
@@ -25,7 +27,7 @@ class BackupCheckFailed(RuntimeError):
     pass
 
 
-def error_text(exc):
+def error_text(exc: Any) -> Any:
     """What failed, as the status page may show it: the error's type and, for a file
     error, the system's reason. The message itself can carry paths and is left out."""
     if isinstance(exc, OSError) and exc.strerror:
@@ -33,7 +35,7 @@ def error_text(exc):
     return type(exc).__name__
 
 
-def backup_now(database):
+def backup_now(database: Any) -> Any:
     database = Path(database)
     backups = database.parent / 'backups'
     try:
@@ -46,7 +48,7 @@ def backup_now(database):
         return dict(ts=time.time(), ok=False, error=error_text(exc))
 
 
-def _daily_snapshot(database, backups):
+def _daily_snapshot(database: Any, backups: Any) -> Any:
     stamp = datetime.now(KST).strftime('%Y%m%d')
     target = backups / f'usage-{stamp}.db.gz'
     tmp = backups / f'usage-{stamp}.db.tmp'
@@ -84,7 +86,7 @@ def _daily_snapshot(database, backups):
             path.unlink(missing_ok=True)
 
 
-def _prune(backups):
+def _prune(backups: Any) -> None:
     now = time.time()
     cutoff_daily = now - KEEP_DAILY * 86400
     cutoff_weekly = now - KEEP_WEEKLY * 7 * 86400

@@ -14,8 +14,10 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+from typing import Any
 import re
 import time
+import contextlib
 
 FAMILY = 'antigravity'
 SAFE_NAME = re.compile(r'^[A-Za-z0-9._-]{1,80}$')
@@ -79,9 +81,11 @@ def paseo_dirs(settings):
     if isinstance(settings.get('paseo_home'), str) and settings['paseo_home']:
         raw.append(Path(settings['paseo_home']))
     else:
-        for value in settings.get('homes') or []:
-            if isinstance(value, str) and Path(value).is_absolute() and not _is_windows_path(value):
-                raw.append(Path(value) / '.paseo')
+        raw.extend(
+            Path(value) / '.paseo'
+            for value in settings.get('homes') or []
+            if isinstance(value, str) and Path(value).is_absolute() and not _is_windows_path(value)
+        )
     seen = set()
     result = []
     for path in raw:
@@ -129,8 +133,7 @@ def _zerosub_accounts(paseo_dir):
     return entries
 
 
-def home_candidates(settings, errors=None):
-    """Default home first, then configured, zerosub-managed and Windows homes."""
+def _configured_homes(settings):
     found = []
     configured_linux_roots = []
     if isinstance(settings.get('antigravity_auth'), str) and settings['antigravity_auth']:
@@ -198,77 +201,77 @@ def home_candidates(settings, errors=None):
                     zerosub_email_key=None,
                 )
             )
-    if settings.get('antigravity_discover_homes', True):
-        allowed_roots = [os.path.realpath(r) for r in configured_linux_roots]
-        for paseo_dir in paseo_dirs(settings):
-            paseo_real = os.path.realpath(paseo_dir)
-            try:
-                zs_accounts = _zerosub_accounts(paseo_dir)
-            except (OSError, ValueError):
-                if errors is not None:
-                    errors.append(paseo_dir)
-                zs_accounts = None
-            by_real = {}
-            main_entry = None
-            for entry in zs_accounts or []:
-                if entry['kind'] == 'main' and not entry['home']:
-                    main_entry = entry
-                elif entry['home']:
-                    try:
-                        by_real[os.path.realpath(entry['home'])] = entry
-                    except (OSError, ValueError):
-                        pass
-            main_home = next((h for h in found if os.path.realpath(Path(h['path']) / '.paseo') == paseo_real), None)
-            if main_home is None and settings.get('paseo_home'):
-                main_home = next((h for h in found if h['kind'] == 'default'), None)
-            if main_home is not None and zs_accounts is not None:
-                main_home['paseo_dir'] = paseo_dir
-                main_home['zerosub_id'] = main_entry['id'] if main_entry else 'antigravity-main'
-                main_home['zerosub_email_key'] = (main_entry or {}).get('email_key')
-            homes_dir = paseo_dir / 'zerosub' / 'homes'
-            try:
-                subdirs = sorted(homes_dir.glob('antigravity-*'))
-            except OSError:
-                subdirs = []
-            for folder in subdirs:
-                if not folder.is_dir() or not SAFE_NAME.match(folder.name):
-                    continue
-                try:
-                    real = os.path.realpath(folder)
-                except (OSError, ValueError):
-                    continue
-                entry = by_real.get(real)
-                found.append(
-                    dict(
-                        path=str(folder),
-                        auth_file=folder / AUTH_RELATIVE,
-                        kind='zerosub',
-                        paseo_dir=paseo_dir,
-                        name=folder.name,
-                        zerosub_id=(entry or {}).get('id') or folder.name,
-                        zerosub_email_key=(entry or {}).get('email_key'),
-                    )
+    return found, configured_linux_roots
+
+
+def _discover_paseo_dir(paseo_dir, settings, found, allowed_roots, errors):
+    paseo_real = os.path.realpath(paseo_dir)
+    try:
+        zs_accounts = _zerosub_accounts(paseo_dir)
+    except (OSError, ValueError):
+        if errors is not None:
+            errors.append(paseo_dir)
+        zs_accounts = None
+    by_real = {}
+    main_entry = None
+    for entry in zs_accounts or []:
+        if entry['kind'] == 'main' and not entry['home']:
+            main_entry = entry
+        elif entry['home']:
+            with contextlib.suppress(OSError, ValueError):
+                by_real[os.path.realpath(entry['home'])] = entry
+    main_home = next((h for h in found if os.path.realpath(Path(h['path']) / '.paseo') == paseo_real), None)
+    if main_home is None and settings.get('paseo_home'):
+        main_home = next((h for h in found if h['kind'] == 'default'), None)
+    if main_home is not None and zs_accounts is not None:
+        main_home['paseo_dir'] = paseo_dir
+        main_home['zerosub_id'] = main_entry['id'] if main_entry else 'antigravity-main'
+        main_home['zerosub_email_key'] = (main_entry or {}).get('email_key')
+    try:
+        subdirs = sorted((paseo_dir / 'zerosub' / 'homes').glob('antigravity-*'))
+    except OSError:
+        subdirs = []
+    for folder in subdirs:
+        if not folder.is_dir() or not SAFE_NAME.match(folder.name):
+            continue
+        try:
+            real = os.path.realpath(folder)
+        except (OSError, ValueError):
+            continue
+        entry = by_real.get(real)
+        found.append(
+            dict(
+                path=str(folder),
+                auth_file=folder / AUTH_RELATIVE,
+                kind='zerosub',
+                paseo_dir=paseo_dir,
+                name=folder.name,
+                zerosub_id=(entry or {}).get('id') or folder.name,
+                zerosub_email_key=(entry or {}).get('email_key'),
+            )
+        )
+    for real, entry in by_real.items():
+        folder = Path(entry['home'])
+        if not folder.is_absolute() or not SAFE_NAME.match(folder.name) or not folder.is_dir():
+            continue
+        inside = real.startswith(paseo_real + os.sep) or any(
+            real == root or real.startswith(root + os.sep) for root in allowed_roots
+        )
+        if inside:
+            found.append(
+                dict(
+                    path=str(folder),
+                    auth_file=folder / AUTH_RELATIVE,
+                    kind='zerosub',
+                    paseo_dir=paseo_dir,
+                    name=folder.name,
+                    zerosub_id=entry['id'],
+                    zerosub_email_key=entry['email_key'],
                 )
-            for real, entry in by_real.items():
-                folder = Path(entry['home'])
-                if not folder.is_absolute() or not SAFE_NAME.match(folder.name) or not folder.is_dir():
-                    continue
-                inside = real.startswith(paseo_real + os.sep) or any(
-                    real == root or real.startswith(root + os.sep) for root in allowed_roots
-                )
-                if not inside:
-                    continue
-                found.append(
-                    dict(
-                        path=str(folder),
-                        auth_file=folder / AUTH_RELATIVE,
-                        kind='zerosub',
-                        paseo_dir=paseo_dir,
-                        name=folder.name,
-                        zerosub_id=entry['id'],
-                        zerosub_email_key=entry['email_key'],
-                    )
-                )
+            )
+
+
+def _dedupe_homes(found):
     unique = {}
     for home in found:
         try:
@@ -292,7 +295,17 @@ def home_candidates(settings, errors=None):
     return list(unique.values())
 
 
-_identities = {}
+def home_candidates(settings, errors=None):
+    """Default home first, then configured, zerosub-managed and Windows homes."""
+    found, configured_linux_roots = _configured_homes(settings)
+    if settings.get('antigravity_discover_homes', True):
+        allowed_roots = [os.path.realpath(r) for r in configured_linux_roots]
+        for paseo_dir in paseo_dirs(settings):
+            _discover_paseo_dir(paseo_dir, settings, found, allowed_roots, errors)
+    return _dedupe_homes(found)
+
+
+_identities: dict[str, Any] = {}
 
 
 def identity_of(auth_file):
@@ -438,7 +451,7 @@ def accounts(store, settings, now=None):
                 ),
             )
             zerosub_ids = list(dict.fromkeys(h['zerosub_id'] for h in members if h.get('zerosub_id')))
-            auth_method = next((h['auth_method'] for h in ([best] + members) if h.get('auth_method')), None)
+            auth_method = next((h['auth_method'] for h in ([best, *members]) if h.get('auth_method')), None)
             contexts.append(
                 dict(
                     route=route,
@@ -481,10 +494,8 @@ def home_routes(store, settings, now=None):
     mapping = {}
     for ctx in ctxs:
         for h in ctx['homes']:
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 mapping[os.path.realpath(h['path'])] = ctx['route']
-            except (OSError, ValueError):
-                pass
     return mapping, ctxs
 
 

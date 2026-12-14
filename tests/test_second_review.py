@@ -175,7 +175,7 @@ class TelemetryIdleTests(Base):
         self.assertEqual(made.timeout, 10)
         made.timeout = 0.3  # the same mechanism, without waiting ten seconds here
         server = ThreadingHTTPServer(('127.0.0.1', 0), made)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True)
         worker.start()
         try:
             with socket.create_connection(server.server_address, timeout=5) as idle:

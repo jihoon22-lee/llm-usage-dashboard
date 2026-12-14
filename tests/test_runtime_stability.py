@@ -100,7 +100,7 @@ class IsolatedCheckTests(unittest.TestCase):
         started = time.monotonic()
         with self.assertRaises(ReconcileFailed) as raised:
             run_reconcile(
-                self.store.path, self.cfg, timeout=1.0, poll=0.2, ping=lambda: pings.append(1), command=command
+                self.store.path, self.cfg, timeout=0.35, poll=0.08, ping=lambda: pings.append(1), command=command
             )
         self.assertEqual(str(raised.exception), 'TimeoutError')
         self.assertLess(time.monotonic() - started, 15)
@@ -113,9 +113,9 @@ class IsolatedCheckTests(unittest.TestCase):
         command = [
             sys.executable,
             '-c',
-            'import time, json, sys; sys.stdin.read(); time.sleep(0.6); print(json.dumps({"ok": 1}))',
+            'import time, json, sys; sys.stdin.read(); time.sleep(0.2); print(json.dumps({"ok": 1}))',
         ]
-        self.assertEqual(run_reconcile(self.store.path, self.cfg, poll=0.2, ping=ping, command=command), {'ok': 1})
+        self.assertEqual(run_reconcile(self.store.path, self.cfg, poll=0.05, ping=ping, command=command), {'ok': 1})
 
     def test_a_child_that_dies_is_reported_by_how_it_ended(self):
         for code, text in (('import os; os.abort()', 'signal SIGABRT'), ('import sys; sys.exit(3)', 'exit 3')):

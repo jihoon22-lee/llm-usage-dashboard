@@ -628,7 +628,7 @@ class ReconciliationTests(unittest.TestCase):
         from llm_usage.telemetry import handler
 
         server = ThreadingHTTPServer(('127.0.0.1', 0), handler(self.store, 'fixture-token'))
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True)
         worker.start()
         try:
             for headers, status in [

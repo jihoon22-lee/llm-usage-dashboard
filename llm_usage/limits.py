@@ -1,10 +1,12 @@
 """Official quota fields only; never infer reset from a subscription duration."""
 
+from typing import Any
+
 import json
 from pathlib import Path
-import shutil  # noqa: F401 - tests patch llm_usage.limits.shutil.which
-import socket  # noqa: F401 - tests patch llm_usage.limits.socket.create_connection
-import subprocess  # noqa: F401 - tests patch llm_usage.limits.subprocess.run
+import shutil  # noqa: F401 — re-exported for test monkeypatching
+import socket  # noqa: F401 — re-exported for test monkeypatching
+import subprocess  # noqa: F401 — re-exported for test monkeypatching
 import time
 import urllib.error
 import urllib.request
@@ -62,11 +64,11 @@ from .providers.opencode import OPENCODE_GO_USAGE_URL, go_limits
 from .util import log_exception
 
 __all__ = [
-    'AccountMetadataMissing',
     'CLAUDE_SOURCES',
     'MAX_RETRY_AFTER',
-    'NoRedirect',
     'OPENCODE_GO_USAGE_URL',
+    'AccountMetadataMissing',
+    'NoRedirect',
     '_agy_endpoints',
     '_agy_post',
     '_codex_account_metadata',
@@ -112,12 +114,12 @@ __all__ = [
 ]
 
 
-def _poll_claude_account_fast(store, settings, account):
+def _poll_claude_account_fast(store: Any, settings: Any, account: Any) -> None:
     poll_claude(store, settings, account)
     poll_claude_resources(store, settings, account)
 
 
-def _poll_claude_account_cloud(store, settings, account):
+def _poll_claude_account_cloud(store: Any, settings: Any, account: Any) -> None:
     from .claude_accounts import suffix
 
     route = (account or {}).get('route', 'claude-code')
@@ -130,7 +132,7 @@ def _poll_claude_account_cloud(store, settings, account):
             store.source(c, 'claude-cloud' + tag, 'error', f'클라우드 세션 수집 실패 ({type(exc).__name__})')
 
 
-def _poll_codex_or_opencode(store, settings, route, manual=False):
+def _poll_codex_or_opencode(store: Any, settings: Any, route: Any, manual: bool = False) -> Any:
     if route == 'opencode-go' and not manual:
         with store.connect() as c:
             pause = store.state(c, 'opencode_go_poll', {})
@@ -153,7 +155,7 @@ def _poll_codex_or_opencode(store, settings, route, manual=False):
             auth = json.loads(Path(settings['opencode_auth']).read_text()).get('opencode-go', {})
             if auth.get('type') != 'api' or not auth.get('key'):
                 raise ValueError('구독 인증 미제공')
-            req = urllib.request.Request(
+            req = urllib.request.Request(  # noqa: S310 — OPENCODE_GO_USAGE_URL is hardcoded https://
                 OPENCODE_GO_USAGE_URL,
                 headers={
                     'Authorization': 'Bearer ' + auth['key'],
@@ -238,7 +240,9 @@ def _poll_codex_or_opencode(store, settings, route, manual=False):
     return route == 'codex' and account.get('account/usage/read') is not None
 
 
-def poll_slow_sources(store, settings, *, claude_accounts=None, poll_codex_threads=False):
+def poll_slow_sources(
+    store: Any, settings: Any, *, claude_accounts: Any = None, poll_codex_threads: bool = False
+) -> None:
     """Run heavier cloud-session and Codex thread probes concurrently without blocking fast quota refresh."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -252,7 +256,7 @@ def poll_slow_sources(store, settings, *, claude_accounts=None, poll_codex_threa
             if not (account is not None and not account.get('home'))
             and (account or {}).get('route', 'claude-code') not in ended
         ]
-    tasks = [lambda a=account: _poll_claude_account_cloud(store, settings, a) for account in claude_accounts]
+    tasks: list[Any] = [lambda a=account: _poll_claude_account_cloud(store, settings, a) for account in claude_accounts]
     if poll_codex_threads and 'codex' not in ended:
         tasks.append(lambda: poll_codex_thread(store, settings))
     if not tasks:
@@ -269,53 +273,36 @@ def poll_slow_sources(store, settings, *, claude_accounts=None, poll_codex_threa
                 log_exception('poll_slow_sources', exc)
 
 
-def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
-    from concurrent.futures import ThreadPoolExecutor
-
+def _build_poll_tasks(store: Any, settings: Any, ended: Any, target_set: Any, manual: Any) -> tuple[Any, Any]:
+    from .antigravity_accounts import accounts as antigravity_contexts, is_antigravity, suffix as agy_suffix
     from .claude_accounts import is_claude, suffix
-    from .config import ended_routes
 
-    target_set = set(targets) if targets is not None else None
-
-    def _want(name):
+    def _want(name: Any) -> Any:
         return target_set is None or name in target_set
 
-    ended = ended_routes(settings)
-    # Ended Claude accounts, discoverable now or not: their sources (and status line) end.
+    active_claude = []
     if _want('claude-code'):
         for route in sorted(r for r in ended if is_claude(r)):
             mark_ended(store, route, *(name + suffix(route) for name in CLAUDE_SOURCES))
-    active_claude = []
-    if _want('claude-code'):
-        for account in claude_contexts(store, settings):
-            # An account seen only through a home whose login is never read (Windows).
-            if account is not None and not account.get('home'):
-                continue
-            route = (account or {}).get('route', 'claude-code')
-            if route in ended:
-                continue
-            active_claude.append(account)
-
-    tasks = []
+        active_claude = [
+            acct
+            for acct in claude_contexts(store, settings)
+            if (acct is None or acct.get('home')) and (acct or {}).get('route', 'claude-code') not in ended
+        ]
+    tasks: list[tuple[str, Any]] = []
     if active_claude:
 
-        def _poll_all_claude():
-            for account in active_claude:
-                _poll_claude_account_fast(store, settings, account)
+        def _poll_claude_all() -> None:
+            for a in active_claude:
+                _poll_claude_account_fast(store, settings, a)
 
-        tasks.append(('claude', _poll_all_claude))
+        tasks.append(('claude', _poll_claude_all))
     if _want('devin'):
         if 'devin' in ended:
             mark_ended(store, 'devin')
         else:
             tasks.append(('devin', lambda: poll_devin(store, settings)))
     if _want('antigravity'):
-        from .antigravity_accounts import (
-            accounts as antigravity_contexts,
-            is_antigravity,
-            suffix as agy_suffix,
-        )
-
         for route in sorted(r for r in ended if is_antigravity(r)):
             mark_ended(
                 store,
@@ -327,10 +314,9 @@ def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
         active_agy = [acct for acct in antigravity_contexts(store, settings) if acct['route'] not in ended]
         if 'antigravity' not in ended or active_agy:
 
-            def _poll_antigravity():
+            def _poll_antigravity() -> None:
                 if active_agy:
                     poll_antigravity_zerosub(store, settings, contexts=active_agy)
-                    # After the cache read: it runs only when that left a window unread.
                     poll_antigravity_cli(store, settings, contexts=active_agy)
                 if 'antigravity' not in ended:
                     poll_antigravity_app(store, settings)
@@ -343,7 +329,18 @@ def poll_limits(store, settings, manual=False, include_slow=True, targets=None):
             mark_ended(store, route, *(('codex-account-usage', 'codex-thread-usage') if route == 'codex' else ()))
         else:
             tasks.append((route, lambda r=route: _poll_codex_or_opencode(store, settings, r, manual=manual)))
+    return tasks, active_claude
 
+
+def poll_limits(
+    store: Any, settings: Any, manual: bool = False, include_slow: bool = True, targets: Any = None
+) -> dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .config import ended_routes
+
+    target_set = set(targets) if targets is not None else None
+    tasks, active_claude = _build_poll_tasks(store, settings, ended_routes(settings), target_set, manual)
     codex_thread_ready = False
     if tasks:
         with ThreadPoolExecutor(max_workers=min(6, len(tasks))) as pool:

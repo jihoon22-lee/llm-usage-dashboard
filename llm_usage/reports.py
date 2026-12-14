@@ -4,7 +4,10 @@ A report covers one finished Monday-Sunday week in KST and is kept as state
 'report:<monday>' so it is built once and survives restarts.
 """
 
+from typing import Any
+
 from datetime import datetime, timedelta
+from itertools import pairwise
 import json
 
 from .store import KST
@@ -30,19 +33,19 @@ SOURCE_GAPS = {'antigravity-zerosub': 1500}
 SETTLE_AFTER = max(OBSERVATION_GAP, *SOURCE_GAPS.values())
 
 
-def observation_gap(source):
+def observation_gap(source: Any) -> Any:
     """How far apart two readings of this source may be and still be one observed interval."""
     return SOURCE_GAPS.get(str(source).split(':', 1)[0], OBSERVATION_GAP)
 
 
-def last_week(now):
+def last_week(now: Any) -> tuple[Any, Any]:
     """(monday, next monday) of the most recent finished week, as KST datetimes."""
     today = datetime.fromtimestamp(now, KST).replace(hour=0, minute=0, second=0, microsecond=0)
     this_monday = today - timedelta(days=today.weekday())
     return this_monday - timedelta(days=7), this_monday
 
 
-def _totals(usage):
+def _totals(usage: Any) -> dict[str, Any]:
     from .insights import token_total
     from .store import METRICS
 
@@ -57,7 +60,7 @@ def _totals(usage):
     )
 
 
-def _points(c, route, bucket, source, start, end, since=None):
+def _points(c: Any, route: Any, bucket: Any, source: Any, start: Any, end: Any, since: Any = None) -> Any:
     """One source stream's readings for [start, end), segmented (insights.segment).
 
     Readings up to one observation gap outside the week join it, so an interval or a reset at
@@ -83,18 +86,18 @@ def _points(c, route, bucket, source, start, end, since=None):
     points = segment(rows, interruptions, gap)
     # A fetch failure since the previous reading, whichever break reason segment() gives
     # first (a reset or a rise in remaining can come before 'error').
-    for previous, point in zip(points, points[1:]):
+    for previous, point in pairwise(points):
         point['interrupted'] = any(previous['checked'] < t <= point['checked'] for t in interruptions)
     return points
 
 
-def _use(points, start, end, gap=OBSERVATION_GAP):
+def _use(points: Any, start: Any, end: Any, gap: Any = OBSERVATION_GAP) -> tuple[Any, Any, Any]:
     """(observed seconds, 0% seconds, remaining before each observed reset) inside [start, end).
     Readings more than `gap` seconds apart leave the time between them unobserved."""
     observed = zero = 0.0
     before = []
     epoch_reset = None
-    for previous, point in zip(points, points[1:]):
+    for previous, point in pairwise(points):
         if previous['break_before']:
             epoch_reset = previous['resets']
         span = point['checked'] - previous['checked']
@@ -124,7 +127,7 @@ def _use(points, start, end, gap=OBSERVATION_GAP):
     return observed, zero, before
 
 
-def _streams(c, start, end):
+def _streams(c: Any, start: Any, end: Any) -> Any:
     """[(route, bucket, source, points)] observed in [start, end), one source stream per bucket.
 
     One bucket is often observed by two streams (account poll and local status line,
@@ -155,10 +158,10 @@ def _streams(c, start, end):
     return chosen
 
 
-def _names(c):
+def _names(c: Any) -> tuple[Any, Any]:
     """The provider's own bucket label and, with several Claude or Antigravity accounts, account names."""
 
-    def label(route, bucket):
+    def label(route: Any, bucket: Any) -> Any:
         row = c.execute('SELECT data FROM state WHERE key=?', ('label:' + route + ':' + bucket,)).fetchone()
         return json.loads(row[0]) if row else None
 
@@ -175,7 +178,7 @@ def _names(c):
     return label, names
 
 
-def _accounts(c, usage):
+def _accounts(c: Any, usage: Any) -> Any:
     """Several Claude or Antigravity accounts: each split by account (계정 미확인 included for
     Claude, so the parts add up to the service), with the names of the moment; None with one account."""
     from .claude_accounts import UNKNOWN
@@ -195,7 +198,7 @@ def _accounts(c, usage):
     return rows or None
 
 
-def exhaustions(c, start, end):
+def exhaustions(c: Any, start: Any, end: Any) -> list[Any]:
     """Quota exhaustions (remaining reaching 0 from above) observed in [start, end),
     per route and bucket, in each bucket's own source stream."""
     counts = {}
@@ -228,7 +231,7 @@ def exhaustions(c, start, end):
     ]
 
 
-def quota_use(c, start, end):
+def quota_use(c: Any, start: Any, end: Any) -> Any:
     """How each quota window was used in [start, end), from observations only.
 
     observed_hours: time covered by consecutive observations (no gap over the source's
@@ -269,10 +272,10 @@ def quota_use(c, start, end):
     return out
 
 
-def residual_share(c, start, end):
+def residual_share(c: Any, start: Any, end: Any) -> dict[str, Any] | None:
     """The Codex account residual (account day total minus this PC's records) of the
     account days lying wholly inside [start, end), with the account total of those same
-    days. Account days run 09:00–09:00 KST, so a Monday–Sunday week covers six of them;
+    days. Account days run 09:00-09:00 KST, so a Monday-Sunday week covers six of them;
     None when no such day was received."""
     from .reconciliation import account_days, supplements
 
@@ -284,7 +287,7 @@ def residual_share(c, start, end):
     return dict(tokens=residual, account_tokens=sum(r['tokens'] for r in days), days=len(days))
 
 
-def history_cutoff(store, c):
+def history_cutoff(store: Any, c: Any) -> Any:
     """Quota history older than this is gone (None: nothing pruned yet). A later, longer
     retention_days does not bring it back."""
     cutoff = store.state(c, 'history_cutoff')
@@ -294,19 +297,19 @@ def history_cutoff(store, c):
     return cutoff
 
 
-def quota_covered(store, c, start):
+def quota_covered(store: Any, c: Any, start: Any) -> Any:
     """Whether quota history from `start` on is still kept; a rebuilt older week keeps the
     figures computed back then."""
     cutoff = history_cutoff(store, c)
     return cutoff is None or start >= cutoff
 
 
-def quota_covered_from(store, c, start):
+def quota_covered_from(store: Any, c: Any, start: Any) -> Any:
     """Where the quota history kept from `start` on begins."""
     return max(start, history_cutoff(store, c) or start)
 
 
-def quota_rows(c, start, end, exhausted=None):
+def quota_rows(c: Any, start: Any, end: Any, exhausted: Any = None) -> Any:
     """Quota use per window in [start, end) with its exhaustion count (exhausted)."""
     if exhausted is None:
         exhausted = exhaustions(c, start, end)
@@ -334,7 +337,7 @@ def quota_rows(c, start, end, exhausted=None):
     return use
 
 
-def streaks(store, c, monday, exhausted):
+def streaks(store: Any, c: Any, monday: Any, exhausted: Any) -> Any:
     """{(route, bucket): consecutive weeks ending with this one that had an exhaustion},
     from the stored reports of the previous weeks; a missing week ends a run."""
     out = {}
@@ -352,7 +355,7 @@ def streaks(store, c, monday, exhausted):
     return out
 
 
-def build(store, now, pricing=None):
+def build(store: Any, now: Any, pricing: Any = None) -> Any:
     # Every usage view of the week and the residual share read the same supplements.
     from .reconciliation import held
 
@@ -360,7 +363,7 @@ def build(store, now, pricing=None):
         return _build(store, now, pricing)
 
 
-def _build(store, now, pricing=None):
+def _build(store: Any, now: Any, pricing: Any = None) -> dict[str, Any]:
     monday, next_monday = last_week(now)
     day = lambda d: d.strftime('%Y-%m-%d')
     span = dict(period='custom', granularity='day', pricing=pricing, sections='core', origins=False)
@@ -444,7 +447,7 @@ def _build(store, now, pricing=None):
     )
 
 
-def recount_exhaustions(store, now):
+def recount_exhaustions(store: Any, now: Any) -> None:
     """Once: reports built before exhaustions were counted per bucket (not per stream)
     are corrected for the weeks whose quota history is still retained."""
     with store.connect() as c:
@@ -465,7 +468,7 @@ def recount_exhaustions(store, now):
         store.save_state(c, 'reports:exhaustions-v2', True)
 
 
-def ensure_report(store, now, pricing=None):
+def ensure_report(store: Any, now: Any, pricing: Any = None) -> Any:
     """Build the finished weeks that have no report yet, newest last; returns the
     newest one when it was built now (only that one is announced).
 
@@ -479,7 +482,7 @@ def ensure_report(store, now, pricing=None):
         return _ensure_report(store, now, pricing)
 
 
-def _ensure_report(store, now, pricing=None):
+def _ensure_report(store: Any, now: Any, pricing: Any = None) -> Any:
     monday, _ = last_week(now - SETTLE_AFTER)
     recount_exhaustions(store, now)
     # Reconcile previously published local reports after a backfill. Do not
@@ -551,7 +554,7 @@ def _ensure_report(store, now, pricing=None):
     return report if missing and missing[0] == 0 else None
 
 
-def this_week(store, now, pricing=None):
+def this_week(store: Any, now: Any, pricing: Any = None) -> dict[str, Any]:
     """This week so far (KST Monday 00:00 to now) against last week cut at the same time:
     the period cards' comparison (`prior`), with this week's services, Claude accounts and
     quota use so far (None once the quota history of the week is pruned)."""
@@ -594,7 +597,7 @@ def this_week(store, now, pricing=None):
     )
 
 
-def recent(store, limit=KEEP):
+def recent(store: Any, limit: Any = KEEP) -> Any:
     with store.connect() as c:
         return [
             store.state(c, r[0])
@@ -604,7 +607,7 @@ def recent(store, limit=KEEP):
         ]
 
 
-def summary(report, residual_label=None, names=None):
+def summary(report: Any, residual_label: Any = None, names: Any = None) -> Any:
     """Plain-text body for an external notification. `names`: the Claude account names set
     in the dashboard, over the ones stored at build time."""
     from .notify import SERVICE, _label
@@ -656,10 +659,10 @@ def summary(report, residual_label=None, names=None):
     return '\n'.join(lines)
 
 
-def _with_streaks(report):
+def _with_streaks(report: Any) -> list[Any]:
     runs = {(q['route'], q['bucket']): q.get('streak', 0) for q in report.get('quota_use') or []}
     return [{**e, 'streak': runs.get((e['route'], e['bucket']), 0)} for e in report['exhausted']]
 
 
-def _hours(value):
+def _hours(value: Any) -> Any:
     return f'{round(value * 60)}분' if value < 1 else f'{value:.1f}시간'.replace('.0시간', '시간')

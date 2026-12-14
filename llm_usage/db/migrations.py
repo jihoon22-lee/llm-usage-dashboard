@@ -1,16 +1,18 @@
 """Explicit sequential SQLite schema migrations tracked via PRAGMA user_version."""
 
+from typing import Any
+
 import sqlite3
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
-def current_version(c):
+def current_version(c: Any) -> Any:
     row = c.execute('PRAGMA user_version').fetchone()
     return int(row[0]) if row else 0
 
 
-def _v1_base_tables(c):
+def _v1_base_tables(c: Any) -> None:
     c.executescript(
         '''
         CREATE TABLE IF NOT EXISTS events (
@@ -65,7 +67,7 @@ def _v1_base_tables(c):
     )
 
 
-def _v2_event_columns(c):
+def _v2_event_columns(c: Any) -> None:
     from .schema import DETAILS, NAMED_EFFORT_ROUTES, model_effort
 
     added_text = set()
@@ -112,7 +114,7 @@ def _v2_event_columns(c):
         c.execute('UPDATE events SET reasoning_observed=1 WHERE reasoning>0')
 
 
-def _v3_event_indexes(c):
+def _v3_event_indexes(c: Any) -> None:
     c.execute(
         "CREATE INDEX IF NOT EXISTS events_claude_pending ON events(session) WHERE route='claude-code' AND account IS NULL"
     )
@@ -121,7 +123,7 @@ def _v3_event_indexes(c):
     c.execute('CREATE INDEX IF NOT EXISTS events_route_ts ON events(route,ts)')
 
 
-def _v4_subsystem_tables(c):
+def _v4_subsystem_tables(c: Any) -> None:
     from ..claude_accounts import initialize as initialize_accounts
     from ..claude_attribution import initialize as initialize_attribution
     from ..codex_activity import initialize as initialize_activity
@@ -137,16 +139,20 @@ def _v4_subsystem_tables(c):
     initialize_activity(c)
 
 
-def _v5_antigravity_accounts(c):
+def _v5_antigravity_accounts(c: Any) -> None:
     from ..antigravity_accounts import initialize as initialize_antigravity_accounts
 
     initialize_antigravity_accounts(c)
 
 
-def _v6_compact_aliases(c):
+def _v6_compact_aliases(c: Any) -> None:
     from ..reconciliation import compact_aliases
 
     compact_aliases(c)
+
+
+def _v7_project_ts_index(c: Any) -> None:
+    c.execute('CREATE INDEX IF NOT EXISTS events_project_ts ON events(project,ts)')
 
 
 MIGRATIONS = (
@@ -156,10 +162,11 @@ MIGRATIONS = (
     (4, _v4_subsystem_tables),
     (5, _v5_antigravity_accounts),
     (6, _v6_compact_aliases),
+    (7, _v7_project_ts_index),
 )
 
 
-def migrate(c):
+def migrate(c: Any) -> Any:
     """Apply pending schema migrations sequentially and stamp PRAGMA user_version.
 
     Legacy databases (user_version == 0) run migrations 1..N idempotently and are

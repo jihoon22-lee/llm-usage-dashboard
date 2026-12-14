@@ -8,7 +8,7 @@ import json
 import math
 import re
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
@@ -194,6 +194,39 @@ def record_task(c, account, raw, checked, kind='unknown'):
     return key
 
 
+def _extract_turn_threads(turn):
+    threads = {}
+    events = turn.get('thread_events') or {}
+    events = events.get('events', []) if isinstance(events, dict) else []
+    if not isinstance(events, list):
+        raise ValueError('invalid thread events')
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        p = event.get('params') or {}
+        if not isinstance(p, dict):
+            continue
+        if event.get('method') == 'thread/started' and isinstance(p.get('thread'), dict):
+            t = p['thread']
+            sid = text(t.get('id'), UUID)
+            if sid:
+                threads[sid] = text(t.get('parentThreadId'), UUID) or text(t.get('forkedFromId'), UUID)
+        sid = text(p.get('threadId'), UUID)
+        if sid:
+            threads.setdefault(sid, None)
+    sid = text(turn.get('thread_id'), UUID)
+    if sid:
+        threads.setdefault(sid, None)
+    worklog = turn.get('worklog') or {}
+    messages = worklog.get('messages', []) if isinstance(worklog, dict) else []
+    for msg in messages if isinstance(messages, list) else []:
+        meta = msg.get('metadata') if isinstance(msg, dict) else None
+        sid = text(meta.get('thread_id'), UUID) if isinstance(meta, dict) else None
+        if sid:
+            threads.setdefault(sid, None)
+    return threads
+
+
 def record_detail(c, task_key, raw, checked):
     if not isinstance(raw, dict) or not any(k in raw for k in ('current_assistant_turn', 'current_diff_task_turn')):
         raise ValueError('invalid task detail')
@@ -217,8 +250,6 @@ def record_detail(c, task_key, raw, checked):
         tid = text(turn.get('id'), TURN_ID)
         if not tid:
             continue
-        # Both current_* slots can describe the same turn; union the identity
-        # evidence, while the primary key makes their consumption count once.
         children = turn.get('child_turns')
         if isinstance(children, list):
             queue.extend(
@@ -229,35 +260,7 @@ def record_detail(c, task_key, raw, checked):
         seen.add(tid)
         if len(seen) > 200:
             raise ValueError('too many task turns')
-        threads = {}
-        events = turn.get('thread_events') or {}
-        events = events.get('events', []) if isinstance(events, dict) else []
-        if not isinstance(events, list):
-            raise ValueError('invalid thread events')
-        for event in events:
-            if not isinstance(event, dict):
-                continue
-            p = event.get('params') or {}
-            if not isinstance(p, dict):
-                continue
-            if event.get('method') == 'thread/started' and isinstance(p.get('thread'), dict):
-                t = p['thread']
-                sid = text(t.get('id'), UUID)
-                if sid:
-                    threads[sid] = text(t.get('parentThreadId'), UUID) or text(t.get('forkedFromId'), UUID)
-            sid = text(p.get('threadId'), UUID)
-            if sid:
-                threads.setdefault(sid, None)
-        sid = text(turn.get('thread_id'), UUID)
-        if sid:
-            threads.setdefault(sid, None)
-        worklog = turn.get('worklog') or {}
-        messages = worklog.get('messages', []) if isinstance(worklog, dict) else []
-        for msg in messages if isinstance(messages, list) else []:
-            meta = msg.get('metadata') if isinstance(msg, dict) else None
-            sid = text(meta.get('thread_id'), UUID) if isinstance(meta, dict) else None
-            if sid:
-                threads.setdefault(sid, None)
+        threads = _extract_turn_threads(turn)
         if threads:
             c.execute(
                 "DELETE FROM codex_activity_runs WHERE task_key=? AND turn_id=? AND thread_id=''", (task_key, tid)
@@ -708,7 +711,7 @@ def consumption(store, days=7, now=None):
         raise ValueError('invalid consumption period')
     now = time.time() if now is None else now
     # These are provider date labels. Do not reinterpret midnight as KST.
-    high = datetime.fromtimestamp(now, timezone.utc).date()
+    high = datetime.fromtimestamp(now, UTC).date()
     low = high - timedelta(days=days - 1)
     with store.connect() as c:
         context = _context(store, c, now)

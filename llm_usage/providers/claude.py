@@ -265,7 +265,9 @@ def poll_claude_resources(store, settings, account=None):
                 if kind == 'credits'
                 else 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1'
             )
-            request = urllib.request.Request(endpoint, headers=claude_headers(auth['accessToken']))
+            request = urllib.request.Request(  # noqa: S310 — hardcoded https://api.anthropic.com endpoint
+                endpoint, headers=claude_headers(auth['accessToken'])
+            )
             with urllib.request.build_opener(NoRedirect).open(request, timeout=10) as response:
                 return json.load(response)
 
