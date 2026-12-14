@@ -2,19 +2,35 @@
 
 ## 준비와 설치
 
-서버는 Python 3.11+, Node 24(프런트엔드 빌드용), Git, uv 0.12.23, systemd, 로그인된 Tailscale이 있는 Linux/WSL에서 실행합니다.
-WSL은 systemd를 활성화한 배포판을 사용합니다. Windows/macOS 네이티브 서버는 지원하지 않습니다.
-설치 경로·사용자 홈·데이터 경로는 ASCII 영문자·숫자·`_ . / -`만 지원합니다. 공백·한글·systemd 특수문자는 거부합니다. 프런트엔드 소스(`frontend/`)는 설치기·배포기가 서비스 소유자 권한으로 `npm ci && npm run build`로 `llm_usage/web/dist/`에 빌드합니다.
-Tailscale에서 HTTPS와 Serve를 준비하고 `tailscale status`로 본인 로그인을 확인합니다. tagged device는 개인 계정으로 초기화할 수 없습니다.
-HTTPS 9444와 로컬 8766을 사용합니다. 설치기는 기존 Funnel·다른 프록시 충돌을 거부합니다.
+- **서버** — systemd를 켠 Linux 또는 WSL을 사용합니다. Windows와 macOS에는 서버를 직접 설치할 수 없습니다.
+- **도구** — Git, Python 3.11 이상, [uv 0.12.23](https://docs.astral.sh/uv/getting-started/installation/), Node.js 24와 npm이 필요합니다.
+- **경로** — 설치 경로, 홈, 데이터 경로에는 영문자와 숫자, 밑줄, 마침표, 슬래시, 하이픈만 사용하세요.
+- **접속** — Tailscale에서 HTTPS와 Serve를 준비하고 `tailscale status`로 개인 계정 로그인을 확인하세요. 태그가 지정된 기기로는 개인 계정을 초기화할 수 없습니다. HTTPS 9444와 로컬 8766을 사용하며 기존 Funnel이나 다른 프록시와 충돌하면 설치가 중단됩니다.
 
-[README의 v0.16.8 설치 명령](../README.md)을 따릅니다. v0.16.8은 uv.lock과 React 프런트엔드(`frontend/`)를 포함한 릴리스이며 원격 main은 후속 개발 변경을 포함할 수 있습니다. 릴리스 태그 clone은 detached HEAD이므로 `git switch -c main`으로 설치·업데이트용 로컬 main을 생성합니다.
-가상환경은 checkout의 `.venv`에 만듭니다. wheel·소스 ZIP만 있는 환경은 Git 기반 서비스 업데이트를 지원하지 않습니다.
-`init`은 설정을 생성하고 `collect --once`는 로컬 수집·계정 조회를 실행합니다.
-설치기는 root로 시스템 유닛·Serve를 설정하지만 서비스는 지정한 일반 사용자로 실행합니다.
-owner를 생략하면 유효한 비root SUDO_USER를 사용합니다. root 직접 실행에서는 일반 사용자 `--owner`를 명시합니다.
-uv 설치는 [공식 설치 안내](https://docs.astral.sh/uv/getting-started/installation/)에서 버전 0.12.23을 선택합니다. 프로젝트 환경은 `uv sync --locked --no-dev`로 재현합니다.
-첫 설치는 checkout 실행이며 [릴리스 환경 전환](operations.md#릴리스-환경으로-전환)으로 개발 checkout과 운영 코드·의존성을 분리할 수 있습니다.
+### 처음 설치하기
+
+서비스를 실행할 일반 사용자로 아래 명령을 실행하세요. Windows 기록도 읽으려면 **처음 `init`을 실행할 때** [Windows 홈](#windows와-상태줄)을 지정하세요.
+
+```
+
+태그로 복제한 뒤 업데이트용 로컬 `main`을 만듭니다. Git 기반 서비스 설치와 업데이트에는 전체 저장소가 필요합니다. Release의 wheel과 소스 배포본은 CLI와 웹 런타임용입니다.
+
+`init`은 설정을 만들고 `collect --once`는 로컬 기록과 로그인된 계정의 한도를 조회합니다.
+설치기는 관리자 권한으로 systemd와 Serve를 설정합니다. 화면 빌드와 서비스 실행은 지정한 일반 사용자 권한으로 진행합니다. `--owner`를 생략하면 일반 사용자인 `SUDO_USER`를 사용합니다. root에서 직접 실행할 때는 소유자를 명시하세요.
+
+### 접속 확인
+
+설치기가 출력한 HTTPS 주소를 같은 Tailscale 네트워크에서 엽니다. **진단**에서 마지막 수집 시각과 도구별 상태를 확인하세요.
+
+```bash
+.venv/bin/llm-usage doctor
+curl --fail http://127.0.0.1:8766/healthz
+```
+
+웹이 열려도 한도가 비어 있다면 [문제 해결](operations.md#문제-해결)을 참고하세요.
+처음에는 설치한 저장소에서 서비스가 실행됩니다. 코드와 의존성을 버전별로 관리하려면 [릴리스 환경으로 전환](operations.md#릴리스-환경으로-전환)하세요.
+
+다음 설정은 필요한 도구에만 적용하세요.
 
 ## Windows와 상태줄
 

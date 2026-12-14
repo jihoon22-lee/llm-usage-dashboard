@@ -15,13 +15,18 @@ flowchart LR
 
 ## 역할과 집계
 
-로컬 기록·계정 한도는 기본 5분, 상태줄 수신함은 2초 루프에서 확인합니다. 최초 원본 수집은 더 오래 걸릴 수 있습니다. 수집기 heartbeat는 수집을 마칠 때와 대기 중 30초마다 기록합니다.
-웹은 수집 요청 ID를 기록하고 수집기는 완료 ID와 소스별 결과를 갱신합니다. Resource Guard는 선택적 통합입니다.
-collect/collect_sources/collect_backfill/antigravity/devin/statusline과 `llm_usage/providers/*`는 원본·한도 수집을, `llm_usage/db/*`(명시적 `PRAGMA user_version` 순차 마이그레이션 포함)와 `store.py`/`store_ops.py`는 이벤트·상태·한도·롤업을, `pricing.py`는 `llm_usage/data/builtin_pricing.json` 기반 단가 이력을, `aliases.py`/`simulator.py`/`diagnostics.py`/`compress.py`는 프로젝트 별칭·시뮬레이션·운영 진단·`zstd`/`gzip` 응답 압축을, `webapp.py`/`webapp_config.py`는 인증·조회·설정 API를 담당합니다.
-프런트엔드는 `frontend/`의 React 19 + TypeScript + Vite + Tailwind CSS v4 앱이며, 빌드 산출물(`llm_usage/web/dist/`)을 Flask가 콘텐츠 해시 불변 캐시(`Cache-Control: private, max-age=31536000, immutable`)와 함께 서빙합니다. API 응답은 모두 `Cache-Control: no-store`를 유지하며 `Accept-Encoding`에 따라 `zstd` 우선·`gzip` 폴백으로 압축합니다.
-provider(모델 제작사)·route(구독 경로)·model을 구분하고 요청/세션 식별자로 스트리밍·재수집·사본·부모 상속 중복을 제거합니다.
+웹과 수집기는 독립 프로세스입니다. Resource Guard 없이도 동작합니다.
+
+- **수집** — 로컬 기록과 계정 한도는 기본 5분마다, 상태줄 수신함은 2초마다 확인합니다. 첫 수집은 더 오래 걸릴 수 있습니다. 수집기는 작업 완료 시점과 대기 중 30초마다 heartbeat를 남깁니다.
+- **수동 갱신** — 웹이 요청 ID를 기록하면 수집기가 완료 ID와 수집원별 결과를 갱신합니다. 상태줄은 도구가 보낸 값만 받을 수 있습니다.
+- **저장** — SQLite 스키마는 `PRAGMA user_version` 순서로 갱신합니다. 스키마 7은 프로젝트별 기간 조회에 `events(project, ts)` 인덱스를 사용합니다.
+- **화면** — Flask가 React 빌드 결과를 제공합니다. 해시가 붙은 정적 파일은 브라우저에 1년간 캐시하고 API 응답은 `no-store`로 보냅니다. 응답 압축은 클라이언트 지원에 따라 zstd, gzip 순으로 선택합니다.
+
+### 요청과 합계
+
+모델 제작사(`provider`), 구독 경로(`route`), 모델(`model`)을 구분하고 요청/세션 식별자로 스트리밍·재수집·사본·부모 상속 중복을 제거합니다.
 Codex 누적 카운터의 초기화·부분 시작·동일 시각 모호성은 별도 표시합니다. Antigravity의 상충 요청 수치는 한 관측을 유지하고 경고합니다.
-events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. 정확한 시각 경계·세션은 이벤트를 사용합니다. [합계 규칙](usage.md)을 따릅니다.
+events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. 정확한 시각 경계·세션은 이벤트를 사용합니다. [날짜 경계와 누계 보완 규칙](collection-reconciliation.md#한국시간과-합계)을 따릅니다.
 
 사용량 응답의 세션 목록은 클라우드 보충량을 반영한 뒤 상위 100개로 정렬합니다. 로컬 상위 목록 밖의 보충 대상은 같은 기간·필터로 다시 읽어 요청 수·비용·계정 정보를 합치며, 전체 세션 수에 중복 추가하지 않습니다.
 단가의 명시적 숨김은 정확한 모델과 그 모델을 상속하는 변형의 비용 계산을 막습니다. 숨김 해제는 하위 설정이나 상위 모델의 단가를 복원하며, 설정 변경만으로 조회 캐시와 저장 리포트가 다시 계산됩니다.
@@ -169,6 +174,8 @@ Paseo zerosub 등으로 여러 Google/Antigravity 계정을 함께 쓰면 각 �
 로그인이 바뀐 홈에서 과거 DB를 다시 읽을 때 요청별로 처음 확인한 계정을 유지합니다. 처음에 계정을 확인할 수 없었던 요청은 이후 관측으로 채울 수 있습니다. 서로 다른 DB 사본에 계정 근거가 충돌하면 첫 귀속을 보존하고 원본 대조에 충돌 건수를 기록합니다. Paseo의 로컬 계정 ID는 해당 데이터 디렉터리의 캐시에만 연결합니다.
 
 ## API·신뢰 경계
+
+요청 인증과 브라우저 저장 범위는 [보안 정책](../SECURITY.md#보호-경계와-저장-데이터)을 참고하세요.
 
 | API | 역할 |
 |---|---|
