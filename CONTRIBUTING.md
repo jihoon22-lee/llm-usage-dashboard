@@ -1,7 +1,7 @@
 # 개발과 기여
 
 [구조](docs/architecture.md)와 [보안](SECURITY.md)을 먼저 확인하세요. 실제 계정·DB 없이 합성 테스트로 기여할 수 있습니다.
-운영 가상환경을 사용하지 말고 별도 checkout과 독립 .venv에서 개발합니다.
+uv 0.12.23과 Node.js 24를 준비하세요. 운영 가상환경을 사용하지 말고 별도 checkout과 독립 .venv에서 개발합니다.
 
 ```bash
 uv sync --locked
@@ -9,16 +9,19 @@ uv sync --locked
 .venv/bin/python -m unittest discover -s tests -q
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 node --check llm_usage/web/sw.js
-(cd frontend && npm ci --no-audit --no-fund && npm run typecheck && npm test && npm run build)
+(cd frontend && npm ci --no-audit --no-fund && npm run lint && npm run typecheck && npm test && npm run build)
 PYTHONPATH=. .venv/bin/python tests/browser_ci.py
 ```
 
-Node24를 사용합니다. Linux 브라우저 라이브러리가 없으면 playwright install --with-deps chromium이 필요합니다.
+CI는 Python에 Ruff, 프런트엔드에 ESLint와 TypeScript 검사를 실행합니다. Linux 브라우저 라이브러리가 없으면 playwright install --with-deps chromium이 필요합니다.
 Python 파일의 배치는 ruff 포매터가 정합니다(`ruff format .`). 개발 그룹 없이 만든 환경에서는 `uvx ruff@0.17.5`로 같은 검사를 실행합니다. 전체 포맷 커밋은 `.git-blame-ignore-revs`에 있어 `git blame --ignore-revs-file .git-blame-ignore-revs`로 건너뜁니다.
 기본 브라우저 검사는 임시 DB·합성 응답·예제 origin을 사용합니다. 실제 레이아웃·CSP·모바일 검사와 실제 계정 인증은 다릅니다.
 `tests/browser_ci.py`는 위에서 빌드한 화면을 실제 Flask API와 합성 DB로 띄워 `browser_smoke.py`(화면 전환·이전 주소·모바일 가로 넘침), `browser_features_e2e.py`(세션 분석·시뮬레이터·수동 자원 기록·진단·설정), `browser_privacy_csp.py`(엄격 CSP·오프라인 사본 범위), `browser_resilience.py`(한 화면의 표시 오류가 탭과 다른 화면을 막지 않는지, 1440/390px)를 차례로 실행합니다. 제공사 읽기와 초기화권 소비·구매 검증을 혼동하지 않습니다. 공개 fixture에는 실제 잔액·계정 식별자·인증정보를 넣지 않습니다.
 `browser_smoke.py --origin https://dashboard.example.ts.net:9444`는 본인의 사설 사이트를 명시하는 운영 검사이며 공개 CI에서 실행하지 않습니다.
-README와 사용 안내의 합성 화면(`docs/assets/*.png`)을 만들던 스크립트는 React 개편 때 제거되어, 지금은 자동으로 다시 만들지 않습니다.
+### 문서와 화면 예시
+
+문서 변경은 `python3 scripts/check_public.py`와 `git diff --check`로 확인하고 바뀐 제목으로 연결되는 링크도 열어 봅니다.
+화면 예시는 빌드 후 `tests/browser_support.py`의 `fixture_page`로 합성 데이터를 띄워 촬영합니다. 실제 계정이나 운영 DB 화면은 사용하지 않습니다. 스크린샷은 CI에서 자동 갱신되지 않습니다.
 
 ## 변경과 릴리스
 
