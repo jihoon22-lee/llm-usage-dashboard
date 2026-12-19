@@ -6,6 +6,7 @@ historical snapshots never justify reducing retained usage. No message content
 or native account identifiers leave this reader.
 """
 
+import errno
 import hashlib
 import json
 import re
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from .claude_accounts import transcript_sources
 from .record_files import RecordReadError, compressed, open_record, record_files, unsupported_files
-from .sqlite_ro import open_readonly
+from .sqlite_ro import file_identity, open_readonly
 from .store import identity, stamp
 
 VALUES = ('uncached_input', 'cached_input', 'output', 'cache_creation', 'reasoning')
@@ -78,6 +79,8 @@ def _counts():
         unavailable_sources=0,
         unsupported_files=0,
         retained_larger=0,
+        retained_without_current_source=0,
+        read_retries=0,
         detail_inconsistent_records=0,
         source_conflicts=0,
         detail_conflicts=0,
@@ -109,6 +112,34 @@ def _prefix(path, checkpoint):
     if checkpoint.get('tail'):
         return hashlib.sha256(tail).hexdigest() == checkpoint['tail']
     return not offset or tail.endswith(b'\n')
+
+
+def _committed_lines(path, checkpoint, counts):
+    """Reopen a transiently unreadable stream once, at the next unprocessed byte."""
+    offset = checkpoint.get('offset', 0)
+    position = 0
+    for attempt in range(2):
+        try:
+            if not _prefix(path, checkpoint):
+                counts['pending_files'] += 1
+                return
+            with open_record(path) as f:
+                if position:
+                    f.seek(position)
+                while position < offset:
+                    raw = f.readline()
+                    end = f.tell()
+                    if not raw or not raw.endswith(b'\n') or end > offset:
+                        raise ValueError('incomplete committed prefix')
+                    position = end
+                    yield raw
+                pending = bool(f.read(1))
+            counts['pending_files'] += int(pending)
+            return
+        except OSError as exc:
+            if attempt or exc.errno != errno.ENOMEM:
+                raise
+            counts['read_retries'] += 1
 
 
 def _codex(data, state, expected, conflicts):
@@ -373,13 +404,18 @@ def _opencode(c, sources, checkpoints):
             counts['unavailable_sources'] += 1
             continue
         counts['source_files'] += 1
-        checkpoint = checkpoints.get('opencode:' + str(path))
+        key = 'opencode:' + str(path)
+        checkpoint = checkpoints.get(key)
         if checkpoint is None:
             counts['pending_files'] += 1
             continue
         try:
             with closing(open_readonly(path)) as source:
                 source.execute('BEGIN')
+                top = source.execute('SELECT COALESCE(MAX(time_updated),0) FROM message').fetchone()[0]
+                if checkpoints.get(key + ':file-id') != file_identity(path) or top < checkpoint:
+                    counts['pending_files'] += 1
+                    continue
                 for mid, updated, raw in source.execute('SELECT id,time_updated,data FROM message'):
                     if updated > checkpoint:
                         counts['pending_records'] += 1
@@ -507,21 +543,11 @@ def _aside(c, cfg, checkpoints):
                 continue
             session = 'aside-' + identity('aside-session', path.parent.name)[:24]
             try:
-                if not _prefix(path, checkpoint):
-                    counts['pending_files'] += 1
-                    continue
-                offset = checkpoint.get('offset', 0)
-                with open_record(path) as f:
-                    while f.tell() < offset:
-                        raw = f.readline()
-                        if not raw or not raw.endswith(b'\n') or f.tell() > offset:
-                            raise ValueError('incomplete committed prefix')
-                        try:
-                            _aside_line(json.loads(raw), session, expected)
-                        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
-                            counts['unreadable_records'] += 1
-                    if f.read(1):
-                        counts['pending_files'] += 1
+                for raw in _committed_lines(path, checkpoint, counts):
+                    try:
+                        _aside_line(json.loads(raw), session, expected)
+                    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+                        counts['unreadable_records'] += 1
             except (OSError, EOFError, ValueError, RecordReadError):
                 counts['source_errors'] += 1
     counts['requests'] = len(expected)
@@ -578,16 +604,20 @@ def reconcile_sources(path, cfg):
         for route in ('codex', 'claude-code'):
             counts = result['codex_original' if route == 'codex' else 'claude']
             expected = {}
+            empty_roots = []
             flagged = set()  # Codex: conflicting copies; Claude: inconsistent details
             for source in sources:
                 if source.get('kind') != 'jsonl' or source.get('route') != route:
                     continue
                 root = Path(source['path'])
-                if not root.exists():
+                if not root.is_dir():
                     counts['unavailable_sources'] += 1
                     continue
                 counts['unsupported_files'] += unsupported_files(root)
-                for path in record_files(root):
+                paths = record_files(root)
+                if not paths:
+                    empty_roots.append(root)
+                for path in paths:
                     resolved = path.resolve()
                     if resolved in visited:
                         continue
@@ -597,27 +627,17 @@ def reconcile_sources(path, cfg):
                     if not checkpoint:
                         counts['pending_files'] += 1
                         continue
+                    state = {}
                     try:
-                        if not _prefix(path, checkpoint):
-                            counts['pending_files'] += 1
-                            continue
-                        offset = checkpoint.get('offset', 0)
-                        state = {}
-                        with open_record(path) as f:
-                            while f.tell() < offset:
-                                raw = f.readline()
-                                if not raw or not raw.endswith(b'\n') or f.tell() > offset:
-                                    raise ValueError('incomplete committed prefix')
-                                try:
-                                    data = json.loads(raw)
-                                    if route == 'codex':
-                                        _codex(data, state, expected, flagged)
-                                    else:
-                                        _claude(data, route, expected, flagged)
-                                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                                    counts['unreadable_records'] += 1
-                            if f.read(1):
-                                counts['pending_files'] += 1
+                        for raw in _committed_lines(path, checkpoint, counts):
+                            try:
+                                data = json.loads(raw)
+                                if route == 'codex':
+                                    _codex(data, state, expected, flagged)
+                                else:
+                                    _claude(data, route, expected, flagged)
+                            except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+                                counts['unreadable_records'] += 1
                     except (OSError, EOFError, ValueError, RecordReadError):
                         counts['source_errors'] += 1
             if route == 'codex':
@@ -626,6 +646,24 @@ def reconcile_sources(path, cfg):
             else:
                 counts['detail_inconsistent_records'] = len(flagged)
                 _compare_claude(c, expected, counts)
+            # Checkpoints can disappear when the collector prunes deleted files.
+            # Count only requests that actually came from these transcript sources.
+            if route == 'codex':
+                keys = (
+                    c.execute('SELECT id FROM codex_responses')
+                    if c.execute("SELECT 1 FROM sqlite_master WHERE name='codex_responses'").fetchone()
+                    else ()
+                )
+            else:
+                keys = c.execute(
+                    "SELECT o.event_id FROM usage_origins o JOIN events e ON e.id=o.event_id "
+                    "WHERE o.source='local' AND e.route='claude-code'"
+                )
+            retained = sum(key not in expected for (key,) in keys)
+            counts['retained_without_current_source'] = retained
+            for root in empty_roots:
+                if (retained and not counts['source_files']) or any(k.startswith(f'file:{root}/') for k in checkpoints):
+                    counts['unavailable_sources'] += 1
             del expected, flagged
         result['opencode'] = _opencode(c, sources, checkpoints)
         result['aside'] = _aside(c, cfg, checkpoints)

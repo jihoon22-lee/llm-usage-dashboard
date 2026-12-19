@@ -10,15 +10,14 @@ from itertools import pairwise
 import json
 import shutil
 import sqlite3
-import tempfile
-from contextlib import closing, suppress
+from contextlib import closing
 from pathlib import Path
 
-from .devin import checkpoint_of as _checkpoint_of, model_name as _model_name
+from .devin import DB_RELS, checkpoint_of as _checkpoint_of, model_name as _model_name, open_db as _devin_db
 from .sqlite_ro import open_readonly
 from .store import identity as _identity
 
-VERIFY_FORMAT = 4
+VERIFY_FORMAT = 5
 
 
 def reconcile(path, cfg):
@@ -62,7 +61,7 @@ def partial(result):
         (result.get('antigravity') or {}).get('account_conflicts', 0)
         or any(
             (result.get(s) or {}).get(k, 0)
-            for s in ('codex_original', 'claude', 'opencode', 'aside')
+            for s in ('codex_original', 'claude', 'opencode', 'aside', 'devin', 'antigravity')
             for k in (
                 'unreadable_records',
                 'pending_files',
@@ -70,6 +69,7 @@ def partial(result):
                 'unavailable_sources',
                 'unsupported_files',
                 'retained_larger',
+                'retained_without_current_source',
                 'detail_inconsistent_records',
                 'detail_conflicts',
             )
@@ -415,67 +415,67 @@ def _antigravity(path, settings):
     )
 
 
-def _devin_db(path):
-    src = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=5)
-    try:
-        src.execute('SELECT 1 FROM sqlite_master').fetchone()
-        return src, None
-    except sqlite3.Error:
-        src.close()
-    tmp = Path(tempfile.mkdtemp(prefix='verify-devin-'))
-    dst = tmp / 'sessions.db'
-    try:
-        shutil.copyfile(path, dst)
-        with suppress(OSError):
-            shutil.copyfile(str(path) + '-wal', str(dst) + '-wal')
-        return sqlite3.connect(dst), tmp
-    except BaseException:
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise
-
-
-def _devin_expected(cfg, checkpoints, unreadable=None):
+def _devin_expected(cfg, checkpoints, unreadable=None, counts=None):
     unreadable = [] if unreadable is None else unreadable
     found = {Path(s['path']) for s in cfg.get('sources', []) if s.get('kind') == 'devin'}
     for home in cfg.get('homes', []):
-        for rel in ('.local/share/devin/cli/sessions.db', 'AppData/Roaming/devin/cli/sessions.db'):
+        for rel in DB_RELS:
             p = Path(home) / rel
-            if p.exists():
+            if p.exists() or 'devin:' + str(p) in checkpoints:
                 found.add(p)
     expected = {}
-    for dbfile in found:
-        if not dbfile.exists():
+    for dbfile in sorted(found):
+        if not dbfile.is_file():
+            if counts is not None:
+                counts['unavailable_sources'] += 1
             continue
-        # Only rows the collector already had a chance to scan are expected; rows
-        # past its row_id checkpoint are collection lag, not missing events.
-        checkpoint = _checkpoint_of(checkpoints.get('devin:' + str(dbfile), 0))['row_id']
-        src, tmp = _devin_db(dbfile)
+        key = 'devin:' + str(dbfile)
+        saved = _checkpoint_of(checkpoints.get(key, 0))
+        checkpoint = saved['row_id']
         try:
-            for rid, row_id, raw in src.execute(
-                "SELECT json_extract(chat_message,'$.metadata.request_id'),row_id,chat_message "
-                "FROM message_nodes WHERE json_extract(chat_message,'$.role')='assistant'"
-            ):
-                if not rid or row_id > checkpoint:
+            inode = dbfile.stat().st_ino
+            src, tmp = _devin_db(dbfile)
+        except (OSError, sqlite3.Error):
+            if counts is None:
+                raise
+            counts['source_errors'] += 1
+            continue
+        try:
+            src.execute('BEGIN')
+            top = src.execute('SELECT COALESCE(MAX(row_id),0) FROM message_nodes').fetchone()[0]
+            if counts is not None:
+                counts['source_files'] += 1
+                if key not in checkpoints or top < checkpoint or saved.get('inode') not in (None, inode):
+                    counts['pending_files'] += 1
+                    checkpoint = 0
+            for row_id, raw in src.execute('SELECT row_id,chat_message FROM message_nodes ORDER BY row_id'):
+                if row_id > checkpoint:
+                    if counts is not None:
+                        counts['pending_records'] += 1
                     continue
+                rid = None
                 try:
-                    m = json.loads(raw).get('metadata') or {}
-                    t = m.get('metrics')
-                    if not isinstance(t, dict):
+                    message = json.loads(raw)
+                    if message.get('role') != 'assistant':
                         continue
-                    vals = (
-                        int(t.get('input_tokens') or 0),
-                        int(t.get('cache_read_tokens') or 0),
-                        int(t.get('output_tokens') or 0),
-                        int(t.get('cache_creation_tokens') or 0),
+                    m = message.get('metadata')
+                    if not isinstance(m, dict) or not isinstance(m.get('metrics'), dict):
+                        continue
+                    rid, t = m.get('request_id'), m['metrics']
+                    if not isinstance(rid, str) or not rid:
+                        raise ValueError('missing request ID')
+                    vals = tuple(
+                        int(t.get(k) or 0)
+                        for k in ('input_tokens', 'cache_read_tokens', 'output_tokens', 'cache_creation_tokens')
                     )
-                except (ValueError, TypeError, AttributeError, OverflowError):
-                    # One unreadable original row is counted; the comparison goes on.
+                    if any(vals):
+                        expected.setdefault(rid, (_model_name(m.get('generation_model')) or 'unknown', *vals))
+                except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
                     unreadable.append(rid)
-                    continue
-                # The collector skips snapshots whose metrics carry no tokens.
-                if not any(vals):
-                    continue
-                expected.setdefault(rid, (_model_name(m.get('generation_model')) or 'unknown', *vals))
+        except sqlite3.Error:
+            if counts is None:
+                raise
+            counts['source_errors'] += 1
         finally:
             src.close()
             if tmp:
@@ -484,14 +484,26 @@ def _devin_expected(cfg, checkpoints, unreadable=None):
 
 
 def _devin(path, cfg):
-    result = dict(source_errors=0, missing_events=0, mismatched_events=0, requests=0)
+    result = dict(
+        source_files=0,
+        source_errors=0,
+        missing_events=0,
+        mismatched_events=0,
+        requests=0,
+        pending_files=0,
+        pending_records=0,
+        unavailable_sources=0,
+        retained_without_current_source=0,
+    )
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as c:
+        with closing(open_readonly(path)) as c:
+            c.execute('BEGIN')
             checkpoints = {
-                k: json.loads(v) for k, v in c.execute("SELECT key,data FROM state WHERE key LIKE 'devin:%sessions.db'")
+                k: json.loads(v)
+                for k, v in c.execute("SELECT key,data FROM state WHERE key LIKE 'devin:%' AND key <> 'devin:plan'")
             }
             unreadable = []
-            expected = _devin_expected(cfg, checkpoints, unreadable)
+            expected = _devin_expected(cfg, checkpoints, unreadable, result)
             result['requests'] = len(expected)
             result['source_errors'] += len(unreadable)
             for rid, want in expected.items():
@@ -503,6 +515,8 @@ def _devin(path, cfg):
                     result['missing_events'] += 1
                 elif tuple(row[1:]) != want[1:] or row[0] != want[0]:
                     result['mismatched_events'] += 1
+            stored = c.execute("SELECT COUNT(*) FROM events WHERE route='devin'").fetchone()[0]
+            result['retained_without_current_source'] = max(0, stored - len(expected) + result['missing_events'])
     except (OSError, sqlite3.Error):
         result['source_errors'] += 1
     return result

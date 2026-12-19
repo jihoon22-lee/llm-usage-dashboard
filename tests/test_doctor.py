@@ -101,6 +101,18 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertNotIn('/home/example', self.text()[0])
 
+    def test_partial_verification_and_backup_cleanup_have_distinct_warnings(self):
+        self.healthy()
+        self.put('verify', dict(ts=NOW - 60, format=VERIFY_FORMAT, ok=True, devin={'pending_records': 1}))
+        self.put('backup', dict(ts=NOW - 60, ok=True, cleanup_error='hidden path'))
+        checks, code = self.run_checks()
+        self.assertEqual(code, 1)
+        self.assertEqual(checks['verify']['status'], 'warning')
+        self.assertTrue(checks['verify']['details']['partial'])
+        self.assertIn('부분 확인', checks['verify']['message'])
+        self.assertEqual(checks['backup']['status'], 'warning')
+        self.assertNotIn('hidden path', checks['backup']['message'])
+
     def test_an_old_backup_is_a_warning_and_a_missing_one_is_unknown(self):
         self.healthy()
         self.put('backup', dict(ts=NOW - 3 * 86400, ok=True))

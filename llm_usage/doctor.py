@@ -190,7 +190,12 @@ def _daily(name: Any, title: Any, value: Any, now: Any, stale: Any, never: Any) 
 
 
 def check_backup(c: Any, now: Any, stale: Any) -> Any:
-    return _daily('backup', '일일 백업', read_state(c, 'backup'), now, stale, '아직 실행되지 않음')
+    value = read_state(c, 'backup')
+    result = _daily('backup', '일일 백업', value, now, stale, '아직 실행되지 않음')
+    if result['status'] == OK and value.get('cleanup_error'):
+        result['status'] = WARNING
+        result['message'] += ' · 게시 후 정리 확인 필요'
+    return result
 
 
 def check_verify(c: Any, now: Any, stale: Any) -> Any:
@@ -202,7 +207,8 @@ def check_verify(c: Any, now: Any, stale: Any) -> Any:
         return check('verify', '원본 대조', UNKNOWN, '이전 형식의 결과만 있음 · 다음 대조 대기', ts=None, ok=None)
     result = _daily('verify', '원본 대조', value, now, stale, '아직 실행되지 않음')
     if result['status'] == OK and partial(value):
-        result['message'] += ' · 일부 원본은 확인하지 못함'
+        result['status'] = WARNING
+        result['message'] = f'부분 확인 · {_when(result["details"]["ts"])} · 일부 원본은 확인하지 못함'
         result['details']['partial'] = True
     return result
 

@@ -12,7 +12,7 @@ import time
 
 from .config import local_problem
 from .limits import status_limits
-from .sqlite_ro import open_readonly
+from .sqlite_ro import file_identity, open_readonly
 from .store import identity, project_label
 from .util import prefix_bounds
 
@@ -24,12 +24,21 @@ def _collect() -> Any:
 
 
 def collect_opencode(store: Any, path: Any) -> Any:
+    source_id = file_identity(path)
     src = open_readonly(path)
     try:
+        src.execute('BEGIN')
+        top = src.execute('SELECT COALESCE(MAX(time_updated),0) FROM message').fetchone()[0]
         with store.connect() as c:
             key = 'opencode:' + str(path)
             checkpoint = store.state(c, key, 0)
-            if not store.state(c, key + ':details-v1'):
+            previous_id = store.state(c, key + ':file-id')
+            # Older checkpoints knew only a timestamp. Replay them once. Clear
+            # stale retries only when a known file was replaced or rewound.
+            if previous_id is not None and (previous_id != source_id or top < checkpoint):
+                c.execute('DELETE FROM import_errors WHERE source=?', (key,))
+                checkpoint = 0
+            if previous_id is None or not store.state(c, key + ':details-v1'):
                 checkpoint = 0
             newest = checkpoint
             cols = {r[1] for r in src.execute('PRAGMA table_info(message)')}
@@ -103,7 +112,10 @@ def collect_opencode(store: Any, path: Any) -> Any:
             ):
                 newest = max(newest, row[2])
                 ingest(row)
+            if file_identity(path) != source_id:
+                raise OSError('OpenCode database replaced during collection')
             store.save_state(c, key, newest)
+            store.save_state(c, key + ':file-id', source_id)
             store.save_state(c, key + ':details-v1', True)
             return store.error_count(c, key)
     finally:

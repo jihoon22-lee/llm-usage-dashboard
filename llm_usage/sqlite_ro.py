@@ -6,6 +6,12 @@ import sqlite3
 from pathlib import Path
 
 
+def file_identity(path: Any) -> list[int]:
+    """Stable across appends, JSON-serializable, and scoped to one device."""
+    stat = Path(path).stat()
+    return [stat.st_dev, stat.st_ino]
+
+
 def _closed_wal(path: Any) -> Any:
     """A WAL-mode database whose -wal file is gone: its application closed it cleanly and
     every committed page is in the main file."""

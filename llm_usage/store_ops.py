@@ -571,7 +571,7 @@ def storage_row(store: Any, checked: Any = None) -> dict[str, Any]:
 
     database = size(store.path)
     wal = size(store.path + '-wal')
-    backups = sorted(Path(store.path).parent.glob('backups/usage-*.db.gz'))
+    backups = [p for p in Path(store.path).parent.glob('backups/usage-*.db.gz') if p.is_file()]
     kept = sum(size(p) for p in backups)
     return dict(
         name='데이터베이스',
@@ -584,7 +584,12 @@ def storage_row(store: Any, checked: Any = None) -> dict[str, Any]:
 def _verify_source_row(verify: Any, now_ts: Any, stale: Any) -> dict[str, Any]:
     if not verify:
         return dict(name='원본 대조', checked=None, status='unavailable', detail='아직 실행되지 않음')
-    from .verify import partial
+    from .verify import VERIFY_FORMAT, partial
+
+    if 'format' in verify and verify['format'] != VERIFY_FORMAT:
+        return dict(
+            name='원본 대조', checked=verify.get('ts'), status='unavailable', detail='이전 형식의 결과 · 다음 대조 대기'
+        )
 
     bad = not verify.get('ok')
     sections = ('antigravity', 'devin', 'codex_original', 'claude', 'opencode', 'aside')
@@ -617,6 +622,17 @@ def _verify_source_row(verify: Any, now_ts: Any, stale: Any) -> dict[str, Any]:
         if incomplete
         else '원본과 일치'
     )
+    if incomplete and not bad:
+        for field, label, unit in (
+            ('unavailable_sources', '원본 부재', '곳'),
+            ('pending_files', '수집 대기 파일', '개'),
+            ('pending_records', '수집 대기 기록', '건'),
+            ('unreadable_records', '해석 불가', '건'),
+            ('retained_without_current_source', '원본 없는 보관 기록', '건'),
+        ):
+            count = sum((verify.get(s) or {}).get(field, 0) for s in sections)
+            if count:
+                detail += f' · {label} {count:,}{unit}'
     return dict(name='원본 대조', checked=verify.get('ts'), status=status, detail=detail)
 
 
@@ -644,12 +660,14 @@ def live_sources(store: Any, c: Any, now_ts: Any) -> Any:
     backup = store.state(c, 'backup', {})
     if backup:
         fresh = now_ts - backup.get('ts', 0) <= 86400 + stale
+        warning = ' · 게시 후 정리 확인 필요' if backup.get('cleanup_error') else ''
         sources.append(
             dict(
                 name='일일 백업',
                 checked=backup.get('ts'),
-                status='error' if not backup.get('ok') else 'ok' if fresh else 'stale',
-                detail=backup.get('error') or f"{backup.get('file', '')} · {backup.get('size', 0) / 1e6:.0f}MB",
+                status='error' if not backup.get('ok') else 'stale' if not fresh else 'partial' if warning else 'ok',
+                detail=backup.get('error')
+                or f"{backup.get('file', '')} · {backup.get('size', 0) / 1e6:.0f}MB{warning}",
             )
         )
     else:
