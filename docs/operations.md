@@ -18,6 +18,8 @@ journalctl -u llm-usage.service -u llm-usage-collector.service --since '10 minut
 ```
 
 `doctor`는 설치 상태를 한 번에 읽기 전용으로 점검합니다. 설정 파일, DB 크기·WAL·빈 페이지, 스키마 버전(코드와 다르면 경고), collector heartbeat(상태 화면과 같은 `stale_seconds` 기준), 일일 백업·원본 대조의 시각과 성공 여부·실패 시 오류 종류, `error` 상태인 수집 소스 이름, 데이터 디렉터리의 디스크 여유 공간, 두 유닛의 `systemctl show` 상태(ActiveState·SubState·NRestarts·Result)를 각각 정상·경고·문제·미확인으로 표시합니다. 기록이 없거나 읽지 못한 값은 0이나 정상으로 채우지 않고 미확인 또는 경고로 표시하며, 소스 상세 문구·오류 메시지·인증정보는 출력하지 않습니다. DB를 만들거나 마이그레이션하지 않고(`mode=ro`) sudo도 쓰지 않습니다. `systemctl`을 쓸 수 없거나 유닛이 없으면 미확인으로 두고 실패로 보지 않습니다. 종료 코드는 모두 정상(미확인만 있어도)일 때 0, 경고가 있으면 1, 문제가 있으면 2입니다.
+원본 대조가 부분 확인이면 `doctor`에 경고로 표시합니다. 백업 파일이 정상적으로 전환된 후 보관 기한 정리 등에 실패해도 경고로 구분합니다. 다른 문제가 없으면 두 경우 모두 종료 코드는 1입니다.
+
 웹 stop/restart는 수집기에 전달됩니다. 수집기는 외부 종료 신호 후 재시작하지만 명시적인 systemctl stop 이후에는 시작하지 않습니다.
 
 멈춘 수집기는 systemd watchdog(30분)이 재시작합니다. 그 전에 watchdog 간격의 2/3 동안 응답이 없으면 한 번, 종료 신호를 받을 때 다시 모든 스레드의 Python 스택(파일·줄·함수, 값 없음)을 journal에 남기므로 멈춘 위치를 위 `journalctl`로 확인합니다. 실패 로그는 예외 종류에 HTTP 상태·원인·errno를 붙이며(`HTTPError 429`, `URLError(TimeoutError)`) 메시지와 주소는 남기지 않습니다.
@@ -100,6 +102,11 @@ rollback은 릴리스 환경에서 이전 릴리스를 그 환경과 함께 다�
 ## 백업·복구
 
 수집기는 실행 중인 DB의 한 시점 사본(`VACUUM INTO`, 삭제된 행과 테이블이 남긴 빈 페이지 제외)을 검사·압축한 파일과 pricing/local 파일을 데이터 폴더 backups에 만들고 최근 7일·월요일 4주를 보관합니다. 사본은 쓰기를 막지 않으며, 풀면 바로 쓸 수 있는 SQLite 파일입니다.
+
+날짜별 `usage-YYYYMMDD.db.gz`, `pricing.json-YYYYMMDD`, `local.json-YYYYMMDD` 경로는 같은 사본을 가리키는 상대 심볼릭 링크입니다. DB 검사와 설정 복사가 끝나면 `.daily-YYYYMMDD` 링크를 한 번에 바꿉니다. 같은 날짜의 기존 일반 파일도 다음 백업 때 이 구조로 전환합니다. 이때 없던 설정 파일은 그 날짜의 백업에서 제외됩니다. 게시 도중 중단되면 직전 정상 사본을 읽고 다음 백업 때 임시 사본을 정리합니다.
+
+외부로 복사할 때는 서비스 중지 상태에서 백업 디렉터리 전체를 숨김 파일·링크까지 보존하거나, `backups/.backup.lock`의 공유 잠금을 유지한 채 같은 날짜의 파일들을 `cp -L`로 복사하세요. 개별 링크만 복사하면 연결된 데이터가 빠집니다. 링크를 따를 수 있는 파일시스템을 사용하세요.
+
 local.json 백업에도 알림 비밀이 들어갑니다. 기본 config의 서명키·원본 설정은 별도로 안전하게 백업합니다.
 복구 시 두 서비스를 정지하고 현재 DB·WAL/SHM·설정을 보존합니다. 압축 백업을 새 파일로 풀고 PRAGMA quick_check를 확인한 뒤 소유권·권한을 맞춰 교체합니다.
 과거 WAL/SHM을 새 DB에 섞지 마세요. 같은 시각의 단가·설정을 선택적으로 복원하고 서비스 시작 후 health·heartbeat·합계를 확인합니다.
@@ -108,7 +115,7 @@ local.json 백업에도 알림 비밀이 들어갑니다. 기본 config의 서�
 .venv/bin/python tests/verify_record_totals.py --database /path/to/private-copy.db
 ```
 
-원본 검증은 읽기 전용 사본에 수행할 수 있습니다. Codex는 저장된 누적 관측, Antigravity/Devin은 접근 가능한 원본을 대조합니다. Claude/OpenCode 원본 전체 대조는 아닙니다.
+원본 검증은 읽기 전용 사본에 수행할 수 있습니다. Codex 누적 관측과 수집된 범위의 Codex·Claude·OpenCode·Aside·Antigravity·Devin 원본을 대조합니다. [대조 범위와 부분 확인 기준](collection-reconciliation.md#원본-대조와-과거-재처리)을 참고하세요.
 개인 DB·로그·대화는 공개 CI나 이슈에 올리지 않습니다.
 
 ## 문제 해결

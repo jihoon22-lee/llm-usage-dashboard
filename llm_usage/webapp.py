@@ -510,16 +510,13 @@ class _WebAppContext:
     def refresh(self) -> tuple[Response, int]:
         from .diagnostics import validate_refresh_targets
 
-        body = _payload()
-        targets = None
-        if body is not None:
-            if not isinstance(body, dict):
-                abort(400, description='요청 본문은 JSON 객체여야 합니다.')
-            if 'targets' in body and body['targets'] is not None:
-                try:
-                    targets = validate_refresh_targets(body['targets'])
-                except ValueError as error:
-                    self._refused('refresh', error, '갱신 대상을 확인하세요.')
+        body = _json_object()
+        if body.keys() - {'targets'}:
+            abort(400, description='갱신 대상 필드를 확인하세요.')
+        try:
+            targets = validate_refresh_targets(body.get('targets'))
+        except ValueError as error:
+            self._refused('refresh', error, '갱신 대상을 확인하세요.')
         with self.store.connect() as c:
             c.execute('BEGIN IMMEDIATE')
             requested = self.store.state(c, 'refresh_requested', 0)

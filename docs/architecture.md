@@ -200,7 +200,7 @@ Paseo zerosub 등으로 여러 Google/Antigravity 계정을 함께 쓰면 각 �
 | GET /api/reports, /api/notify/log | 저장된 주간 리포트(주마다 그 주의 관측 사실 `facts` 포함)·월간 구독 결산과 이번 주 현황·비밀 제외 알림 결과 |
 | GET /api/bootstrap, /api/config | CSRF 초기화·마스킹 설정(`project_aliases`·`raw_projects` 포함) |
 | GET /api/config/export, POST /api/config/import | 비밀키·알림 토큰을 제외한 설정·사용자 단가 JSON 내보내기/불러오기 |
-| POST /api/refresh | 202 수집 요청(선택적 `targets` 지원), collection의 완료 ID 확인 |
+| POST /api/refresh | JSON 객체 필수. `{}` 또는 `{"targets":null}`은 전체, `{"targets":["local"]}`은 로컬만 수집합니다. 202 응답의 요청 ID를 collection의 완료 ID와 대조합니다. 본문이 없거나 잘렸거나 객체가 아닌 경우, 또는 알 수 없는 필드가 있으면 400을 반환합니다. |
 | POST /api/config/*, /api/notify/test | 허용 설정(`project-aliases` 포함) 저장·알림 시험 |
 | POST /api/resources/manual | 수동 자원 생성, 같은 request_id의 재시도 중복 방지 |
 | PATCH /api/resources/manual/{id} | revision이 일치할 때 수동 기록 수정 |
