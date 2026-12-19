@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import functools
 import hashlib
 import json
+import math
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 from zoneinfo import ZoneInfo
@@ -108,6 +109,20 @@ def route_events(route: Any) -> tuple[Any, Any]:
     if is_antigravity(route):
         return "route='antigravity' AND account=?", (route,)
     return 'route=?', (route,)
+
+
+def time_segments(lo: float, hi: float, table: str = 'usage_hourly') -> list[tuple[str, float, float]]:
+    """Whole hours use the rollup. Half-open edge intervals keep event precision."""
+    start = math.ceil(lo / 3600) * 3600
+    end = math.floor(hi / 3600) * 3600
+    if table != 'usage_hourly' or end <= start:
+        return [('events', lo, hi)]
+    result = [('usage_hourly', start, end)]
+    if lo < start:
+        result.append(('events', lo, start))
+    if end < hi:
+        result.append(('events', end, hi))
+    return result
 
 
 def calendar_buckets(start: Any, end: Any, granularity: Any) -> Any:
