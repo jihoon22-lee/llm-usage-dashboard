@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, Copy, Database, HardDriveDownload, RefreshCw, Terminal } from 'lucide-react';
 import { api } from '../../lib/api';
 import { fmt, fmtBytes, when } from '../../lib/format';
+import { FOLLOW_UP_LABELS } from '../../lib/refresh';
 import type { SystemDiagnosticsResponse } from '../../lib/types';
 
 const TARGET_LABELS: Record<string, string> = {
@@ -175,6 +176,17 @@ export function SystemOpsCards({
             {refreshBusy ? '요청 중…' : '실행'}
           </button>
         </div>
+        {sysInfo?.refresh && sysInfo.refresh.request_id > sysInfo.refresh.completed_id && (
+          <p role="status" className="text-[12px] text-[var(--muted)]">
+            갱신 #{sysInfo.refresh.request_id} · 기본 처리 대기
+          </p>
+        )}
+        {sysInfo?.refresh?.follow_up && (
+          <p role="status" className="text-[12px] text-[var(--text-secondary)]">
+            갱신 #{sysInfo.refresh.follow_up.request_id} · {FOLLOW_UP_LABELS[sysInfo.refresh.follow_up.status]} ·{' '}
+            {when(sysInfo.refresh.follow_up.finished ?? sysInfo.refresh.follow_up.started)}
+          </p>
+        )}
         {sysInfo?.hooks && (
           <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11px]">
             <span className="inline-flex items-center gap-1.5 truncate">

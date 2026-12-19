@@ -69,7 +69,15 @@ export interface ProviderStatusPayload {
   providers: ProviderStatusEntry[];
 }
 
+export interface RefreshFollowUp {
+  request_id: number;
+  status: 'pending' | 'completed' | 'partial' | 'failed' | 'interrupted';
+  started: number;
+  finished: number | null;
+}
+
 export interface CollectionStatusResponse {
+  follow_up: RefreshFollowUp | null;
   collector: Record<string, unknown>;
   backup: Record<string, unknown>;
   verify: Record<string, unknown>;
@@ -752,6 +760,7 @@ export interface SystemDiagnosticsResponse {
     request_id: number;
     completed_id: number;
     pending_targets: string[] | null;
+    follow_up: RefreshFollowUp | null;
   };
   available_targets: string[];
 }

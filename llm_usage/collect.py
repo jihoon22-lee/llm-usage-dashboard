@@ -608,12 +608,38 @@ def sync_thresholds(store: Any, settings: Any, seen: Any) -> Any:
     return mtime
 
 
-def complete_refresh(store: Any, c: Any, request: Any, requested_at: Any, targets: Any) -> None:
+def complete_refresh(
+    store: Any, c: Any, request: int, requested_at: float, targets: Any, *, follow_up: bool = False
+) -> None:
+    """Acknowledge the fast pass atomically with its remaining work, if any."""
+    detail = dict(request_id=request, status='pending', started=time.time(), finished=None) if follow_up else None
+    store.save_state(c, 'refresh_follow_up', detail)
     store.save_state(c, 'refresh_completed_id', request)
     store.save_state(c, 'refresh_completed', requested_at)
     store.save_state(c, 'refresh_completed_targets', targets)
     if store.state(c, 'refresh_request_id', 0) == request:
         store.save_state(c, 'refresh_targets', None)
+
+
+def _finish_follow_up(store: Any, request: int | None, status: str) -> None:
+    with store.connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        previous = store.state(c, 'refresh_follow_up')
+        if (
+            not isinstance(previous, dict)
+            or previous.get('status') != 'pending'
+            or (request is not None and previous.get('request_id') != request)
+        ):
+            return
+        if (
+            status == 'completed'
+            and c.execute(
+                "SELECT 1 FROM sources WHERE checked>=? AND status IN ('error','partial','unavailable') LIMIT 1",
+                (previous['started'],),
+            ).fetchone()
+        ):
+            status = 'partial'
+        store.save_state(c, 'refresh_follow_up', {**previous, 'status': status, 'finished': time.time()})
 
 
 def _run_local_pass(store: Any, settings: Any, current_settings: Any, now: Any) -> Any:
@@ -727,29 +753,39 @@ def _run_limits_pass(
     if provider_targets is not None:
         poll_kwargs['targets'] = provider_targets
     poll_meta = poll_limits(store, current_settings, **poll_kwargs) or {}
-    manual_acked = False
+    polled_all = provider_targets is None
     if fast_manual:
         with store.connect() as c:
-            complete_refresh(store, c, request, requested_at, refresh_targets)
-        manual_acked = True
-        poll_slow_sources(
-            store,
-            current_settings,
-            claude_accounts=poll_meta.get('claude_accounts'),
-            poll_codex_threads=bool(poll_meta.get('codex_thread_ready')),
-        )
-    if provider_targets is None or 'codex' in provider_targets:
-        collect_activity(store, current_settings)
-    polled_all = provider_targets is None
-    if polled_all:
-        poll_provider_status(store, current_settings)
+            complete_refresh(store, c, request, requested_at, refresh_targets, follow_up=True)
+    status = 'completed'
+    try:
+        if fast_manual:
+            ok = poll_slow_sources(
+                store,
+                current_settings,
+                claude_accounts=poll_meta.get('claude_accounts', []),
+                poll_codex_threads=bool(poll_meta.get('codex_thread_ready')),
+            )
+            if ok is False:
+                status = 'partial'
+        if polled_all or 'codex' in provider_targets:
+            collect_activity(store, current_settings)
+        if polled_all:
+            poll_provider_status(store, current_settings)
+    except Exception as exc:
+        if not fast_manual:
+            raise
+        log_exception('manual refresh follow-up', exc)
+        status = 'failed'
+    if fast_manual:
+        _finish_follow_up(store, request, status)
     if current_settings.get('statusline_summary'):
         write_summaries(store, current_settings)
     report_local_settings(store, settings)
     check_hook_versions(store, current_settings)
     if not once:
         _run_post_poll_jobs(store, settings)
-    return manual_acked, polled_all
+    return fast_manual, polled_all
 
 
 def run(settings: Any, once: bool = False) -> None:
@@ -766,6 +802,8 @@ def run(settings: Any, once: bool = False) -> None:
             if once:
                 return
             fcntl.flock(handle, fcntl.LOCK_EX)
+        # Only the process holding collector.lock can have interrupted work.
+        _finish_follow_up(store, None, 'interrupted')
         repair_provider_labels(store)
         retire_legacy_sources(store)
         from .claude_usage import prepare_replay

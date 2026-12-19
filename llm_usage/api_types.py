@@ -258,7 +258,15 @@ class ProviderStatusPayload(TypedDict):
     providers: list[ProviderStatusEntry]
 
 
+class RefreshFollowUp(TypedDict):
+    request_id: int
+    status: Literal['pending', 'completed', 'partial', 'failed', 'interrupted']
+    started: float
+    finished: float | None
+
+
 class CollectionStatusResponse(TypedDict):
+    follow_up: RefreshFollowUp | None
     collector: dict[str, Any]
     backup: dict[str, Any]
     verify: dict[str, Any]

@@ -495,7 +495,9 @@ class _WebAppContext:
         from .provider_status import payload as provider_status
 
         with self.store.connect() as c:
+            c.execute('BEGIN')
             return jsonify(
+                follow_up=self.store.state(c, 'refresh_follow_up'),
                 collector=self.store.state(c, 'collector', {}),
                 backup=self.store.state(c, 'backup', {}),
                 verify=self.store.state(c, 'verify', {}),

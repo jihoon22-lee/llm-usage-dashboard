@@ -688,6 +688,7 @@ export function makeSystemDiagnostics(): SystemDiagnosticsResponse {
       request_id: 10,
       completed_id: 10,
       pending_targets: null,
+      follow_up: null,
     },
     available_targets: ['claude', 'codex', 'antigravity', 'gemini'],
   };
