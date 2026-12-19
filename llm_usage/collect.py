@@ -206,6 +206,7 @@ def _parse_codex_record(store: Any, c: Any, d: Any, p: Any, state: Any) -> None:
 
 
 def _parse_codex_token_count(store: Any, c: Any, d: Any, p: Any, state: Any) -> None:
+    state.pop('_native_tail', None)
     ts = stamp(d.get('timestamp'))
     if p.get('rate_limits') and ts:
         codex_limits(store, c, p['rate_limits'], ts, 'codex-local')
@@ -296,6 +297,22 @@ def _misaligned_errors(c: Any, path: Any, key: Any) -> bool:
     return False
 
 
+def _finish_codex(store: Any, c: Any, state: Any) -> None:
+    from .codex_usage import project_tail
+
+    tail = state.pop('_native_tail', None)
+    session = state.pop('_dirty', None)
+    effort = state.pop('_effort', None)
+    if session and not (tail and not effort and project_tail(store, c, session, tail)):
+        store.rebuild_codex(
+            c,
+            session,
+            dict(session=state.get('session'), project=state.get('project'), agent_kind=state.get('agent_kind')),
+        )
+    if effort:
+        store.apply_turn_efforts(c, state['session'])
+
+
 def collect_file(store: Any, path: Any, route: Any) -> Any:
     stat = path.stat()
     key = 'file:' + str(path)
@@ -337,6 +354,14 @@ def collect_file(store: Any, path: Any, route: Any) -> Any:
             from .aside import session_id
 
             state['session'] = session_id(path)
+        if (
+            route == 'codex'
+            and offset
+            and state.get('session')
+            and state.get('agent_kind') != 'fork'
+            and not state.get('fork_started')
+        ):
+            state['_native_tail'] = []
         with open_record(path) as f:
             f.seek(offset)
             while True:
@@ -350,17 +375,10 @@ def collect_file(store: Any, path: Any, route: Any) -> Any:
                 try:
                     parse_line(store, c, route, json.loads(line), state)
                 except RECORD_ERRORS as exc:
+                    state.pop('_native_tail', None)
                     store.import_error(c, key, start, type(exc).__name__)
-            if state.get('_dirty'):
-                store.rebuild_codex(
-                    c,
-                    state.pop('_dirty'),
-                    dict(
-                        session=state.get('session'), project=state.get('project'), agent_kind=state.get('agent_kind')
-                    ),
-                )
-            if state.pop('_effort', None):
-                store.apply_turn_efforts(c, state['session'])
+            if route == 'codex':
+                _finish_codex(store, c, state)
             end = f.tell()
             f.seek(max(0, end - TAIL_BYTES))
             tail = hashlib.sha256(f.read(end - max(0, end - TAIL_BYTES))).hexdigest()
