@@ -147,7 +147,12 @@ export function UsageToolbar({
           <button type="button" onClick={onToggleCompact} className="btn h-8 text-[12px]">
             {compactNums ? '축약 숫자' : '정확한 숫자'}
           </button>
-          <button type="button" onClick={onExportCsv} className="btn h-8 text-[12px]">
+          <button
+            type="button"
+            onClick={onExportCsv}
+            disabled={!usage || usage.period !== query.period}
+            className="btn h-8 text-[12px] disabled:opacity-50"
+          >
             <Download className="h-3.5 w-3.5" />
             CSV
           </button>

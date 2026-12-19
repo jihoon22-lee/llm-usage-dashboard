@@ -84,6 +84,9 @@ def fixture_client():
             store.source(c, route, 'ok', 'Synthetic browser fixture', now - 30)
         for route in ('opencode-go', 'devin'):
             store.source(c, route, 'ended', 'Synthetic inactive subscription', now - 30)
+        from llm_usage.resources import observe_account, save_auto
+
+        observe_account(c, 'codex', 'fixture-codex-acct', now - 30)
         # Account-wide daily totals above the local records: work run on the provider's side.
         today = datetime.fromtimestamp(now, timezone.utc).date()
         store.account_tokens(
@@ -94,9 +97,6 @@ def fixture_client():
         )
         store.save_state(c, 'collector', dict(status='idle', checked=now - 30))
         store.save_state(c, 'last_local', now - 30)
-        from llm_usage.resources import observe_account, save_auto
-
-        observe_account(c, 'codex', 'fixture-codex-acct', now - 30)
         save_auto(
             c,
             'codex',

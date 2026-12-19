@@ -80,10 +80,12 @@ export function UsageEfficiencyTab({
         </section>
       </div>
 
-      <section className="card p-4 space-y-3">
-        <h2 className="text-[14px] font-semibold">요일 · 시간대별 사용 패턴 (KST)</h2>
-        <WeekHourHeatmap cells={usage.heatmap || []} />
-      </section>
+      {query.period !== '1h' && (
+        <section className="card p-4 space-y-3">
+          <h2 className="text-[14px] font-semibold">요일 · 시간대별 사용 패턴 (KST)</h2>
+          <WeekHourHeatmap cells={usage.heatmap || []} />
+        </section>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section className="card p-4 space-y-3">

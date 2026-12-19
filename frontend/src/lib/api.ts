@@ -130,6 +130,7 @@ export async function api<T>(
       signal: external,
       deadline,
     });
+    if (external?.aborted) throw external.reason;
     csrfToken = boot.csrf;
   }
 
@@ -171,6 +172,7 @@ export async function api<T>(
   } catch (error) {
     if (external?.aborted) throw external.reason;
     const copy = !isWrite && cacheablePath(path) ? await lastCopy<T>(path) : null;
+    if (external?.aborted) throw external.reason;
     if (!copy) {
       const errObj = error as { name?: string };
       const msg =
@@ -191,11 +193,14 @@ export async function api<T>(
   }
 
   if (response.ok && !isWrite && cacheablePath(path)) {
+    if (external?.aborted) throw external.reason;
     await keepCopy(path, data);
+    if (external?.aborted) throw external.reason;
   }
   if (response.status === 403 && isWrite && !retried) {
     csrfToken = '';
     const boot = await api<{ csrf: string }>('/api/bootstrap', undefined, { signal: external, deadline });
+    if (external?.aborted) throw external.reason;
     csrfToken = boot.csrf;
     return api<T>(path, body, { ...options, deadline }, true);
   }

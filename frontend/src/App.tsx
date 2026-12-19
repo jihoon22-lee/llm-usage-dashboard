@@ -220,6 +220,8 @@ export function App() {
                 subTab={usageSubTab}
                 initialSubMonth={efficiencyMonth}
                 loading={usageLoading}
+                error={state.usageError}
+                onRetry={() => void loadCurrentView()}
                 onChangeQuery={(patch) => setQuery((prev) => ({ ...prev, ...patch }))}
                 onResetQuery={() => setQuery(defaultUsageQuery())}
                 onChangeSubTab={setUsageSubTab}

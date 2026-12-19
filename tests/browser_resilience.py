@@ -1,6 +1,8 @@
 """A render error in one view (an unexpected API shape) shows a message in that view; the
 header, the other views and the retry keep working, at desktop and mobile widths."""
 
+import csv
+
 from playwright.sync_api import expect, sync_playwright
 
 from browser_support import fixture_json, fixture_page, watch_csp
@@ -12,6 +14,56 @@ def broken_overview(route):
     payload = fixture_json(route.request)
     payload['models'] = None  # the overview reads models.length
     route.fulfill(json=payload)
+
+
+def check_usage_recovery(page):
+    pending = []
+    refreshes = []
+    page.on('request', lambda req: refreshes.append(req.method) if '/api/refresh' in req.url else None)
+    page.route('**/api/usage?period=7d*', lambda route: pending.append(route), times=1)
+    with page.expect_request('**/api/usage?period=7d*'):
+        page.goto(URL + '?view=usage&sub=codex')
+    export = page.get_by_role('button', name='CSV', exact=True)
+    expect(export).to_be_disabled()
+    assert 'sub=codex' in page.url
+    route = pending.pop()
+    data = fixture_json(route.request)
+    route.fulfill(json=data)
+    expect(page.get_by_role('heading', name='Codex 한도 소비 분석')).to_be_visible()
+    page.get_by_role('tab', name='추이 · 모델').click()
+    expect(page.locator('#cards')).to_contain_text('요청당 평균 1.33K')
+    gap = data['reconciliation']['unallocated_tokens']
+    assert gap > 0
+    expect(page.locator('#view-usage')).to_contain_text(f'차트 미배분 {gap:,} 토큰')
+    with page.expect_download() as download:
+        export.click()
+    with download.value.path().open(encoding='utf-8-sig', newline='') as file:
+        rows = list(csv.DictReader(file))
+    assert sum(int(row['합계']) for row in rows) == data['totals']['total_tokens']
+    unpriced = sum(int(row['미산정 토큰']) for row in rows)
+    assert unpriced == data['totals']['unpriced']
+    assert all(int(row['합계 미산정 토큰']) == unpriced for row in rows)
+    residual = next(row for row in rows if int(row['미분류 토큰']))
+    assert all(not residual[k] for k in ('일반입력', '캐시읽기', '출력', '캐시생성', '비용(USD)', '1M당비용(USD)'))
+
+    page.route(
+        '**/api/usage?period=30d*', lambda route: route.fulfill(status=503, json={'error': '조회 오류'}), times=1
+    )
+    page.locator('[data-period="30d"]').click()
+    alert = page.locator('#view-usage').get_by_role('alert')
+    expect(alert).to_contain_text('조회 오류')
+    expect(export).to_be_disabled()
+    expect(page.locator('#rows tr')).to_have_count(0)
+    alert.get_by_role('button', name='다시 조회').click()
+    expect(export).to_be_enabled()
+    expect(page.locator('#cards')).to_contain_text('요청 수90')
+    with page.expect_download() as retry:
+        export.click()
+    assert '30d' in retry.value.suggested_filename
+    with retry.value.path().open(encoding='utf-8-sig', newline='') as file:
+        assert sum(int(row['요청수']) for row in csv.DictReader(file)) == 90
+    assert not refreshes
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
 
 with sync_playwright() as p:
@@ -43,6 +95,7 @@ with sync_playwright() as p:
         expect(page.locator('#view-overview')).to_be_visible()
         expect(alert).to_have_count(0)
 
+        check_usage_recovery(page)
         assert not errors, errors
         page.close()
     browser.close()

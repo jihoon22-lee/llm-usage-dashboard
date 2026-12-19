@@ -20,7 +20,7 @@
 `GET /api/usage`의 기존 필드를 유지하며 보완이 있을 때 총량에 `total_tokens`, `recorded_tokens`,
 `supplemental_tokens`, `unclassified_tokens`를 추가합니다. `reconciliation`은 날짜 미배분 구간,
 기간 경계와 겹치는 구간, 누계 충돌과 집계 기준을 제공합니다. 보완이 없는 기존 응답에서는 생략될 수 있습니다.
-CSV의 날짜 미배분 행은 시각별 요청이 아닙니다. 세션·프로젝트 상세에도 시간 미배분 구간을 제공합니다.
+모델별 CSV의 합계에는 날짜 미배분량이 포함됩니다. `totals.unpriced`와 각 모델의 `unpriced`는 단가를 적용할 수 없는 상세 기록과 보완량을 함께 집계합니다. 사용량 표의 분류별 입력·출력으로 확인할 수 없는 토큰도 총량에 한 번만 포함합니다.
 
 ## Claude 클라우드
 
