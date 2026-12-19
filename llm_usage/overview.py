@@ -249,6 +249,7 @@ def current_month_summary(
         sections='core',
         now=now,
         origins=False,
+        include_extras=False,
     )
     subs = []
     for s in usage.get('subscriptions') or []:
@@ -428,6 +429,7 @@ def build(
         ended=ended,
         names=names,
         origins=False,
+        include_extras=False,
         project_aliases=project_aliases,
     )
     # One reading of the server totals serves every period below.
