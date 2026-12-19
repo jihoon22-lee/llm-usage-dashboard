@@ -145,6 +145,9 @@ export function makeManualResource(overrides: Partial<ResourceRow> = {}): Resour
 
 export function makeLimits(): LimitsResponse {
   return {
+    quota_policies: {},
+    history_days: 1,
+    retention_days: 30,
     now: NOW_SEC,
     collected_at: NOW_SEC - 90,
     low_percent: 20,
@@ -335,6 +338,16 @@ export function makeProviderStatus(): ProviderStatusPayload {
 
 export function makeUsage(): UsageResponse {
   return {
+    timezone: 'Asia/Seoul',
+    first_record: NOW_SEC - 30 * 86400,
+    claude_split: null,
+    antigravity_split: null,
+    spike: null,
+    antigravity_accounts: [],
+    account_gap: null,
+    unavailable_routes: [],
+    coverage: '합성 사용량',
+    token_note: '상세 요청 기준',
     period: '7d',
     start: '2026-04-04',
     end_exclusive: '2026-04-11',
@@ -824,6 +837,7 @@ export function makeSimulatorResponse(overrides: Partial<SimulatorResponse> = {}
     start: '2026-04-04',
     end_exclusive: '2026-04-11',
     elapsed_days: 7,
+    ended_routes_excluded: [],
     total_tokens: 8_000_000,
     priced_tokens: 7_800_000,
     coverage: 97.5,

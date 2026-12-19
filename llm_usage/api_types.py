@@ -1,20 +1,20 @@
 """Typed API response contracts shared between backend routes and the TypeScript frontend."""
 
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, Required, TypedDict
 
 
-class SourceRow(TypedDict, total=False):
+class SourceRow(TypedDict):
     name: str
     checked: float | None
     status: str
     detail: str
-    last_success: float | None
-    stale: bool
+    last_success: NotRequired[float | None]
+    stale: NotRequired[bool]
 
 
 class QuotaTrend(TypedDict, total=False):
-    window_minutes: int
-    available: bool
+    window_minutes: Required[int]
+    available: Required[bool]
     reason: str
     start: float
     end: float
@@ -25,10 +25,20 @@ class QuotaTrend(TypedDict, total=False):
     per_hour: float
 
 
-class QuotaRow(TypedDict, total=False):
+class QuotaEvents(TypedDict):
+    days: int
+    exhausted: int
+    last_exhausted: float | None
+    recent: list[dict[str, Any]]
+
+
+class QuotaRow(TypedDict):
     route: str
     bucket: str
-    display_name: str
+    display_name: NotRequired[str | None]
+    family: str
+    identity_verified: bool
+    last_attempt: float | None
     remaining: float | None
     resets: float | None
     reset_kst: str | None
@@ -53,12 +63,12 @@ class QuotaRow(TypedDict, total=False):
     window: dict[str, Any] | None
     window_seconds: int | None
     baseline: dict[str, float] | None
-    events: dict[str, Any] | None
+    events: QuotaEvents | None
     account_epoch: str | None
     account_label: str | None
 
 
-class LimitsResponse(TypedDict, total=False):
+class LimitsResponse(TypedDict):
     limits: list[QuotaRow]
     sources: list[SourceRow]
     now: float
@@ -76,7 +86,7 @@ class LimitsResponse(TypedDict, total=False):
     unused_hours: int
 
 
-class OverviewPeriod(TypedDict, total=False):
+class OverviewPeriod(TypedDict):
     start: str
     end_exclusive: str
     tokens: int
@@ -87,7 +97,7 @@ class OverviewPeriod(TypedDict, total=False):
     points: list[int | None]
 
 
-class OverviewResponse(TypedDict, total=False):
+class OverviewResponse(TypedDict):
     generated: float
     collected_at: float | None
     today: OverviewPeriod
@@ -100,29 +110,85 @@ class OverviewResponse(TypedDict, total=False):
     facts: list[dict[str, Any]]
 
 
-class UsageResponse(TypedDict, total=False):
+class UsageTokens(TypedDict):
+    uncached_input: int
+    cached_input: int
+    output: int
+    cache_creation: int
+    requests: int
+    reasoning: NotRequired[int]
+    cache_creation_5m: NotRequired[int]
+    cache_creation_1h: NotRequired[int]
+    cache_creation_unknown: NotRequired[int]
+    cache_ttl_observed: NotRequired[int]
+    cache_ttl_conflict: NotRequired[int]
+    reasoning_observed: NotRequired[int]
+    advisor_calls: NotRequired[int]
+    total_tokens: NotRequired[int]
+    recorded_tokens: NotRequired[int]
+    supplemental_tokens: NotRequired[int]
+    unclassified_tokens: NotRequired[int]
+    residual_tokens: NotRequired[int]
+    unpriced: NotRequired[int]
+    cost: NotRequired[float | None]
+
+
+class UsageRow(UsageTokens):
+    provider: str
+    route: str
+    model: str
+    est_cost: float | None
+
+
+class UsageSeriesPoint(TypedDict):
+    time: str
+    values: dict[str, UsageTokens]
+    range_start: NotRequired[str]
+    range_end_exclusive: NotRequired[str]
+    partial: NotRequired[bool]
+
+
+class UsageCost(TypedDict):
+    period: float | None
+    lifetime: float | None
+    coverage: float | None
+    lifetime_coverage: float | None
+    cache_savings: float | None
+    cache_estimated_tokens: int
+    by_type: dict[str, float] | None
+
+
+class UsageShared(TypedDict):
     period: str
     start: str
     end_exclusive: str
+    timezone: Literal['Asia/Seoul']
     granularity: str
     scope: str | None
-    scope_options: dict[str, list[str]]
     labels: list[str]
-    series: list[dict[str, Any]]
-    rows: list[dict[str, Any]]
-    totals: dict[str, Any]
-    lifetime: dict[str, Any]
-    cost: dict[str, Any]
+    series: list[UsageSeriesPoint]
+    subscriptions: list[dict[str, Any]]
+    reconciliation: NotRequired[dict[str, Any]]
+    sources: list[SourceRow]
+    collected_at: float | None
+
+
+class UsageCoreResponse(UsageShared):
+    first_record: float | None
+    scope_options: dict[str, list[str]]
+    rows: list[UsageRow]
+    totals: UsageTokens
+    lifetime: UsageTokens
+    cost: UsageCost
     prior: dict[str, Any] | None
     compare: dict[str, Any] | None
     heatmap: list[dict[str, Any]]
     efforts: list[dict[str, Any]]
-    subscriptions: list[dict[str, Any]]
-    reconciliation: dict[str, Any] | None
+    claude_split: list[dict[str, Any]] | None
+    antigravity_split: list[dict[str, Any]] | None
+    spike: dict[str, Any] | None
     account_gap: dict[str, Any] | None
     unavailable_routes: list[dict[str, Any]]
-    sources: list[SourceRow]
-    collected_at: float | None
     unpriced_models: list[str]
     project_budgets: dict[str, Any]
     project_aliases: dict[str, str]
@@ -130,17 +196,28 @@ class UsageResponse(TypedDict, total=False):
     residual_label: str
     claude_accounts: list[dict[str, Any]]
     antigravity_accounts: list[dict[str, Any]]
+    coverage: str
+    token_note: str
+
+
+class UsageDetails(TypedDict):
     insights: dict[str, Any]
     sessions: list[dict[str, Any]]
     sessions_total: int
     sessionless_requests: int
     projects: list[dict[str, Any]]
     calendar: list[dict[str, Any]]
-    coverage: str
-    token_note: str
 
 
-class ReportsResponse(TypedDict, total=False):
+class UsageInsightsResponse(UsageShared, UsageDetails):
+    pass
+
+
+class UsageResponse(UsageCoreResponse, UsageDetails):
+    pass
+
+
+class ReportsResponse(TypedDict):
     reports: list[dict[str, Any]]
     this_week: dict[str, Any] | None
     months: list[dict[str, Any]]
@@ -256,8 +333,15 @@ class SimulatorResponse(TypedDict):
     unpriced_target_percent: float | None
 
 
+class DatabaseDiagnostics(TypedDict):
+    bytes: int
+    wal_bytes: int
+    schema_version: int
+    table_counts: dict[str, int]
+
+
 class SystemDiagnosticsResponse(TypedDict):
-    database: dict[str, Any]
+    database: DatabaseDiagnostics
     backups: dict[str, Any]
     hooks: dict[str, Any]
     refresh: dict[str, Any]
