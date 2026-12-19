@@ -334,8 +334,8 @@ class _WebAppContext:
             build(
                 self.store,
                 pricing=self._load_pricing(),
-                subscriptions=self._active_prices(),
-                ended=ended_routes(self.config),
+                subscriptions=self.config.get('subscription_prices'),
+                ended=self.config.get('ended_subscriptions'),
                 names=account_names(self.config),
                 project_aliases=self.config.get('project_aliases'),
                 price_history=self.config.get('subscription_price_history'),
@@ -378,6 +378,7 @@ class _WebAppContext:
                     substitutions=subs_rules,
                     pricing=self._load_pricing(),
                     subscriptions=sub_prices,
+                    ended=ended_routes(self.config),
                     project_aliases=self.config.get('project_aliases'),
                 )
             )
@@ -419,8 +420,8 @@ class _WebAppContext:
                 self.store,
                 now,
                 pricing=pricing,
-                subscriptions=self._active_prices(),
-                ended=ended_routes(self.config),
+                subscriptions=self.config.get('subscription_prices'),
+                ended=self.config.get('ended_subscriptions'),
                 names=account_names(self.config),
                 price_history=self.config.get('subscription_price_history'),
             ),

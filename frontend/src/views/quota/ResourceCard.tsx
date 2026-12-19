@@ -36,8 +36,9 @@ export function ResourceCard({
 }) {
   const expiryInfo = resourceSoonestExpiry(res, now);
   const soonestLeft = expiryInfo.expires != null ? expiryInfo.expires - now : null;
-  const expiringSoon = soonestLeft != null && soonestLeft > 0 && soonestLeft <= 86400;
-  const expiringWeek = soonestLeft != null && soonestLeft > 86400 && soonestLeft <= 7 * 86400;
+  const ended = res.status === 'ended';
+  const expiringSoon = !ended && soonestLeft != null && soonestLeft > 0 && soonestLeft <= 86400;
+  const expiringWeek = !ended && soonestLeft != null && soonestLeft > 86400 && soonestLeft <= 7 * 86400;
   const isExpired = res.status === 'expired' || (soonestLeft != null && soonestLeft <= 0);
   const statusLabel = RESOURCE_STATUS_LABELS[res.status || ''] || (res.origin === 'manual' ? '수동 기록' : '자동 확인');
   const statusCls =
@@ -49,7 +50,7 @@ export function ResourceCard({
           ? 'badge-accent'
           : 'badge-neutral';
 
-  const cond = res.usage_conditions;
+  const cond = ended ? undefined : res.usage_conditions;
   const sortedGrants = [...(res.grants || [])].sort((a, b) => {
     const ae = a.expires != null && a.expires > now ? a.expires : Number.MAX_SAFE_INTEGER;
     const be = b.expires != null && b.expires > now ? b.expires : Number.MAX_SAFE_INTEGER;
@@ -128,7 +129,7 @@ export function ResourceCard({
               {sortedGrants.map((g, idx) => {
                 const gLeft = g.expires != null ? g.expires - now : null;
                 const gExpired = gLeft != null && gLeft <= 0;
-                const gSoon = gLeft != null && gLeft > 0 && gLeft <= 86400;
+                const gSoon = !ended && gLeft != null && gLeft > 0 && gLeft <= 86400;
                 const gFutureStart = g.starts != null && g.starts > now;
                 return (
                   <li
@@ -160,8 +161,8 @@ export function ResourceCard({
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--muted)]">
                       {gFutureStart && <span>시작 {formatDateTimeKst(g.starts)}</span>}
                       {g.paused && <span className="text-[var(--mid)]">일시 중지</span>}
-                      {g.usable === true && <span className="text-[var(--ok)]">지금 사용 가능</span>}
-                      {g.usable === false && g.requires_limit && <span>한도 도달 시 사용 가능</span>}
+                      {!ended && g.usable === true && <span className="text-[var(--ok)]">지금 사용 가능</span>}
+                      {!ended && g.usable === false && g.requires_limit && <span>한도 도달 시 사용 가능</span>}
                     </div>
                   </li>
                 );
@@ -170,7 +171,7 @@ export function ResourceCard({
           </div>
         )}
 
-        {res.cooldown_until != null && res.cooldown_until > now && (
+        {!ended && res.cooldown_until != null && res.cooldown_until > now && (
           <p className="text-[11px] text-[var(--mid)] tabular">
             재사용 대기: {formatDateTimeKst(res.cooldown_until)}까지 ({soon(res.cooldown_until - now)})
           </p>

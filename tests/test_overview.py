@@ -7,6 +7,7 @@ import socket
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from llm_usage import overview
 from llm_usage.insights import token_total
@@ -268,6 +269,72 @@ class OverviewWebTests(unittest.TestCase):
             data = response.get_json()
             self.assertLessEqual({'today', 'week', 'recent', 'models', 'projects', 'month', 'facts'}, set(data))
             self.assertEqual([f['kind'] for f in data['facts']], ['idle_subscription'])
+
+    def test_current_month_keeps_ended_subscription_until_the_next_kst_month(self):
+        now = stamp('2026-12-15T12:00:00+09:00')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = Store(root / 'usage.db')
+            with store.connect() as c:
+                store.event(
+                    c,
+                    'cur-codex',
+                    now - 120,
+                    'OpenAI',
+                    'codex',
+                    'gpt-test',
+                    dict(uncached_input=1_000_000),
+                )
+                store.event(
+                    c,
+                    'cur-claude',
+                    now - 120,
+                    'Anthropic',
+                    'claude-code',
+                    'claude-x',
+                    dict(uncached_input=1_000_000),
+                )
+            app = create_app(
+                dict(
+                    database=str(root / 'usage.db'),
+                    origin='https://pc.example',
+                    secret_key='t',
+                    allowed_logins=['owner'],
+                    config_file=str(root / 'config.json'),
+                    pricing=PRICING,
+                    subscription_prices={'codex': 100, 'claude-code': 80, 'devin': 20},
+                    ended_subscriptions={
+                        'claude-code': {'since': now - 60},
+                        'devin': {'since': stamp('2026-11-30T23:59:59+09:00')},
+                    },
+                )
+            )
+            env = {'REMOTE_ADDR': '', 'gunicorn.socket': SimpleNamespace(family=socket.AF_UNIX)}
+            headers = {'Tailscale-User-Login': 'owner'}
+            client = app.test_client()
+
+            def get(path, at):
+                with patch('time.time', return_value=at):
+                    response = client.get(path, base_url='https://pc.example', headers=headers, environ_overrides=env)
+                self.assertEqual(response.status_code, 200)
+                return response.get_json()
+
+            for path in ('/api/overview', '/api/reports'):
+                with self.subTest(path=path):
+                    december = get(path, now)
+                    current = december['current_month']
+                    routes = {s['route']: s for s in current['subscriptions']}
+                    self.assertEqual(set(routes), {'codex', 'claude-code'})
+                    self.assertEqual(routes['claude-code']['monthly_usd'], 80)
+                    self.assertAlmostEqual(routes['claude-code']['value'], 3.0)
+                    self.assertEqual(current['price'], 180)
+                    january = get(path, stamp('2027-01-01T00:01:00+09:00'))['current_month']
+                    self.assertEqual(january['month'], '2027-01')
+                    self.assertEqual([s['route'] for s in january['subscriptions']], ['codex'])
+                    self.assertEqual(january['price'], 100)
+                    if path == '/api/overview':
+                        idle = {f['route'] for f in december['facts'] if f['kind'] == 'idle_subscription'}
+                        self.assertFalse({'claude-code', 'devin'} & idle)
 
 
 if __name__ == '__main__':

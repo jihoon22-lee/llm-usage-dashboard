@@ -135,6 +135,29 @@ with sync_playwright() as p:
     expect(cells.last).to_be_attached()
     assert from_scope == cells.all_text_contents()
 
+    # End the synthetic subscription whose reset grant is still marked usable by the provider.
+    page.unroute('**/api/limits', limits_after_partial_collection)
+    page.locator('#btn-settings').click()
+    dialog = page.locator('#settings-dialog')
+    dialog.get_by_role('button', name='구독 · 예산 · 별칭').click()
+    dialog.get_by_text('OpenAI / Codex', exact=True).first.locator('..').get_by_role('checkbox').check()
+    with page.expect_response('**/api/config/subscription-prices') as saved:
+        dialog.get_by_role('button', name='구독 · 계정 설정 저장').click()
+    assert saved.value.ok
+    page.goto(URL + '?view=quota')
+    reference = page.locator('#view-quota details').filter(has_text='Codex 초기화권')
+    reference.locator('summary').click()
+    expect(reference.get_by_text('구독 종료', exact=True).first).to_be_visible()
+    expect(reference).not_to_contain_text('지금 사용 가능')
+    expect(page.get_by_text('24시간 이내 만료 예정 자원')).to_have_count(0)
+    page.locator('#tab-usage').click()
+    page.get_by_role('tab', name='효율 · 패턴 · 시뮬레이터').click()
+    simulator = page.locator('#simulator-panel')
+    expect(simulator.locator('tr').filter(has_text='OpenAI / Codex')).to_contain_text('구독 종료')
+    expect(simulator).to_contain_text('활성 월 구독료 비교에서 제외')
+    page.set_viewport_size({'width': 390, 'height': 844})
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
     assert not errors, errors
     browser.close()
 print('React features E2E passed')

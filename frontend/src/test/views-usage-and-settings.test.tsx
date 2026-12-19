@@ -368,9 +368,8 @@ describe('SettingsModal — All 5 Tabs & Error Handling', () => {
       />
     );
 
-    await waitFor(() => {
-      expect(screen.getByText(/월 구독료/)).toBeInTheDocument();
-    });
+    expect(await screen.findByRole('heading', { name: /월 구독료/ })).toBeInTheDocument();
+    expect(screen.getByText(/이번 달 정산에 포함되고 다음 달부터 제외/)).toBeInTheDocument();
     expect(screen.getByDisplayValue('메인 계정')).toBeInTheDocument();
 
     const saveBtns = screen.getAllByRole('button', { name: /저장/ });

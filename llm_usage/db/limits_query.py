@@ -395,7 +395,7 @@ class LimitsMixin:
             )
             policies = {route: self.state(c, 'quota_policy:' + route, {}) for route in routes}
             snapshots = {route: self.state(c, 'quota_snapshot:' + route, {}) for route in routes}
-            resources = inventory(c, now, sources)
+            resources = inventory(c, now, sources, ended=ended)
             history = quota_history(
                 c,
                 now,

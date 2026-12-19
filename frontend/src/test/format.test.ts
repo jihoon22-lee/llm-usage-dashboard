@@ -154,6 +154,26 @@ describe('format helpers', () => {
     const part2 = partitionResources([staleExpiredCloud, creditLater], now);
     expect(part2.primary.map((r) => r.id)).toEqual(['claude-credit']);
     expect(part2.reference.map((r) => r.id)).toEqual(['claude-cloud-expired']);
+
+    // Ended subscription resource with non-zero balance must fold into reference and never trigger expiry alerts
+    const endedReset: ResourceRow = {
+      id: 'claude-ended-reset',
+      route: 'claude-code:bbbbbbbbbbbb',
+      kind: 'reset',
+      origin: 'auto',
+      label: 'Claude 초기화권',
+      unit: 'count',
+      amount: 1,
+      status: 'ended',
+      expires: now + 3600,
+      expiry_known: true,
+      active_account: true,
+      effective: true,
+    };
+    expect(expiringResources([endedReset, codexReset], now, 86400).map((a) => a.resource.id)).toEqual(['codex-reset']);
+    const partEnded = partitionResources([endedReset, creditLater], now);
+    expect(partEnded.primary.map((r) => r.id)).toEqual(['claude-credit']);
+    expect(partEnded.reference.map((r) => r.id)).toEqual(['claude-ended-reset']);
     expect(unitLabel('minor')).toBe('');
     expect(unitLabel('count')).toBe('회');
     expect(unitLabel('USD')).toBe('USD');

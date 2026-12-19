@@ -312,6 +312,74 @@ class TestSimulator(unittest.TestCase):
             )
             self.assertEqual(bad.status_code, 400)
 
+    def test_ended_subscription_usage_excluded_from_active_subscription_comparison(self):
+        from llm_usage.simulator import simulate
+
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(Path(td) / 'usage.db')
+            now = time.time()
+            ended_route = 'claude-code:bbbbbbbbbbbb'
+            with store.connect() as c:
+                c.execute('INSERT INTO claude_accounts VALUES (?,?,?,?,?)', ('claude-code', 'a' * 64, now, now, '{}'))
+                c.execute('INSERT INTO claude_accounts VALUES (?,?,?,?,?)', (ended_route, 'b' * 64, now, now, '{}'))
+                store.event(
+                    c,
+                    'active-1',
+                    now - 3600,
+                    'Anthropic',
+                    'claude-code',
+                    'claude-test',
+                    dict(uncached_input=1_000_000),
+                    account='claude-code',
+                )
+                store.event(
+                    c,
+                    'ended-1',
+                    now - 3600,
+                    'Anthropic',
+                    'claude-code',
+                    'claude-test',
+                    dict(uncached_input=3_000_000),
+                    account=ended_route,
+                )
+            pricing = {'claude-test': {'input': 10.0, 'output': 10.0}, 'alternate': {'input': 5.0, 'output': 5.0}}
+            res = simulate(
+                store,
+                period='30d',
+                pricing=pricing,
+                substitutions=[dict(from_model='claude-test', to_model='alternate', ratio=1)],
+                subscriptions={'claude-code': 100},
+                ended={ended_route},
+                now=now,
+            )
+            self.assertEqual(res['ended_routes_excluded'], [ended_route])
+            by_route = {r['route']: r for r in res['by_route']}
+            self.assertFalse(by_route['claude-code']['ended'])
+            self.assertTrue(by_route[ended_route]['ended'])
+            # Total API cost covers both routes ($40 period), while subscription comparison uses active only ($10 period).
+            self.assertAlmostEqual(res['baseline_api_period'], 40.0)
+            self.assertAlmostEqual(res['simulated_api_period'], 20.0)
+            self.assertEqual(
+                res['simulated_vs_subscription']['api_monthly'], by_route['claude-code']['simulated_api_monthly']
+            )
+            self.assertAlmostEqual(
+                res['baseline_vs_subscription']['api_monthly'],
+                by_route['claude-code']['baseline_api_monthly'],
+                places=2,
+            )
+            # Scoping exclusively to the ended account yields insufficient_data instead of comparing against other active subs.
+            scoped = simulate(
+                store,
+                period='30d',
+                scope=f'account:{ended_route}',
+                pricing=pricing,
+                subscriptions={'claude-code': 100},
+                ended={ended_route},
+                now=now,
+            )
+            self.assertEqual(scoped['baseline_vs_subscription']['verdict'], 'insufficient_data')
+            self.assertIsNone(scoped['baseline_vs_subscription']['ratio'])
+
 
 class TestDiagnosticsAndSelectiveRefresh(unittest.TestCase):
     def test_overlapping_targets_survive_completion_of_the_earlier_pass(self):

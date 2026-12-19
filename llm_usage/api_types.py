@@ -249,6 +249,7 @@ class SimulatorResponse(TypedDict):
     subscription_period: float | None
     baseline_vs_subscription: dict[str, Any]
     simulated_vs_subscription: dict[str, Any]
+    ended_routes_excluded: list[str]
     by_route: list[dict[str, Any]]
     breakdown: list[dict[str, Any]]
     unpriced_targets: list[str]

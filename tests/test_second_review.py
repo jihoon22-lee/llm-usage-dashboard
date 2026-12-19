@@ -67,6 +67,39 @@ class AccountStatusTests(Base):
         self.refresh(errors=0, accounts=1)
         self.assertIsNone(self.source('claude-accounts'))
 
+    def test_single_account_clears_stale_ok_source_row(self):
+        with self.store.connect() as c:
+            self.store.source(c, 'claude-accounts', 'ok', 'Claude 계정 2개 · 훅 기록 1건', NOW - 3600)
+        self.refresh(errors=0, accounts=1)
+        self.assertIsNone(self.source('claude-accounts'))
+        with self.store.connect() as c:
+            self.assertIsNone(c.execute("SELECT 1 FROM source_health WHERE name='claude-accounts'").fetchone())
+
+    def test_multi_account_history_keeps_source_fresh_after_second_account_logs_out(self):
+        now = NOW
+        with self.store.connect() as c:
+            c.execute(
+                'INSERT INTO claude_accounts VALUES (?,?,?,?,?)',
+                ('claude-code', 'a' * 64, now - 86400, now, '{}'),
+            )
+            c.execute(
+                'INSERT INTO claude_accounts VALUES (?,?,?,?,?)',
+                ('claude-code:bbbbbbbbbbbb', 'b' * 64, now - 86400, now - 7200, '{}'),
+            )
+            claude_attribution.add_evidence(c, [('s1', now - 60, 'a' * 64, 'hook:SessionStart')])
+            self.store.source(c, 'claude-accounts', 'ok', 'old', now - 3600)
+        with patch('time.time', return_value=now):
+            self.refresh(errors=0, accounts=1)
+        status, detail = self.source('claude-accounts')
+        self.assertEqual(status, 'ok')
+        self.assertIn('Claude 계정 2개 (활성 1개)', detail)
+        # Even an identical summary needs a new check time on the next pass.
+        with patch('time.time', return_value=now + 900):
+            self.refresh(errors=0, accounts=1)
+        with self.store.connect() as c:
+            checked = c.execute("SELECT checked FROM sources WHERE name='claude-accounts'").fetchone()[0]
+        self.assertEqual(checked, now + 900)
+
     def test_an_unreadable_hook_file_is_not_also_recorded_as_a_success(self):
         # With hook records and nothing unattributed the summary alone would read 'ok'.
         with self.store.connect() as c:

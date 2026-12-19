@@ -236,7 +236,7 @@ export function QuotaView({
         {referenceResources.length > 0 && (
           <details className="border-t border-[var(--border)] pt-3">
             <summary className="cursor-pointer select-none text-[12px] font-medium text-[var(--muted)] hover:text-[var(--text)]">
-              참고 · 만료 · 0잔액 · 지출 한도 자원 ({referenceResources.length})
+              참고 · 만료 · 종료 · 0잔액 · 지출 한도 자원 ({referenceResources.length})
             </summary>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 opacity-85">
               {referenceResources.map((res) => (

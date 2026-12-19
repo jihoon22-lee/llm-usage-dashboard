@@ -192,7 +192,12 @@ def _apply_row_rules(
 
 
 def _build_route_rows(
-    by_route: Any, sub_prices: Any, unpriced_baseline_routes: Any, unpriced_routes: Any, scale_to_month: Any
+    by_route: Any,
+    sub_prices: Any,
+    unpriced_baseline_routes: Any,
+    unpriced_routes: Any,
+    scale_to_month: Any,
+    ended: set[str],
 ) -> Any:
     route_rows = []
     for route in sorted(set(by_route) | set(sub_prices)):
@@ -202,6 +207,7 @@ def _build_route_rows(
         route_rows.append(
             dict(
                 route=route,
+                ended=route in ended,
                 tokens=e['tokens'],
                 subscription_monthly=round(sub_prices[route], 2) if route in sub_prices else None,
                 baseline_api_period=round(e['baseline_cost'], 4) if base_ok else None,
@@ -282,11 +288,13 @@ def simulate(
     substitutions: Any = (),
     pricing: Any = None,
     subscriptions: Any = None,
+    ended: Any = None,
     project_aliases: Any = None,
     now: Any = None,
 ) -> dict[str, Any]:
     """Compute baseline vs substituted API cost and compare against monthly subscriptions."""
     aliases = safe_aliases(project_aliases)
+    ended_set = set(ended or ())
     now_dt = datetime.fromtimestamp(now or time.time(), KST)
     scope_sql, scope_args = _scope_clause(store, scope, aliases)
     sub_prices = {
@@ -326,6 +334,23 @@ def simulate(
     )
     sub_monthly = sum(sub_prices.values()) if sub_prices else None
     sub_period = sub_monthly * (elapsed_days / MONTH_DAYS) if sub_monthly is not None else None
+    # Keep the full cost of historical activity, but compare only usage covered by the
+    # active plan set. An explicit scenario price can opt an ended route back in.
+    excluded_ended = (ended_set & by_route.keys()) - sub_prices.keys()
+    if excluded_ended:
+        active_routes = [r for r in by_route if r not in excluded_ended]
+        active_tokens = any(by_route[r]['tokens'] for r in active_routes)
+        active_base_ok = active_tokens and not (unpriced_baseline_routes - excluded_ended)
+        active_sim_ok = active_tokens and not (unpriced_routes - excluded_ended)
+        compare_base_monthly = (
+            sum(by_route[r]['baseline_cost'] for r in active_routes) * scale_to_month if active_base_ok else None
+        )
+        compare_sim_monthly = (
+            sum(by_route[r]['simulated_cost'] for r in active_routes) * scale_to_month if active_sim_ok else None
+        )
+    else:
+        compare_base_monthly = baseline_monthly
+        compare_sim_monthly = simulated_monthly
     breakdown = [
         dict(
             from_model=s['from_model'],
@@ -358,9 +383,12 @@ def simulate(
         savings_pct=round(savings_pct, 2) if savings_pct is not None else None,
         subscription_monthly=round(sub_monthly, 2) if sub_monthly is not None else None,
         subscription_period=round(sub_period, 4) if sub_period is not None else None,
-        baseline_vs_subscription=_compare_sub(baseline_monthly, sub_monthly),
-        simulated_vs_subscription=_compare_sub(simulated_monthly, sub_monthly),
-        by_route=_build_route_rows(by_route, sub_prices, unpriced_baseline_routes, unpriced_routes, scale_to_month),
+        baseline_vs_subscription=_compare_sub(compare_base_monthly, sub_monthly),
+        simulated_vs_subscription=_compare_sub(compare_sim_monthly, sub_monthly),
+        ended_routes_excluded=sorted(excluded_ended),
+        by_route=_build_route_rows(
+            by_route, sub_prices, unpriced_baseline_routes, unpriced_routes, scale_to_month, ended=ended_set
+        ),
         breakdown=breakdown,
         unpriced_targets=sorted(unpriced_targets),
         unpriced_target_percent=100 * unpriced_shifted_tokens / total_tokens if total_tokens else None,

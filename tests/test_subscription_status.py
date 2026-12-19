@@ -136,6 +136,63 @@ class EndedSubscriptionTests(unittest.TestCase):
         self.assertEqual(ended_routes({'ended_subscriptions': {'devin': {}}}), {'devin'})
         self.assertEqual(ended_routes(None), set())
 
+    def test_ended_subscription_resources_report_ended_even_past_ttl_without_affecting_api_credit(self):
+        from llm_usage.resources import observe_account, save_auto, write_manual
+
+        second = 'claude-code:abababababab'
+        old = NOW - 86400 * 3
+        with self.store.connect() as c:
+            observe_account(c, second, ('u2', 'o2'), old)
+            save_auto(
+                c,
+                second,
+                'reset-grants',
+                'reset',
+                old,
+                dict(
+                    label='Claude 초기화권',
+                    amount=1,
+                    unit='count',
+                    scope='unknown',
+                ),
+                'claude-resets:abababababab',
+            )
+            self.store.source(c, 'claude-resets:abababababab', 'ended', USER_ENDED_DETAIL, NOW - 10)
+        api_credit = write_manual(
+            self.store,
+            dict(
+                route=second,
+                kind='api_credit',
+                label='API 선불',
+                amount=50,
+                unit='USD',
+                scope='api',
+                checked=NOW,
+            ),
+        )
+        items = {r['id']: r for r in self.store.limits(NOW, ended={second})['resources']['items']}
+        auto_reset = next(r for r in items.values() if r['origin'] == 'auto' and r['route'] == second)
+        self.assertEqual(auto_reset['status'], 'ended')
+        self.assertEqual(items[api_credit['id']]['status'], 'manual')
+        # Re-enabling drops the ended status instead of sticking on USER_ENDED_DETAIL.
+        resumed = {r['id']: r for r in self.store.limits(NOW)['resources']['items']}
+        self.assertEqual(resumed[auto_reset['id']]['status'], 'stale')
+
+    def test_recent_resource_waits_for_fresh_observation_after_reactivation(self):
+        from llm_usage.resources import save_auto
+
+        with self.store.connect() as c:
+            save_auto(c, 'codex', 'resets', 'reset', NOW - 60, dict(amount=1, unit='count'), 'codex')
+            self.store.source(c, 'codex', 'ended', USER_ENDED_DETAIL, NOW - 5)
+        self.assertEqual(self.store.limits(NOW, ended={'codex'})['resources']['items'][0]['status'], 'ended')
+        self.assertEqual(self.store.limits(NOW)['resources']['items'][0]['status'], 'unavailable')
+        with self.store.connect() as c:
+            self.store.source(c, 'codex', 'ended', '구독이 없습니다.', NOW - 3)
+        self.assertEqual(self.store.limits(NOW)['resources']['items'][0]['status'], 'ended')
+        with self.store.connect() as c:
+            save_auto(c, 'codex', 'resets', 'reset', NOW - 1, dict(amount=1, unit='count'), 'codex')
+        self.assertEqual(self.store.limits(NOW)['resources']['items'][0]['status'], 'fresh')
+
 
 class EndedSubscriptionApiTests(unittest.TestCase):
     def setUp(self):
@@ -194,6 +251,10 @@ class EndedSubscriptionApiTests(unittest.TestCase):
         subs = {s['route'] for s in self.get('/api/usage?period=7d').json['subscriptions']}
         self.assertNotIn('devin', subs)
         self.assertIn('codex', subs)
+        simulated = self.post('/api/simulate', {'period': '7d'}).json
+        self.assertEqual(simulated['ended_routes_excluded'], ['devin'])
+        self.assertEqual(simulated['subscription_monthly'], 200)
+        self.assertEqual(simulated['simulated_vs_subscription']['verdict'], 'insufficient_data')
         # Saving again keeps the original date; omitting 'ended' keeps the state.
         self.post('/api/config/subscription-prices', {'prices': {}, 'ended': ['devin']})
         self.assertEqual(
@@ -226,6 +287,14 @@ class EndedSubscriptionApiTests(unittest.TestCase):
         self.post('/api/config/subscription-prices', {'prices': {}, 'residual_label': ' '})
         self.assertIsNone(self.get('/api/config').json['residual_label'])
         self.assertEqual(self.get('/api/usage?period=7d').json['residual_label'], '로컬 미기록')
+
+    def test_ending_without_a_price_does_not_restore_a_previous_fee(self):
+        saved = self.post('/api/config/subscription-prices', {'prices': {'codex': 200}, 'ended': ['devin']})
+        self.assertEqual(saved.status_code, 200)
+        for endpoint in ('/api/overview', '/api/reports'):
+            current = self.get(endpoint).json['current_month']
+            self.assertEqual([s['route'] for s in current['subscriptions']], ['codex'])
+            self.assertEqual(current['price'], 200)
 
     def test_invalid_ended_lists_and_account_route_prices(self):
         for body in (

@@ -109,6 +109,9 @@ export function SubscriptionsTab({
     <div className="space-y-6">
       <section className="space-y-3">
         <h3 className="text-[13px] font-semibold">월 구독료 · 종료 상태 · 적용 시점</h3>
+        <p className="text-[11px] text-[var(--muted)]">
+          구독 종료를 선택할 때 월 구독료를 남겨 두면 이번 달 정산에 포함되고 다음 달부터 제외됩니다.
+        </p>
         <div className="space-y-2">
           {(cfg.subscription_routes || []).map((route) => (
             <div key={route} className="flex flex-wrap items-center gap-2 text-[12px]">

@@ -43,7 +43,7 @@ systemd가 동작하는 Linux 또는 WSL에 Git, Python 3.11 이상, uv 0.12.23,
 개인 계정으로 Tailscale에 로그인하고 HTTPS와 Serve를 활성화합니다.
 
 ```bash
-git clone --branch v0.16.9 https://github.com/jihoon22-lee/llm-usage-dashboard.git
+git clone --branch v0.16.10 https://github.com/jihoon22-lee/llm-usage-dashboard.git
 cd llm-usage-dashboard
 git switch -c main
 uv sync --locked --no-dev
@@ -61,6 +61,7 @@ Windows 기록을 읽거나 상태줄을 연결하려면 [설치 안내](docs/se
 ## 알아두세요
 
 - 환산액은 실제 청구액과 다릅니다. 구독 차감률에서 토큰 수를 추정하지 않습니다.
+- 이번 달에 종료한 구독을 정산에 포함하려면 [구독 설정](docs/usage.md#구독-종료)에서 월 구독료를 남겨 두세요. 비운 금액은 자동으로 복구되지 않습니다.
 - 초기화 시각이 지나도 새 값이 올 때까지 잔여량을 복원하지 않습니다. 오래된 값, 수집 실패, 미제공은 구분해 표시합니다.
 - Codex 클라우드·리뷰는 작업별 토큰을 제공하지 않습니다. Devin Cloud와 최신 Antigravity 앱의 직접 한도 조회는 지원하지 않습니다.
 - 일부 연동은 도구 내부 형식에 의존합니다. 제공사 공식 제품이 아니며 크레딧 구매나 초기화권 사용을 대신하지 않습니다.
