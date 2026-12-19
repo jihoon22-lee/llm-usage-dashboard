@@ -222,12 +222,15 @@ def current_month_summary(
     price_history: Any = None,
 ) -> dict[str, Any] | None:
     """Observed subscription value for the running KST calendar month (no forecast)."""
-    from .monthly import month_start, shift
+    from .monthly import active_prices, month_start, shift
     from .subscriptions import clean_history
 
+    start = month_start(now)
+    # Callers with only route names have no end dates to support a current-month charge.
+    end_dates = ended if isinstance(ended, dict) else dict.fromkeys(ended or ())
+    subscriptions, ended_set = active_prices(start, subscriptions, end_dates)
     if not subscriptions:
         return None
-    start = month_start(now)
     end = shift(start, 1)
     days_in_month = (end.date() - start.date()).days
     elapsed_days = max(1, min(days_in_month, (datetime.fromtimestamp(now, KST).date() - start.date()).days + 1))
@@ -240,7 +243,7 @@ def current_month_summary(
         group='route',
         pricing=pricing,
         subscriptions=subscriptions,
-        ended=ended,
+        ended=ended_set,
         names=names,
         price_history=history,
         sections='core',
@@ -411,7 +414,7 @@ def build(
     project_aliases: Any = None,
     price_history: Any = None,
 ) -> dict[str, Any]:
-    """The 개요 response. `subscriptions`: the monthly prices of the subscriptions not ended."""
+    """Use all configured fees for settlement, but only active ones for idle subscription facts."""
     from .reports import recent as reports
 
     now = now or time.time()
@@ -452,10 +455,11 @@ def build(
     recent['cost'] = cost_total
     month = _month(store)
     report = (reports(store, 1) or [None])[0]
+    active = {route: price for route, price in (subscriptions or {}).items() if route not in (ended or ())}
     facts = (
         week_facts(report)
         + _cost_facts(models, model_costs, recent['tokens'], cost_total)
-        + _subscription_facts(subscriptions, last30, month)
+        + _subscription_facts(active, last30, month)
         + _usage_facts(recent, per_day, last30.get('heatmap'))
     )
     return dict(

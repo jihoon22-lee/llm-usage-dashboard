@@ -206,6 +206,13 @@ export function UsageSimulatorCard({
         </div>
       )}
 
+      {!!simResult?.ended_routes_excluded?.length && (
+        <p className="text-[11px] text-[var(--muted)]">
+          종료된 구독({simResult.ended_routes_excluded.map((r) => serviceFull(r)).join(', ')})의 사용량은 전체 API
+          환산액에 포함하고 활성 월 구독료 비교에서 제외했습니다.
+        </p>
+      )}
+
       {simResult && simResult.by_route.length > 0 && (
         <div className="table-wrap">
           <table className="data-table">
@@ -221,7 +228,10 @@ export function UsageSimulatorCard({
             <tbody>
               {simResult.by_route.map((r) => (
                 <tr key={r.route}>
-                  <td className="font-medium">{serviceFull(r.route)}</td>
+                  <td className="font-medium">
+                    <span>{serviceFull(r.route)}</span>
+                    {r.ended && <span className="badge badge-neutral ml-1.5 text-[10px]">구독 종료</span>}
+                  </td>
                   <td className="num">{usd(r.subscription_monthly)}</td>
                   <td className="num">{usd(r.baseline_api_monthly)}</td>
                   <td className="num text-[var(--accent)] font-medium">{usd(r.simulated_api_monthly)}</td>

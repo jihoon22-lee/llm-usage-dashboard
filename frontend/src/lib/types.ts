@@ -736,8 +736,10 @@ export interface SimulatorResponse {
     ratio: number | null;
     verdict: 'subscription_cheaper' | 'api_cheaper' | 'equal' | 'insufficient_data';
   };
+  ended_routes_excluded?: string[];
   by_route: {
     route: string;
+    ended?: boolean;
     tokens: number;
     subscription_monthly: number | null;
     baseline_api_period: number | null;

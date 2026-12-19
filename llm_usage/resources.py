@@ -694,11 +694,13 @@ def write_manual(store: Any, body: Any, rid: Any = None, delete: bool = False) -
         return dict(id=rid, revision=revision)
 
 
-def _item_status(row: Any, active: Any, observed: Any, source: Any, now: Any) -> Any:
+def _item_status(row: Any, active: Any, observed: Any, source: Any, now: Any, *, ended: bool = False) -> Any:
     if not active:
         return 'previous_account'
     if row.get('expires') and row['expires'] <= now and not row.get('expiry_is_partial'):
         return 'expired'
+    if ended:
+        return 'ended'
     if observed > now + SKEW or now - observed > row['ttl']:
         return 'stale'
     if row.get('observation') in ('unavailable', 'conflict'):
@@ -761,7 +763,10 @@ def _attach_inventory_relations(result: Any) -> None:
                     row['usage_conditions']['spend_remaining'] = None
 
 
-def inventory(c: Any, now: Any, sources: Any) -> dict[str, Any]:
+def inventory(c: Any, now: Any, sources: Any, ended: Any = ()) -> dict[str, Any]:
+    from .db.schema import USER_ENDED_DETAIL
+
+    ended_set = set(ended or ())
     owners = {r['route']: dict(r) for r in c.execute('SELECT * FROM resource_accounts')}
     result = []
     for stored in c.execute('SELECT * FROM resource_items ORDER BY route,origin,id'):
@@ -783,7 +788,14 @@ def inventory(c: Any, now: Any, sources: Any) -> dict[str, Any]:
         row['ttl'] = MANUAL_TTL if row['origin'] == 'manual' else 600 if polled else AUTO_TTL
         observed = row.get('value_checked') or row['checked']
         source = sources.get(row.get('source'), {})
-        row['status'] = _item_status(row, active, observed, source, now)
+        user_ended = not independent and row['route'] in ended_set
+        provider_ended = (
+            not independent
+            and source.get('status') == 'ended'
+            and source.get('checked', 0) >= row['checked']
+            and not str(source.get('detail', '')).startswith(USER_ENDED_DETAIL)
+        )
+        row['status'] = _item_status(row, active, observed, source, now, ended=user_ended or provider_ended)
         row['check_url'] = SOURCE_LINKS.get(family(row['route']))
         row['rate_per_hour'] = _burn_rate(c, row, owner, now)
         result.append(row)

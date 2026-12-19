@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as apiMod from '../lib/api';
 import { SettingsModal } from '../views/SettingsModal';
@@ -33,20 +33,21 @@ describe('SettingsModal — SubscriptionsTab deep interactions', () => {
   });
 
   async function renderSubscriptions() {
-    render(
-      <SettingsModal
-        open={true}
-        initialTab="subscriptions"
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-        themeMode="light"
-        accent="emerald"
-        onChangeTheme={vi.fn()}
-      />
-    );
-    await waitFor(() => {
-      expect(screen.getByText(/월 구독료/)).toBeInTheDocument();
+    // Flush the config request and the form's hydration effect before the first edit.
+    await act(async () => {
+      render(
+        <SettingsModal
+          open={true}
+          initialTab="subscriptions"
+          onClose={vi.fn()}
+          onSaved={vi.fn()}
+          themeMode="light"
+          accent="emerald"
+          onChangeTheme={vi.fn()}
+        />
+      );
     });
+    expect(screen.getByRole('heading', { name: /월 구독료/ })).toBeInTheDocument();
   }
 
   it('edits monthly subscription price input and submits updated value', async () => {

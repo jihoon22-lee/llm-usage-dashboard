@@ -433,9 +433,12 @@ def _resolve(store, settings, limit=None):
 
 def summarize(store, c, accounts):
     """Status row of account attribution, shown once a second Claude account exists."""
-    if accounts < 2:
-        # No row is shown for one account, so an earlier failure must not outlive its cause.
-        c.execute("DELETE FROM sources WHERE name='claude-accounts' AND status='error'")
+    registered = c.execute('SELECT COUNT(*) FROM claude_accounts').fetchone()[0]
+    total_accounts = max(accounts, registered)
+    if total_accounts < 2:
+        # No row is shown for one account, so an earlier status must not outlive its cause.
+        c.execute("DELETE FROM sources WHERE name='claude-accounts'")
+        c.execute("DELETE FROM source_health WHERE name='claude-accounts'")
         return
     hooks = c.execute("SELECT COUNT(*),MAX(ts) FROM claude_evidence WHERE kind LIKE 'hook:%'").fetchone()
     unknown = c.execute(
@@ -445,13 +448,18 @@ def summarize(store, c, accounts):
         "SELECT COALESCE(SUM(requests),0) FROM events WHERE route='claude-code' AND account=? AND ts>=?",
         (UNKNOWN, time.time() - 86400),
     ).fetchone()[0]
+    acct_text = (
+        f'Claude 계정 {total_accounts}개 (활성 {accounts}개)'
+        if accounts < total_accounts
+        else f'Claude 계정 {total_accounts}개'
+    )
     detail = (
-        f'Claude 계정 {accounts}개 · 훅 기록 {hooks[0]}건'
+        f'{acct_text} · 훅 기록 {hooks[0]}건'
         + ('' if hooks[0] else ' (훅 미설치 · 프로세스 기록만 사용)')
         + f' · 계정 미확인 요청 {unknown}건'
         + (f' (최근 24시간 {recent}건)' if recent else '')
     )
-    store.source_changed(c, 'claude-accounts', 'partial' if recent or not hooks[0] else 'ok', detail)
+    store.source(c, 'claude-accounts', 'partial' if recent or not hooks[0] else 'ok', detail)
 
 
 _summarized: dict[Any, Any] = {}

@@ -680,6 +680,7 @@ export const RESOURCE_STATUS_LABELS: Record<string, string> = {
   unavailable: '미제공',
   conflict: '값 충돌',
   expired: '만료됨',
+  ended: '구독 종료',
   previous_account: '이전 계정',
 };
 
@@ -855,7 +856,7 @@ export function expiringResources(
   const alerts: ExpiringResourceAlert[] = [];
   for (const res of items || []) {
     if (res.allowance) continue;
-    if (res.active_account === false || res.status === 'previous_account') continue;
+    if (res.active_account === false || res.status === 'previous_account' || res.status === 'ended') continue;
     if (res.effective === false || res.status === 'expired') continue;
     const info = resourceSoonestExpiry(res, now);
     if (info.expires == null) continue;
@@ -896,6 +897,7 @@ export function partitionResources(
       Boolean(res.allowance) ||
       res.active_account === false ||
       res.status === 'previous_account' ||
+      res.status === 'ended' ||
       res.effective === false ||
       res.status === 'expired' ||
       isPastConfirmedExpiry ||
