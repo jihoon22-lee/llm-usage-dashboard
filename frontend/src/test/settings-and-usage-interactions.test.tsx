@@ -570,7 +570,7 @@ describe('UsageView — Toolbar, Trend, Projects & Efficiency interactions', () 
       />
     );
     await waitFor(() => {
-      expect(apiMod.api).toHaveBeenCalledWith('/api/simulate', expect.any(Object));
+      expect(apiMod.api).toHaveBeenCalledWith('/api/simulate', expect.any(Object), expect.objectContaining({ signal: expect.any(AbortSignal) }));
     });
     const subMonthSel = document.querySelector('select[aria-label="구독 효율 기준 월"]') ||
       [...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === 'period'));

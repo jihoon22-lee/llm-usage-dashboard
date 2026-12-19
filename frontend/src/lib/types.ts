@@ -435,6 +435,7 @@ export interface UsageResponse {
     start: string;
     end_exclusive: string;
     series: { time: string; compared_time: string; values: Record<string, TokenMetrics> }[];
+    unallocated_tokens?: number;
     elapsed: (TokenMetrics & { start: string; end_exclusive: string }) | null;
   } | null;
   heatmap: { dow: number; hour: number; tokens: number; requests: number; cost: number | null }[];
@@ -442,6 +443,7 @@ export interface UsageResponse {
   subscriptions: UsageSubscriptionRow[];
   reconciliation?: {
     unallocated_tokens?: number;
+    overlapping_intervals?: { tokens: number }[];
     origin_tokens?: Record<string, number>;
     sources?: string[];
   };

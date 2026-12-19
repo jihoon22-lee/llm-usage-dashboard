@@ -20,19 +20,7 @@ def cache_rate(values: Any) -> Any:
     return 100 * values.get('cached_input', 0) / denominator if denominator else None
 
 
-def usage_insights(
-    c: Any,
-    a: Any,
-    b: Any,
-    now: Any,
-    period: Any,
-    first: Any,
-    totals: Any,
-    rows: Any,
-    buckets: Any,
-    scope_sql: str = '',
-    scope_args: Any = (),
-) -> dict[str, Any]:
+def usage_insights(c: Any, totals: Any, rows: Any, buckets: Any) -> dict[str, Any]:
     quality = dict(
         c.execute('''SELECT COUNT(*) AS sessions,
       COALESCE(SUM(resets>0),0) AS reset_sessions,COALESCE(SUM(partial),0) AS partial_sessions,
@@ -61,6 +49,22 @@ def usage_insights(
         ],
     )
 
+    return dict(quality=quality, cache=cache)
+
+
+def usage_comparison(
+    c: Any,
+    a: datetime,
+    b: datetime,
+    now: datetime,
+    period: str,
+    first: Any,
+    scope_sql: str,
+    scope_args: Any,
+    table: str,
+) -> dict[str, Any]:
+    from .db.schema import time_segments
+
     comparison: dict[str, Any] = dict(status='unavailable', reason='전체 기간에는 이전 비교 기간을 정의하지 않습니다.')
     effective_end = min(b, now)
     if period != 'all' and effective_end > a:
@@ -68,17 +72,17 @@ def usage_insights(
         previous_end = previous_start + (effective_end - a)
 
         def grouped(start: Any, end: Any) -> dict[Any, Any]:
-            return {
-                (r['provider'], r['route'], r['model']): r['tokens']
+            result = {}
+            for source, lo, hi in time_segments(start.timestamp(), end.timestamp(), table):
                 for r in c.execute(
-                    'SELECT provider,route,model,SUM('
-                    + TOTAL_SQL
-                    + ') AS tokens FROM events WHERE ts>=? AND ts<?'
+                    f'SELECT provider,route,model,SUM({TOTAL_SQL}) AS tokens FROM {source} WHERE ts>=? AND ts<?'
                     + scope_sql
                     + ' GROUP BY provider,route,model',
-                    (start.timestamp(), end.timestamp(), *scope_args),
-                )
-            }
+                    (lo, hi, *scope_args),
+                ):
+                    key = (r['provider'], r['route'], r['model'])
+                    result[key] = result.get(key, 0) + r['tokens']
+            return result
 
         current = grouped(a, effective_end)
         previous = grouped(previous_start, previous_end)
@@ -115,7 +119,7 @@ def usage_insights(
         )
     elif period != 'all':
         comparison['reason'] = '아직 시작하지 않은 기간은 비교하지 않습니다.'
-    return dict(quality=quality, cache=cache, comparison=comparison)
+    return comparison
 
 
 def quota_history(

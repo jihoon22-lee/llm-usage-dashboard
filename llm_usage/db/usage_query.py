@@ -267,8 +267,10 @@ class UsageMixin:
     def _parse_scope(self, scope: Any, aliases: Any) -> tuple[Any, Any]:
         from ..aliases import raw_names_for
 
-        if not scope:
+        if scope is None or scope == '':
             return '', ()
+        if not isinstance(scope, str):
+            raise ValueError('범위가 올바르지 않습니다.')
         kind, _, value = scope.partition(':')
         if kind not in self.SCOPE_KINDS or not value:
             raise ValueError('범위가 올바르지 않습니다.')
@@ -328,6 +330,18 @@ class UsageMixin:
             json.dumps(opts['aliases'], sort_keys=True) if opts['aliases'] else None,
         )
 
+    @staticmethod
+    def usage_cutoff(period: str, as_of: Any, now: datetime) -> int | None:
+        if as_of is not None and (
+            period != '1h'
+            or isinstance(as_of, bool)
+            or not isinstance(as_of, (int, float))
+            or not math.isfinite(as_of)
+            or not 0 < as_of <= now.timestamp()
+        ):
+            raise ValueError('최근 1시간의 기준 시각이 올바르지 않습니다.')
+        return int(as_of if as_of is not None else now.timestamp()) if period == '1h' else None
+
     def usage(
         self,
         period: str = '7d',
@@ -361,15 +375,7 @@ class UsageMixin:
             raise ValueError('집계 단위가 올바르지 않습니다.')
         scope_sql, scope_args = self._parse_scope(scope, aliases)
         now = datetime.fromtimestamp(now or time.time(), KST)
-        if as_of is not None and (
-            period != '1h'
-            or isinstance(as_of, bool)
-            or not isinstance(as_of, (int, float))
-            or not math.isfinite(as_of)
-            or not 0 < as_of <= now.timestamp()
-        ):
-            raise ValueError('최근 1시간의 기준 시각이 올바르지 않습니다.')
-        cutoff = int(as_of if as_of is not None else now.timestamp()) if period == '1h' else None
+        cutoff = self.usage_cutoff(period, as_of, now)
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
         sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
         count = 'COALESCE(SUM(requests),0) AS requests'
@@ -404,12 +410,33 @@ class UsageMixin:
                 body = self._usage_body(c, opts, now, midnight, scope_sql, scope_args, sums, count, lifetime, cutoff)
                 if len(body['series']) <= 5000:
                     self._usage_put(key, body)
-            body = {
-                **body,
-                'prior': self._prior(c, body, period, compare, now, pricing, scope_sql, scope_args, sums, count)
+            # Cached aggregates have fixed calendar bounds. Comparisons and
+            # time-weighted subscriptions follow the clock even on a cache hit.
+            prior = (
+                self._prior(c, body, period, compare, now, pricing, scope_sql, scope_args, sums, count)
                 if sections != 'insights'
-                else None,
-            }
+                else None
+            )
+            body = {**body, 'prior': prior if period != 'all' else None}
+            if body['compare']:
+                elapsed = (
+                    {key: prior[key] for key in (*METRICS, 'requests', 'start', 'end_exclusive')} if prior else None
+                )
+                body['compare'] = {**body['compare'], 'elapsed': elapsed}
+            a, b = datetime.fromisoformat(body['start']), datetime.fromisoformat(body['end_exclusive'])
+            if body['insights'] is not None:
+                from ..insights import usage_comparison
+
+                body['insights'] = {
+                    **body['insights'],
+                    'comparison': usage_comparison(
+                        c, a, b, now, period, body['first_record'], scope_sql, scope_args, self.table
+                    ),
+                }
+            if body['subscriptions']:
+                body['subscriptions'] = self._subscription_terms(
+                    c, body['subscriptions'], a, b, now, pricing, price_history, scope_sql, scope_args
+                )
             body = reconcile_usage(
                 c,
                 body,
@@ -494,12 +521,11 @@ class UsageMixin:
     def _price_segments(
         self, c: Any, R: Any, route: Any, parts: Any, pricing: Any, scope_sql: Any, scope_args: Any
     ) -> Any:
-        """Each price span's value of one route's records. Rollup rows are hourly, so an
-        hour holding a price change is counted in the span it begins in."""
+        """Charge each side of a mid-hour price change at its own event time."""
         from ..pricing import estimate, rate_for
         from ..insights import token_total
+        from .schema import time_segments
 
-        cases = ' '.join(f'WHEN ts<{float(hi)!r} THEN {i}' for i, (_, hi, _) in enumerate(parts[:-1]))
         sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
         result = [
             dict(
@@ -513,47 +539,32 @@ class UsageMixin:
             for lo, hi, usd in parts
         ]
         where, route_args = route_events(route)
-        for r in c.execute(
-            f"SELECT CASE {cases} ELSE {len(parts) - 1} END AS part,model,date(ts,'unixepoch','+9 hours') AS day,"
-            + sums
-            + ' FROM '
-            + R
-            + ' WHERE '
-            + where
-            + ' AND ts>=? AND ts<?'
-            + scope_sql
-            + ' GROUP BY 1,2,3',
-            (*route_args, parts[0][0], parts[-1][1], *scope_args),
-        ):
-            e = result[r['part']]
-            e['tokens'] += token_total(dict(r))
-            rate = rate_for(r['model'], pricing, r['day']) if pricing else None
-            if rate:
-                e['cost'] = (e['cost'] or 0) + estimate(dict(r), rate)
+        for e, (lo, hi, _) in zip(result, parts):
+            for table, start, end in time_segments(lo, hi, R):
+                for r in c.execute(
+                    "SELECT model,date(ts,'unixepoch','+9 hours') AS day,"
+                    + sums
+                    + ' FROM '
+                    + table
+                    + ' WHERE '
+                    + where
+                    + ' AND ts>=? AND ts<?'
+                    + scope_sql
+                    + ' GROUP BY model,day',
+                    (*route_args, start, end, *scope_args),
+                ):
+                    e['tokens'] += token_total(dict(r))
+                    rate = rate_for(r['model'], pricing, r['day']) if pricing else None
+                    if rate:
+                        e['cost'] = (e['cost'] or 0) + estimate(dict(r), rate)
         return result
 
     def _prior_rows(self, c: Any, lo: Any, hi: Any, scope_sql: Any, scope_args: Any, sums: Any, count: Any) -> Any:
         """Read whole hours from usage_hourly and only fractional edges from events."""
-        full_lo = math.ceil(lo / 3600) * 3600
-        full_hi = math.floor(hi / 3600) * 3600
-        if self.table != 'usage_hourly' or full_hi <= full_lo:
-            yield from c.execute(
-                "SELECT model,date(ts,'unixepoch','+9 hours') AS day,"
-                + sums
-                + ','
-                + count
-                + ' FROM events WHERE ts>=? AND ts<?'
-                + scope_sql
-                + ' GROUP BY model,day',
-                (lo, hi, *scope_args),
-            )
-            return
-        segments = [('usage_hourly', self.rcount, full_lo, full_hi)]
-        if lo < full_lo:
-            segments.append(('events', count, lo, full_lo))
-        if full_hi < hi:
-            segments.append(('events', count, full_hi, hi))
-        for table, rc, seg_lo, seg_hi in segments:
+        from .schema import time_segments
+
+        for table, seg_lo, seg_hi in time_segments(lo, hi, self.table):
+            rc = self.rcount if table == 'usage_hourly' else count
             yield from c.execute(
                 "SELECT model,date(ts,'unixepoch','+9 hours') AS day,"
                 + sums
@@ -586,7 +597,7 @@ class UsageMixin:
         from ..insights import token_total
         from ..pricing import estimate, rate_for
 
-        if period == 'all':
+        if period == 'all' and not body['compare']:
             return None
         a, b = datetime.fromisoformat(body['start']), datetime.fromisoformat(body['end_exclusive'])
         total, first = body['totals'], body['first_record']
@@ -719,15 +730,20 @@ class UsageMixin:
         scope_args: Any,
         pricing: Any,
         aliases: Any,
+        shift_seconds: int = 0,
     ) -> list[Any]:
         from ..aliases import resolve_project
         from ..insights import token_total
         from ..pricing import estimate, rate_for
 
+        bucket_sql = BUCKET_SQL[granularity]
+        if shift_seconds:
+            # Align calendar buckets but keep the original day for historical prices.
+            bucket_sql = re.sub(r'\bts\b', f'(ts+{int(shift_seconds)})', bucket_sql)
         buckets = {}
         for r in c.execute(
             'SELECT '
-            + BUCKET_SQL[granularity]
+            + bucket_sql
             + ' AS bucket,'
             + self.GROUPS[group]
             + " AS label,model,date(ts,'unixepoch','+9 hours') AS day,"
@@ -748,12 +764,11 @@ class UsageMixin:
             for k in METRICS:
                 e[k] += r[k]
             e['requests'] += r['requests']
-            if pricing:
-                rate = rate_for(r['model'], pricing, r['day'])
-                if rate:
-                    e['cost'] += estimate(dict(r), rate)
-                else:
-                    e['unpriced'] += token_total(dict(r))
+            rate = rate_for(r['model'], pricing, r['day']) if pricing else None
+            if rate:
+                e['cost'] += estimate(dict(r), rate)
+            else:
+                e['unpriced'] += token_total(dict(r))
         return [dict(bucket=k[0], label=k[1], **v) for k, v in buckets.items()]
 
     def _query_compare(
@@ -762,79 +777,47 @@ class UsageMixin:
         R: Any,
         rcount: Any,
         sums: Any,
-        count: Any,
         granularity: Any,
         group: Any,
         compare: Any,
         a: Any,
         b: Any,
-        now: Any,
+        cumulative: bool,
         scope_sql: Any,
         scope_args: Any,
         pricing: Any,
         aliases: Any,
-        buckets: Any,
+        intervals: Any,
     ) -> dict[str, Any]:
-        from ..aliases import resolve_project
-        from ..pricing import estimate, rate_for
-
         shift = self.COMPARE_SHIFTS.get(compare)
         a2, b2 = (a - timedelta(days=shift), b - timedelta(days=shift)) if shift else (a - (b - a), a)
-        delta = int((a - a2).total_seconds())
-        shifted_sql = re.sub(r'\bts\b', f'(ts+{delta})', BUCKET_SQL[granularity])
-        cmp_buckets = {}
-        for r in c.execute(
-            'SELECT '
-            + shifted_sql
-            + ' AS bucket,'
-            + self.GROUPS[group]
-            + " AS label,model,date(ts,'unixepoch','+9 hours') AS day,"
-            + sums
-            + ','
-            + rcount
-            + ' FROM '
-            + R
-            + ' WHERE ts>=? AND ts<?'
-            + scope_sql
-            + ' GROUP BY bucket,label,model,day',
-            (a2.timestamp(), b2.timestamp(), *scope_args),
-        ):
-            clabel = resolve_project(r['label'], aliases) if group == 'project' and aliases else r['label']
-            e = cmp_buckets.setdefault((r['bucket'], clabel), dict(requests=0, cost=0.0, **dict.fromkeys(METRICS, 0)))
-            for k in METRICS:
-                e[k] += r[k]
-            e['requests'] += r['requests']
-            if pricing:
-                rate = rate_for(r['model'], pricing, r['day'])
-                if rate:
-                    e['cost'] += estimate(dict(r), rate)
-        cmp_labels = {r['label'] for r in buckets} | {k[1] for k in cmp_buckets}
+        delta = a - a2
+        buckets = self._query_buckets(
+            c,
+            R,
+            rcount,
+            sums,
+            granularity,
+            group,
+            a2,
+            b2,
+            scope_sql,
+            scope_args,
+            pricing,
+            aliases,
+            int(delta.total_seconds()),
+        )
+        _, series = self._build_series(buckets, intervals, a, b, cumulative)
         cmp_series = [
-            dict(
-                time=begin.isoformat(),
-                compared_time=(begin - timedelta(seconds=delta)).isoformat(),
-                values={label: cmp_buckets.get((int(begin.timestamp()), label), {}) for label in cmp_labels},
-            )
-            for begin, _finish in calendar_buckets(a, b, granularity)
+            dict(time=point['time'], compared_time=(begin - delta).isoformat(), values=point['values'])
+            for (begin, _), point in zip(intervals, series)
         ]
-        effective = min(b, now)
-        elapsed = None
-        if effective > a:
-            stop = a2 + (effective - a)
-            elapsed = dict(
-                c.execute(
-                    'SELECT ' + sums + ',' + count + ' FROM events WHERE ts>=? AND ts<?' + scope_sql,
-                    (a2.timestamp(), stop.timestamp(), *scope_args),
-                ).fetchone()
-            )
-            elapsed.update(start=a2.isoformat(), end_exclusive=stop.isoformat())
         return dict(
             mode=compare,
             label=self.COMPARE_LABELS[compare],
             start=a2.isoformat(),
             end_exclusive=b2.isoformat(),
             series=cmp_series,
-            elapsed=elapsed,
         )
 
     def _query_sessions_and_projects(
@@ -982,11 +965,14 @@ class UsageMixin:
             'by_type': None,
         }
         if not pricing:
+            for row in [total, *rows]:
+                row['unpriced'] = token_total(row)
             return cost
         priced = 0
         savings = 0.0
         by_type = dict.fromkeys(COST_PARTS, 0.0)
         cost_by_row = {}
+        priced_by_row = {}
         for r in c.execute(
             "SELECT provider,route,model,date(ts,'unixepoch','+9 hours') AS day,"
             + sums
@@ -999,15 +985,20 @@ class UsageMixin:
         ):
             rate = rate_for(r['model'], pricing, r['day'])
             if rate:
-                priced += token_total(dict(r))
+                amount = token_total(dict(r))
+                priced += amount
                 cost['cache_estimated_tokens'] += cache_estimated_tokens(dict(r), rate)
                 key = (r['provider'], r['route'], r['model'])
+                priced_by_row[key] = priced_by_row.get(key, 0) + amount
                 cost_by_row[key] = cost_by_row.get(key, 0) + estimate(dict(r), rate)
                 for part, value in estimate_parts(dict(r), rate).items():
                     by_type[part] += value
                 savings += r['cached_input'] * (rate['input'] - rate.get('cached', rate['input'])) / 1e6
+        total['unpriced'] = token_total(total) - priced
         for row in rows:
-            row['est_cost'] = cost_by_row.get((row['provider'], row['route'], row['model']))
+            key = (row['provider'], row['route'], row['model'])
+            row['est_cost'] = cost_by_row.get(key)
+            row['unpriced'] = token_total(row) - priced_by_row.get(key, 0)
         if priced:
             cost['period'] = sum(cost_by_row.values())
             cost['cache_savings'] = round(savings, 4)
@@ -1112,17 +1103,14 @@ class UsageMixin:
         period: Any,
         a: Any,
         b: Any,
-        now: Any,
         scope_sql: Any,
         scope_args: Any,
         pricing: Any,
         subscriptions: Any,
         ended: Any,
-        price_history: Any,
         rows: Any,
     ) -> tuple[Any, Any, Any]:
         from ..insights import token_total
-        from ..subscriptions import MONTH_DAYS, clean_history, segments, weighted
 
         claude_routes = [r[0] for r in c.execute('SELECT route FROM claude_accounts')]
         agy_routes = [r[0] for r in c.execute('SELECT route FROM antigravity_accounts')]
@@ -1154,34 +1142,57 @@ class UsageMixin:
                     tokens_by_route[e['account']] = e['tokens']
                     if e['cost'] is not None:
                         by_route[e['account']] = e['cost']
-        days = max(1, (min(b, now) - a).total_seconds() / 86400)
         prices = dict(subscriptions or {})
         for sep, route_list in ((separate_claude, claude_routes), (separate_agy, agy_routes)):
             if sep:
                 for route in route_list:
                     if route not in ended:
                         prices.setdefault(route, None)
-        history = clean_history(price_history)
-        lo, hi = a.timestamp(), min(b, now).timestamp()
         for route, monthly in prices.items():
             if monthly is not None and (not isinstance(monthly, (int, float)) or monthly < 0):
                 continue
-            est = by_route.get(route)
-            parts = segments(monthly, history.get(route), lo, hi) if monthly is not None else []
             subs.append(
                 dict(
                     route=route,
                     monthly_usd=monthly,
-                    period_cost=est,
+                    period_cost=by_route.get(route),
                     period_tokens=tokens_by_route.get(route, 0),
+                )
+            )
+        return subs, claude_split, antigravity_split
+
+    def _subscription_terms(
+        self,
+        c: Any,
+        subs: Any,
+        a: datetime,
+        b: datetime,
+        now: datetime,
+        pricing: Any,
+        price_history: Any,
+        scope_sql: Any,
+        scope_args: Any,
+    ) -> list[Any]:
+        from ..subscriptions import MONTH_DAYS, clean_history, segments, weighted
+
+        history = clean_history(price_history)
+        lo, hi = a.timestamp(), min(b, now).timestamp()
+        days = max(1, (hi - lo) / 86400)
+        result = []
+        for sub in subs:
+            route, monthly, est = sub['route'], sub['monthly_usd'], sub['period_cost']
+            parts = segments(monthly, history.get(route), lo, hi) if monthly is not None else []
+            result.append(
+                dict(
+                    **sub,
                     monthly_equiv=est * MONTH_DAYS / days if est is not None else None,
                     effective_usd=weighted(parts) if parts else monthly,
-                    price_segments=self._price_segments(c, R, route, parts, pricing, scope_sql, scope_args)
+                    price_segments=self._price_segments(c, self.table, route, parts, pricing, scope_sql, scope_args)
                     if len(parts) > 1
                     else None,
                 )
             )
-        return subs, claude_split, antigravity_split
+        return result
 
     @staticmethod
     def _build_series(buckets: Any, intervals: Any, a: Any, b: Any, cumulative: Any) -> tuple[Any, Any]:
@@ -1317,18 +1328,17 @@ class UsageMixin:
                 R,
                 rcount,
                 sums,
-                count,
                 granularity,
                 group,
                 opts['compare'],
                 a,
                 b,
-                now,
+                opts['cumulative'],
                 scope_sql,
                 scope_args,
                 pricing,
                 aliases,
-                buckets,
+                intervals,
             )
             if sections != 'insights' and opts['compare'] in ('previous', 'week', 'month')
             else None
@@ -1345,11 +1355,7 @@ class UsageMixin:
         if month is not None:
             month['alert_usd'] = opts['value_alert_usd']
         scope_options = self._query_scope_options(c, aliases) if sections != 'insights' else {}
-        insights = (
-            {**usage_insights(c, a, b, now, period, first, total, rows, buckets, scope_sql, scope_args), 'month': month}
-            if sections != 'core'
-            else None
-        )
+        insights = {**usage_insights(c, total, rows, buckets), 'month': month} if sections != 'core' else None
         cost = self._compute_cost_summary(
             c, R, sums, a, b, scope_sql, scope_args, pricing, rows, total, lifetime, lifetime_cost, lifetime_priced
         )
@@ -1366,16 +1372,16 @@ class UsageMixin:
             period,
             a,
             b,
-            now,
             scope_sql,
             scope_args,
             pricing,
             opts['subscriptions'],
             opts['ended'],
-            opts['price_history'],
             rows,
         )
         labels, series = self._build_series(buckets, intervals, a, b, opts['cumulative'])
+        if compare_data and compare_data['series']:
+            labels = sorted(set(labels) | compare_data['series'][0]['values'].keys())
         return dict(
             period=period,
             start=a.isoformat(),

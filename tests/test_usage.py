@@ -74,6 +74,7 @@ class UsageTests(unittest.TestCase):
                     output=50,
                     cache_creation=0,
                     reasoning=15,
+                    unpriced=300,
                     requests=2,
                     reasoning_observed=2,
                 ),
@@ -258,6 +259,7 @@ class UsageTests(unittest.TestCase):
                     output=100,
                     cache_creation=20,
                     reasoning=0,
+                    unpriced=170,
                     requests=1,
                     cache_creation_unknown=20,
                 ),
@@ -667,6 +669,7 @@ class UsageTests(unittest.TestCase):
                     output=25,
                     reasoning=5,
                     cache_creation=4,
+                    unpriced=69,
                     requests=1,
                     reasoning_observed=1,
                 ),
@@ -1001,13 +1004,11 @@ class UsageCacheTests(unittest.TestCase):
     def test_repeat_query_hits_cache(self):
         spy, calls = self.calls()
         self.store._usage_body = spy
-        first = self.store.usage(period='7d')
-        second = self.store.usage(period='7d')
-        # The card comparison is worked out per request: its cut follows the clock.
-        self.assertEqual(
-            {k: v for k, v in first.items() if k != 'prior'}, {k: v for k, v in second.items() if k != 'prior'}
-        )
-        self.assertLessEqual(first['prior']['current_end'], second['prior']['current_end'])
+        now = time.time()
+        first = self.store.usage(period='7d', now=now)
+        second = self.store.usage(period='7d', now=now)
+        # Compare identical cuts. Both prior and insights move with the clock.
+        self.assertEqual(first, second)
         self.assertEqual(len(calls), 1)
         # A different shape (scope/sections/grouping) is a different entry.
         self.store.usage(period='7d', sections='core')

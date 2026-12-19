@@ -13,38 +13,48 @@ export function UsageSimulatorCard({
   query: UsageQueryState;
 }) {
   const [simRules, setSimRules] = useState<{ from_model: string; to_model: string; ratio: number }[]>([]);
-  const [simResult, setSimResult] = useState<SimulatorResponse | null>(null);
-  const [simLoading, setSimLoading] = useState(false);
-  const [simError, setSimError] = useState('');
-
+  const [submitted, setSubmitted] = useState(simRules);
   const modelNames = useMemo(
     () => [...new Set((usage.rows || []).map((r) => r.model).filter((m) => m && !m.startsWith('/')))],
     [usage]
   );
 
-  const runSimulation = async (rules = simRules) => {
-    setSimLoading(true);
-    setSimError('');
-    try {
-      const res = await api<SimulatorResponse>('/api/simulate', {
-        period: query.period === 'custom' ? 'custom' : query.period,
-        start: query.period === 'custom' ? query.start : null,
-        end: query.period === 'custom' ? query.end : null,
-        scope: query.scope || null,
-        substitutions: rules,
-      });
-      setSimResult(res);
-    } catch (e) {
-      setSimError(String((e as Error)?.message || e));
-    } finally {
-      setSimLoading(false);
-    }
-  };
+  const request = useMemo(() => simRules !== submitted ? null : ({
+    period: query.period,
+    start: query.period === 'custom' ? query.start : null,
+    end: query.period === 'custom' ? query.end : null,
+    ...(query.period === '1h' ? { as_of: Date.parse(usage.end_exclusive) / 1000 } : {}),
+    scope: query.scope || null,
+    substitutions: submitted,
+  }), [query.period, query.start, query.end, query.scope, usage.end_exclusive, simRules, submitted]);
+  const [response, setResponse] = useState<{
+    request: typeof request;
+    result?: SimulatorResponse;
+    error?: string;
+  }>();
+  const simLoading = !!request && response?.request !== request;
+  const simError = response?.request === request ? response?.error : undefined;
+  const simResult = response?.request === request ? response?.result : undefined;
+
+  function runSimulation(rules: typeof simRules) {
+    setSimRules(rules);
+    setSubmitted(rules);
+  }
 
   useEffect(() => {
-    void runSimulation(simRules);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query.period, query.start, query.end, query.scope]);
+    if (!request) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void api<SimulatorResponse>('/api/simulate', request, { signal }).then(
+      (result) => {
+        if (!signal.aborted) setResponse({ request, result });
+      },
+      (error) => {
+        if (!signal.aborted) setResponse({ request, error: String(error?.message || error) });
+      }
+    );
+    return () => controller.abort();
+  }, [request]);
 
   return (
     <section id="simulator-panel" className="card p-4 space-y-4">
@@ -65,8 +75,7 @@ export function UsageSimulatorCard({
               const src = modelNames[0] || 'claude-opus-4-6';
               const dst = modelNames[1] || 'claude-sonnet-4-6';
               const next = [...simRules, { from_model: src, to_model: dst, ratio: 0.5 }];
-              setSimRules(next);
-              void runSimulation(next);
+              runSimulation(next);
             }}
             className="btn h-8 text-[12px]"
           >
@@ -76,7 +85,7 @@ export function UsageSimulatorCard({
           <button
             type="button"
             disabled={simLoading}
-            onClick={() => void runSimulation(simRules)}
+            onClick={() => runSimulation([...simRules])}
             className="btn btn-primary h-8 text-[12px]"
           >
             {simLoading ? '계산 중…' : '시뮬레이션 실행'}
@@ -132,8 +141,7 @@ export function UsageSimulatorCard({
                 type="button"
                 onClick={() => {
                   const next = simRules.filter((_, i) => i !== idx);
-                  setSimRules(next);
-                  void runSimulation(next);
+                  runSimulation(next);
                 }}
                 className="btn btn-ghost h-7 w-7 p-0 text-[var(--low)] ml-auto"
                 aria-label="규칙 삭제"
@@ -162,6 +170,7 @@ export function UsageSimulatorCard({
           대체 후 비용과 구독 비교를 보류합니다.
         </p>
       )}
+      {!request && <p className="text-[12px] text-[var(--muted)]">규칙을 변경했습니다. 시뮬레이션을 실행해 결과를 확인하세요.</p>}
       {simError && <p className="text-[12px] text-[var(--low)]">{simError}</p>}
 
       {simResult && (
@@ -189,7 +198,9 @@ export function UsageSimulatorCard({
                 ? '구독 유리'
                 : simResult.simulated_vs_subscription.verdict === 'api_cheaper'
                   ? 'API 종량제 유리'
-                  : '비교 데이터 부족'}
+                  : simResult.simulated_vs_subscription.verdict === 'equal'
+                    ? '비용 동일'
+                    : '비교 데이터 부족'}
             </div>
           </div>
           <div className="card-subtle p-3">

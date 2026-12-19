@@ -211,7 +211,7 @@ describe('UsageView — Toolbar, Trend, Projects, Efficiency, Simulator, Codex',
     expect(screen.getByText(/비용 · 구독 시뮬레이터/)).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(apiMock).toHaveBeenCalledWith('/api/simulate', expect.any(Object));
+      expect(apiMock).toHaveBeenCalledWith('/api/simulate', expect.any(Object), expect.objectContaining({ signal: expect.any(AbortSignal) }));
     });
 
     fireEvent.click(screen.getByRole('button', { name: /대체 규칙 추가/ }));
@@ -219,7 +219,7 @@ describe('UsageView — Toolbar, Trend, Projects, Efficiency, Simulator, Codex',
       expect(screen.getByLabelText('원본 모델')).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('button', { name: /시뮬레이션 실행/ }));
-    expect(screen.getAllByText(/월 환산 API/).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/월 환산 API/)).length).toBeGreaterThan(0);
   });
 
   it('handles simulator error and unpriced target warning cleanly', async () => {

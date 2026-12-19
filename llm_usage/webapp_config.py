@@ -251,17 +251,17 @@ def _read_pricing_overrides(config: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
-def _validate_ended_map(ended: Any, route_re: Any) -> dict[str, dict[str, float]]:
+def _validate_ended_map(ended: Any, route_re: Any) -> dict[str, dict[str, float | None]]:
     if not isinstance(ended, dict) or len(ended) > 64:
         abort(400, description='구독 종료 목록을 확인하세요.')
-    clean: dict[str, dict[str, float]] = {}
+    clean: dict[str, dict[str, float | None]] = {}
     for route, info in ended.items():
         if not isinstance(route, str) or not route_re.fullmatch(route) or not isinstance(info, dict):
             abort(400, description='구독 종료 항목이 올바르지 않습니다.')
         since = info.get('since')
         if since is not None and not _number(since, 1, 1e12):
             abort(400, description='구독 종료 시각이 올바르지 않습니다.')
-        clean[route] = {'since': float(since) if since is not None else time.time()}
+        clean[route] = {'since': float(since) if since is not None else None} if 'since' in info else {}
     return clean
 
 
@@ -457,9 +457,7 @@ class _ConfigRoutes:
             }
             if ended is not None:
                 prev_ended = current.get('ended_subscriptions') or {}
-                result['ended_subscriptions'] = {
-                    r: prev_ended.get(r) or {'since': time.time()} for r in dict.fromkeys(ended)
-                }
+                result['ended_subscriptions'] = {r: prev_ended.get(r, {'since': now}) for r in dict.fromkeys(ended)}
             return result
 
         saved = self.persist(updater)

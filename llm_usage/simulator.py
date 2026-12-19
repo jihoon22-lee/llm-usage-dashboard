@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import math
 import time
 
-from .aliases import raw_names_for, safe_aliases
+from .aliases import safe_aliases
 from .antigravity_accounts import is_antigravity
 from .claude_accounts import is_claude
 from .db.schema import KST, METRICS, calendar_buckets
@@ -17,55 +17,13 @@ from .subscriptions import MONTH_DAYS
 MAX_SUBSTITUTIONS = 20
 
 
-def _period_bounds(store: Any, c: Any, period: Any, start: Any, end: Any, now: Any) -> tuple[Any, Any]:
-    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    if period == '1h':
-        cutoff = int(now.timestamp())
-        b = datetime.fromtimestamp(cutoff, KST)
-        return b - timedelta(hours=1), b
-    if period == 'today':
-        return midnight, midnight + timedelta(days=1)
-    if period in ('7d', '14d', '30d', '90d'):
-        days = int(period[:-1])
-        return midnight - timedelta(days=days - 1), midnight + timedelta(days=1)
-    if period == 'month':
-        return midnight.replace(day=1), midnight + timedelta(days=1)
-    if period == 'all':
-        first = c.execute(f'SELECT MIN(ts) FROM {store.table}').fetchone()[0]
-        if first is None:
-            return midnight, midnight + timedelta(days=1)
-        a = datetime.fromtimestamp(first, KST).replace(hour=0, minute=0, second=0, microsecond=0)
-        return a, midnight + timedelta(days=1)
-    if period == 'custom' and start and end:
-        a = datetime.strptime(start, '%Y-%m-%d').replace(tzinfo=KST)
-        b = datetime.strptime(end, '%Y-%m-%d').replace(tzinfo=KST) + timedelta(days=1)
-        calendar_buckets(a, b, 'day')  # validates end > start and bounded span
-        return a, b
-    raise ValueError('기간이 올바르지 않습니다.')
-
-
-def _scope_clause(store: Any, scope: Any, aliases: Any) -> tuple[Any, Any]:
-    if not scope:
-        return '', ()
-    kind, _, value = scope.partition(':')
-    if kind not in store.SCOPE_KINDS or not value:
-        raise ValueError('범위가 올바르지 않습니다.')
-    if kind == 'project' and aliases:
-        names = raw_names_for(value, aliases)
-        if not names:
-            return ' AND 1=0', ()
-        placeholders = ','.join('?' for _ in names)
-        return f' AND {store.SCOPE_KINDS[kind]} IN ({placeholders})', tuple(names)
-    return ' AND ' + store.SCOPE_KINDS[kind] + '=?', (value,)
-
-
 def validate_substitutions(items: Any, model_re: Any) -> Any:
     """Validate [{from_model, to_model, ratio}] list with per-source total ratio <= 1.0."""
     if items is None:
         return []
     if not isinstance(items, list) or len(items) > MAX_SUBSTITUTIONS:
         raise ValueError('모델 대체 규칙은 최대 20개까지 지정할 수 있습니다.')
-    clean = []
+    clean = {}
     totals = {}
     for entry in items:
         if not isinstance(entry, dict):
@@ -90,19 +48,31 @@ def validate_substitutions(items: Any, model_re: Any) -> Any:
         if ratio == 0 or src == dst:
             continue
         totals[src] = totals.get(src, 0.0) + float(ratio)
-        if totals[src] > 1.0001:
+        if totals[src] > 1.0 + 1e-12:
             raise ValueError('같은 원본 모델의 대체 비율 합계는 100%를 넘을 수 없습니다.')
-        clean.append(dict(from_model=src, to_model=dst, ratio=float(ratio)))
-    return clean
+        key = (src, dst)
+        clean[key] = clean.get(key, 0.0) + float(ratio)
+    return [dict(from_model=src, to_model=dst, ratio=ratio) for (src, dst), ratio in clean.items()]
 
 
 def _fetch_simulation_rows(
-    store: Any, period: Any, start: Any, end: Any, scope_sql: Any, scope_args: Any, sub_prices: Any, now_dt: Any
+    store: Any, period: Any, start: Any, end: Any, scope: Any, aliases: Any, sub_prices: Any, now_dt: Any, as_of: Any
 ) -> tuple[Any, Any, Any]:
     sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
     with store.connect() as c:
         c.execute('BEGIN')
-        a, b = _period_bounds(store, c, period, start, end, now_dt)
+        scope_sql, scope_args = store._parse_scope(scope, aliases)
+        midnight = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        cutoff = store.usage_cutoff(period, as_of, now_dt)
+        if period in ('14d', '90d', 'month'):
+            a = midnight.replace(day=1) if period == 'month' else midnight - timedelta(days=int(period[:-1]) - 1)
+            b = midnight + timedelta(days=1)
+        else:
+            _, a, b = store._resolve_period_bounds(
+                c, period, start, end, midnight, cutoff, scope, scope_sql, scope_args, aliases
+            )
+            if period == 'custom':
+                calendar_buckets(a, b, 'day')
         table = 'events' if period == '1h' else store.table
         split_claude = any(is_claude(r) and r != 'claude-code' for r in sub_prices) or bool(
             c.execute("SELECT 1 FROM claude_accounts WHERE route<>'claude-code' LIMIT 1").fetchone()
@@ -170,7 +140,7 @@ def _apply_row_rules(
         remaining_ratio = max(0.0, remaining_ratio - ratio)
         dst_rate = rate_for(rule['to_model'], pricing, row['day']) if pricing else None
         stat = rule_stats[(rule['from_model'], rule['to_model'])]
-        stat['shifted_tokens'] += round(tokens * ratio)
+        stat['shifted_tokens'] += tokens * ratio
         if base_cost is None:
             stat['source_priced'] = False
         else:
@@ -291,18 +261,18 @@ def simulate(
     ended: Any = None,
     project_aliases: Any = None,
     now: Any = None,
+    as_of: Any = None,
 ) -> dict[str, Any]:
     """Compute baseline vs substituted API cost and compare against monthly subscriptions."""
     aliases = safe_aliases(project_aliases)
     ended_set = set(ended or ())
     now_dt = datetime.fromtimestamp(now or time.time(), KST)
-    scope_sql, scope_args = _scope_clause(store, scope, aliases)
     sub_prices = {
         r: float(v)
         for r, v in (subscriptions or {}).items()
         if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
     }
-    a, b, rows = _fetch_simulation_rows(store, period, start, end, scope_sql, scope_args, sub_prices, now_dt)
+    a, b, rows = _fetch_simulation_rows(store, period, start, end, scope, aliases, sub_prices, now_dt, as_of)
     elapsed_days = (min(b, now_dt) - a).total_seconds() / 86400
     if period != '1h':
         elapsed_days = max(1.0, elapsed_days)
@@ -356,7 +326,7 @@ def simulate(
             from_model=s['from_model'],
             to_model=s['to_model'],
             ratio=s['ratio'],
-            shifted_tokens=s['shifted_tokens'],
+            shifted_tokens=round(s['shifted_tokens']),
             baseline_cost=round(s['baseline_cost'], 4) if s['source_priced'] else None,
             simulated_cost=round(s['simulated_cost'], 4) if s['target_priced'] else None,
             delta_cost=round(s['simulated_cost'] - s['baseline_cost'], 4)

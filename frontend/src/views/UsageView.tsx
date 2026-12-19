@@ -18,6 +18,8 @@ export function UsageView({
   subTab,
   initialSubMonth,
   loading,
+  error,
+  onRetry,
   onChangeQuery,
   onResetQuery,
   onChangeSubTab,
@@ -32,6 +34,8 @@ export function UsageView({
   subTab: UsageSubTab;
   initialSubMonth?: string;
   loading: boolean;
+  error?: string;
+  onRetry?: () => void;
   onChangeQuery: (patch: Partial<UsageQueryState>) => void;
   onResetQuery: () => void;
   onChangeSubTab: (tab: UsageSubTab) => void;
@@ -59,8 +63,8 @@ export function UsageView({
   }, [usage]);
 
   useEffect(() => {
-    if (subTab === 'codex' && !hasCodex) onChangeSubTab('trend');
-  }, [subTab, hasCodex, onChangeSubTab]);
+    if (usage && !loading && subTab === 'codex' && !hasCodex) onChangeSubTab('trend');
+  }, [usage, loading, subTab, hasCodex, onChangeSubTab]);
 
   const toggleCompact = () => {
     const next = !compactNums;
@@ -77,16 +81,22 @@ export function UsageView({
   return (
     <section id="view-usage" data-view="usage" className="space-y-5">
       <UsageToolbar
-        usage={usage}
+        usage={loading || error ? null : usage}
         query={query}
         compactNums={compactNums}
         onToggleCompact={toggleCompact}
         onExportCsv={() => {
-          if (usage) exportUsageCsv(usage.rows || [], query.period);
+          if (usage && !loading && !error && usage.period === query.period) exportUsageCsv(usage.rows, usage.period);
         }}
         onChangeQuery={onChangeQuery}
         onResetQuery={onResetQuery}
       />
+
+      {usage && query.period === '1h' && (
+        <p className="text-[12px] text-[var(--text-secondary)] tabular">
+          {usage.start.slice(0, 19).replace('T', ' ')} ~ {usage.end_exclusive.slice(0, 19).replace('T', ' ')} KST · 종료 시각 제외
+        </p>
+      )}
 
       {usage?.unpriced_models && usage.unpriced_models.length > 0 && (
         <div className="card border-[var(--mid)]/40 bg-[var(--mid-soft)] p-3 flex flex-wrap items-center justify-between gap-2 text-[12px]">
@@ -133,7 +143,15 @@ export function UsageView({
         ))}
       </div>
 
-      {!usage || loading ? (
+      {error ? (
+        <div role="alert" className="card p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-[14px] font-semibold">사용량을 불러오지 못했습니다.</h2>
+            <p className="text-[12px] text-[var(--muted)]">{error}</p>
+          </div>
+          <button type="button" className="btn h-8 text-[12px]" onClick={onRetry}>다시 조회</button>
+        </div>
+      ) : !usage || loading ? (
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {[0, 1, 2, 3].map((i) => (

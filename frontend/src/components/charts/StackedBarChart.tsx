@@ -36,21 +36,33 @@ export function StackedBarChart({
   const colorOf = (label: string, idx: number) => palette[(slots[label] ?? idx) % palette.length];
   const visibleLabels = labels.filter((l) => !hiddenLabels.has(l));
 
-  const valOf = (entry: TokenMetrics | undefined) => {
+  const valOf = (entry: TokenMetrics | undefined): number | null => {
     if (!entry) return 0;
-    if (metric === 'cost') return entry.cost || 0;
-    if (metric === 'requests') return entry.requests || 0;
-    return total(entry);
+    if (metric === 'requests') return entry.requests ?? 0;
+    const tokens = total(entry);
+    if (metric === 'tokens') return tokens;
+    if (!tokens) return 0;
+    return (entry.unpriced ?? 0) >= tokens ? null : entry.cost ?? null;
   };
 
-  const totals = series.map((pt) => visibleLabels.reduce((s, l) => s + valOf(pt.values[l]), 0));
-  const compareTotals = compareSeries
-    ? series.map((_, i) => {
-        const cpt = compareSeries[i];
-        return cpt ? visibleLabels.reduce((s, l) => s + valOf(cpt.values[l]), 0) : 0;
-      })
-    : null;
-  const rawMax = Math.max(1, ...totals, ...(compareTotals || [0]));
+  const sumPoint = (point: UsageSeriesPoint) => {
+    let value = 0;
+    let missing = 0;
+    let priced = false;
+    for (const label of visibleLabels) {
+      const entry = point.values[label];
+      const amount = valOf(entry);
+      value += amount ?? 0;
+      if (metric === 'cost' && entry && total(entry)) {
+        priced ||= amount != null;
+        missing += amount == null ? total(entry) : entry.unpriced ?? 0;
+      }
+    }
+    return { value: missing && !priced ? null : value, missing };
+  };
+  const totals = series.map(sumPoint);
+  const compareTotals = compareSeries?.map(sumPoint);
+  const rawMax = Math.max(1, ...totals.map(t => t.value ?? 0), ...(compareTotals || []).map(t => t.value ?? 0));
   const step = niceStep(rawMax);
   const yMax = Math.ceil(rawMax / step) * step;
 
@@ -72,7 +84,18 @@ export function StackedBarChart({
   const labelStride = Math.max(1, Math.ceil(series.length / 8));
 
   const hoveredPoint = hovered != null ? series[hovered] : null;
-  const hoveredCompareVal = hovered != null && compareTotals ? compareTotals[hovered] : null;
+  const hoveredCompareVal = hovered != null ? compareTotals?.[hovered] : null;
+  const fmtTotal = ({ value, missing }: ReturnType<typeof sumPoint>) => {
+    if (value == null) return `미산정 (${fmt(missing)} 토큰)`;
+    if (metric !== 'cost') return fmt(value);
+    return usd(value) + (missing ? ` · 미산정 ${fmt(missing)} 토큰` : '');
+  };
+  // Start a new segment after a missing price instead of connecting through zero.
+  const linePath = (values: (number | null)[]) => values.map((value, i) => {
+    if (value == null) return '';
+    const command = values[i - 1] == null ? 'M' : 'L';
+    return `${command}${(padL + (i + 0.5) * colW).toFixed(1)},${yOf(value).toFixed(1)}`;
+  }).join(' ');
 
   return (
     <div className="space-y-3">
@@ -101,7 +124,7 @@ export function StackedBarChart({
                   const segs = visibleLabels
                     .map((label, li) => {
                       const v = valOf(pt.values[label]);
-                      if (v <= 0) return null;
+                      if (v == null || v <= 0) return null;
                       const lo = acc;
                       acc += v;
                       const top = yOf(acc);
@@ -154,26 +177,22 @@ export function StackedBarChart({
                     />
                   )}
                   {visibleLabels.map((label, li) => {
-                    const coords = series.map((pt, i) => {
-                      const x = padL + (i + 0.5) * colW;
-                      const y = yOf(valOf(pt.values[label]));
-                      return `${x.toFixed(1)},${y.toFixed(1)}`;
-                    });
-                    if (!coords.length) return null;
+                    const values = series.map(pt => valOf(pt.values[label]));
+                    const selected = hovered != null ? values[hovered] : null;
                     return (
                       <g key={label}>
                         <path
-                          d={'M' + coords.join(' L')}
+                          d={linePath(values)}
                           fill="none"
                           stroke={colorOf(label, li)}
                           strokeWidth={2}
                           strokeLinecap="round"
                           strokeLinejoin="round"
                         />
-                        {hovered != null && (
+                        {hovered != null && selected != null && (
                           <circle
                             cx={padL + (hovered + 0.5) * colW}
-                            cy={yOf(valOf(series[hovered]?.values[label]))}
+                            cy={yOf(selected)}
                             r={3.5}
                             fill={colorOf(label, li)}
                             stroke="var(--surface)"
@@ -203,12 +222,7 @@ export function StackedBarChart({
 
             {compareTotals && compareTotals.length > 0 && (
               <path
-                d={
-                  'M' +
-                  compareTotals
-                    .map((v, i) => `${(padL + (i + 0.5) * colW).toFixed(1)},${yOf(v).toFixed(1)}`)
-                    .join(' L')
-                }
+                d={linePath(compareTotals.map(t => t.value))}
                 fill="none"
                 stroke="var(--muted)"
                 strokeWidth={1.6}
@@ -223,20 +237,20 @@ export function StackedBarChart({
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-[12px] tabular">
             <span className="font-medium text-[var(--text)]">{hoveredPoint.time.slice(0, 16).replace('T', ' ')}</span>
             <span className="text-[var(--text-secondary)]">
-              합계 {metric === 'cost' ? usd(totals[hovered!]) : fmt(totals[hovered!])}
+              합계 {fmtTotal(totals[hovered!])}
             </span>
             {hoveredCompareVal != null && (
               <span className="text-[var(--muted)]">
-                {compareLabel || '비교'} {metric === 'cost' ? usd(hoveredCompareVal) : fmt(hoveredCompareVal)}
+                {compareLabel || '비교'} {fmtTotal(hoveredCompareVal)}
               </span>
             )}
             {visibleLabels.slice(0, 5).map((l, li) => {
               const v = valOf(hoveredPoint.values[l]);
-              if (!v) return null;
+              if (v === 0 && (metric !== 'cost' || !total(hoveredPoint.values[l]))) return null;
               return (
                 <span key={l} className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: colorOf(l, li) }} />
-                  {seriesDisplayLabel(l, group)} {metric === 'cost' ? usd(v) : compact(v)}
+                  {seriesDisplayLabel(l, group)} {v == null ? '미산정' : metric === 'cost' ? usd(v) : compact(v)}
                 </span>
               );
             })}
@@ -247,6 +261,11 @@ export function StackedBarChart({
         )}
       </div>
 
+      {metric === 'cost' && (totals.some(t => t.missing) || compareTotals?.some(t => t.missing)) && (
+        <p className="text-[11px] text-[var(--muted)]">
+          단가가 확인된 비용만 표시합니다. 전부 미산정인 구간은 비워 둡니다.
+        </p>
+      )}
       {labels.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           {labels.map((label, idx) => {

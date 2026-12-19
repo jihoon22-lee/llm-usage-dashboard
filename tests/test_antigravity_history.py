@@ -151,6 +151,7 @@ class AntigravityHistoryTests(unittest.TestCase):
                     cached_input=290,
                     output=60,
                     cache_creation=7,
+                    unpriced=397,
                     reasoning=13,
                     requests=2,
                     reasoning_observed=2,

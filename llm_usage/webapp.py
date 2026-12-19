@@ -372,9 +372,10 @@ class _WebAppContext:
                 simulate(
                     self.store,
                     period=body.get('period') or '30d',
+                    as_of=body.get('as_of'),
                     start=body.get('start'),
                     end=body.get('end'),
-                    scope=body.get('scope') or None,
+                    scope=body.get('scope'),
                     substitutions=subs_rules,
                     pricing=self._load_pricing(),
                     subscriptions=sub_prices,

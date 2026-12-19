@@ -19,6 +19,8 @@ interface DashboardState {
   reports: ReportsResponse | null;
   reportCalendar: Pick<UsageResponse, 'calendar'> | null;
   usageLoading: boolean;
+  usagePath: string;
+  usageError: string;
   refreshing: boolean;
   notice: string;
   error: string;
@@ -48,12 +50,31 @@ function initialState(): DashboardState {
     reports: null,
     reportCalendar: null,
     usageLoading: false,
+    usagePath: '',
+    usageError: '',
     refreshing: false,
     notice: '',
     error: '',
     loads: 0,
     refreshSeconds: readMetaRefreshSeconds(),
   };
+}
+
+function usagePath(q: UsageQueryState): string {
+  const params = new URLSearchParams({
+    period: q.period,
+    granularity: q.granularity,
+    group: q.group,
+    sections: 'all',
+  });
+  if (q.period === 'custom') {
+    params.set('start', q.start);
+    params.set('end', q.end);
+  }
+  if (q.scope) params.set('scope', q.scope);
+  if (q.compare) params.set('compare', q.compare);
+  if (q.cumulative) params.set('cumulative', '1');
+  return `/api/usage?${params.toString()}`;
 }
 
 export function useDashboardData(view: ViewId, query: UsageQueryState) {
@@ -104,31 +125,25 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
     [fetchLimits]
   );
 
-  const fetchUsage = useCallback(async (q: UsageQueryState, signal?: AbortSignal) => {
-    dispatch({ type: 'patch', patch: { usageLoading: true } });
+  const path = usagePath(query);
+  const fetchUsage = useCallback(async (signal: AbortSignal) => {
+    dispatch({ type: 'patch', patch: { usageLoading: true, usagePath: path, usage: null, usageError: '' } });
     try {
-      const params = new URLSearchParams({
-        period: q.period,
-        granularity: q.granularity,
-        group: q.group,
-        sections: 'all',
-      });
-      if (q.period === 'custom') {
-        params.set('start', q.start);
-        params.set('end', q.end);
+      const data = await api<UsageResponse>(path, undefined, { signal });
+      if (signal.aborted) return;
+      if (data?.period !== query.period || !Array.isArray(data.rows)) {
+        throw new Error('조회 조건에 맞는 사용량 응답을 받지 못했습니다.');
       }
-      if (q.scope) params.set('scope', q.scope);
-      if (q.compare) params.set('compare', q.compare);
-      if (q.cumulative) params.set('cumulative', '1');
-      const data = await api<UsageResponse>(`/api/usage?${params.toString()}`, undefined, { signal });
       setClaudeAccounts(data.claude_accounts);
       setAntigravityAccounts(data.antigravity_accounts);
       setResidualName(data.residual_label);
-      dispatch({ type: 'patch', patch: { usage: data } });
-    } finally {
-      dispatch({ type: 'patch', patch: { usageLoading: false } });
+      dispatch({ type: 'patch', patch: { usage: data, usageLoading: false } });
+    } catch (error) {
+      if (signal.aborted) return;
+      const usageError = error instanceof Error ? error.message : String(error);
+      dispatch({ type: 'patch', patch: { usageError, usageLoading: false } });
     }
-  }, []);
+  }, [path, query.period]);
 
   const fetchReportsOnly = useCallback(async (signal?: AbortSignal) => {
     const rep = await api<ReportsResponse>('/api/reports', undefined, { signal });
@@ -160,20 +175,20 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
         await fetchLimits(ac.signal);
       } else if (view === 'usage') {
         await Promise.all([
-          fetchUsage(query, ac.signal),
+          fetchUsage(ac.signal),
           limitsLoadedRef.current ? Promise.resolve() : fetchLimits(ac.signal),
           reportsLoadedRef.current ? Promise.resolve() : fetchReportsOnly(ac.signal),
         ]);
       } else if (view === 'reports') {
         await Promise.all([fetchReports(ac.signal), fetchLimits(ac.signal)]);
       }
-      dispatch({ type: 'incLoads' });
+      if (!ac.signal.aborted) dispatch({ type: 'incLoads' });
     } catch (e) {
       if (!ac.signal.aborted) {
         dispatch({ type: 'patch', patch: { error: String((e as Error)?.message || e) } });
       }
     }
-  }, [view, query, fetchOverview, fetchLimits, fetchProviderStatus, fetchUsage, fetchReportsOnly, fetchReports]);
+  }, [view, fetchOverview, fetchLimits, fetchProviderStatus, fetchUsage, fetchReportsOnly, fetchReports]);
 
   useEffect(() => {
     void loadCurrentView();
@@ -251,5 +266,10 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
       .catch(() => {});
   }, []);
 
-  return { state, loadCurrentView, handleManualRefresh, syncRefreshSeconds };
+  // A filter change renders before the effect starts its request. Never expose
+  // the previous response (or its error) under a different set of controls.
+  const visible = view === 'usage' && state.usagePath !== path
+    ? { ...state, usage: null, usageError: '', usageLoading: true }
+    : state;
+  return { state: visible, loadCurrentView, handleManualRefresh, syncRefreshSeconds };
 }

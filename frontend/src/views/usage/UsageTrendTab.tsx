@@ -75,6 +75,10 @@ export function UsageTrendTab({
   }, [usage, sortKey, sortDir]);
 
   const denom = total(usage.totals);
+  const recorded = usage.totals.recorded_tokens ?? (denom - (usage.totals.supplemental_tokens ?? 0));
+  const unallocated = usage.reconciliation?.unallocated_tokens;
+  const overlapping = usage.reconciliation?.overlapping_intervals?.length;
+  const compareUnallocated = usage.compare?.unallocated_tokens;
   const costByType = usage.cost?.by_type ? Object.entries(usage.cost.by_type).filter(([, v]) => v > 0) : [];
   const costTypeTotal = costByType.reduce((s, [, v]) => s + v, 0);
   const originEntries = usage.reconciliation?.origin_tokens
@@ -115,7 +119,8 @@ export function UsageTrendTab({
           <div className="text-[12px] text-[var(--muted)]">요청 수</div>
           <div className="mt-1 text-[22px] font-semibold tabular">{fmt(usage.totals.requests)}</div>
           <div className="mt-1 text-[11px] text-[var(--muted)]">
-            요청당 평균 {usage.totals.requests ? compact(Math.round(denom / usage.totals.requests)) : '—'}
+            요청당 평균 {usage.totals.requests ? numText(Math.round(recorded / usage.totals.requests)) : '—'}
+            {recorded !== denom && ' · 상세 기록 기준'}
           </div>
         </article>
       </div>
@@ -146,6 +151,15 @@ export function UsageTrendTab({
             </button>
           </div>
         </div>
+        {Boolean(unallocated || overlapping || compareUnallocated) && (
+          <div className="space-y-1 text-[12px] text-[var(--text-secondary)]">
+            {!!unallocated && (
+              <p>차트 미배분 {fmt(unallocated)} 토큰 · 기간 총계에는 포함되지만 구간을 확정할 수 없습니다.</p>
+            )}
+            {!!compareUnallocated && <p>비교 기간 차트 미배분 {fmt(compareUnallocated)} 토큰</p>}
+            {!!overlapping && <p>기간 경계에 걸친 보완 기록 {fmt(overlapping)}건은 총계와 차트에서 제외했습니다.</p>}
+          </div>
+        )}
         <StackedBarChart
           series={usage.series}
           compareSeries={usage.compare?.series || null}
@@ -317,7 +331,7 @@ export function UsageTrendTab({
             <tbody id="rows">
               {sortedRows.map((row: UsageRow) => {
                 const rowTotal = total(row);
-                const unclass = Boolean(row.unclassified_tokens && !row.recorded_tokens);
+                const unclass = rowTotal > 0 && row.unclassified_tokens === rowTotal;
                 const ttlNote = cacheTTLText(row);
                 const perM = perMillionOf(row);
                 return (
@@ -330,16 +344,16 @@ export function UsageTrendTab({
                       </div>
                     </td>
                     <td className="num">{fmt(row.requests)}</td>
-                    <td className="num" title={fmt(row.uncached_input)}>
+                    <td className="num" title={unclass ? undefined : fmt(row.uncached_input)}>
                       {unclass ? '미제공' : numText(row.uncached_input)}
                     </td>
-                    <td className="num" title={fmt(row.cached_input)}>
+                    <td className="num" title={unclass ? undefined : fmt(row.cached_input)}>
                       {unclass ? '미제공' : numText(row.cached_input)}
                     </td>
-                    <td className="num" title={fmt(row.output)}>
+                    <td className="num" title={unclass ? undefined : fmt(row.output)}>
                       {unclass ? '미제공' : numText(row.output)}
                     </td>
-                    <td className="num" title={fmt(row.cache_creation)}>
+                    <td className="num" title={unclass ? undefined : fmt(row.cache_creation)}>
                       <div>{unclass ? '미제공' : numText(row.cache_creation)}</div>
                       {ttlNote && <div className="text-[10px] text-[var(--muted)]">{ttlNote}</div>}
                     </td>

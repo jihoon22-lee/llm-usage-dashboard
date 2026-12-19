@@ -321,7 +321,7 @@ def supplements(c: Any, received: Any = None) -> Any:
     return copy.deepcopy(entries), copy.deepcopy(conflicts)
 
 
-def _conflict_row(r: Any, begin: Any, reason: Any, **extra: Any) -> dict[str, Any]:
+def _conflict_row(c: Any, r: Any, begin: Any, reason: Any, **extra: Any) -> dict[str, Any]:
     return dict(
         source=r['source'],
         scope_id=r['scope_id'],
@@ -329,6 +329,7 @@ def _conflict_row(r: Any, begin: Any, reason: Any, **extra: Any) -> dict[str, An
         provider=r['provider'],
         model=r['model'],
         project=r['project'],
+        account=_account(c, r),
         start=begin,
         end=r['end'],
         reason=reason,
@@ -351,7 +352,7 @@ def _eval_snapshot_group(c: Any, group: Any, linked: Any, out: Any, conflicts: A
         old = json.loads(previous['parts']) if previous and previous['parts'] else None
         delta = {k: parts[k] - (old[k] if old else 0) for k in PARTS} if parts else None
         if amount < 0 or (delta and any(v < 0 for v in delta.values())):
-            conflicts.append(_conflict_row(r, begin, 'counter_decreased'))
+            conflicts.append(_conflict_row(c, r, begin, 'counter_decreased'))
             previous = r
             continue
         if r['source'] == 'codex-account':
@@ -363,7 +364,7 @@ def _eval_snapshot_group(c: Any, group: Any, linked: Any, out: Any, conflicts: A
         missing = amount - sum(raw[k] for k in PARTS)
         detail = {k: delta[k] - raw[k] for k in PARTS} if delta else None
         if missing < 0 or (detail and any(v < 0 for v in detail.values())):
-            conflicts.append(_conflict_row(r, begin, 'records_exceed_aggregate', excess=max(0, -missing)))
+            conflicts.append(_conflict_row(c, r, begin, 'records_exceed_aggregate', excess=max(0, -missing)))
             previous = r
             continue
         if detail is not None and parts is not None and 'reasoning' in parts:
@@ -491,7 +492,9 @@ def series_label(e: Any, group: Any, project_aliases: Any = None) -> Any:
     return e.get(group) or ('unknown' if group == 'model' else '미귀속')
 
 
-def _recover_missing_sessions(c: Any, data: Any, entries: Any, a: Any, b: Any, pricing: Any, scope: Any) -> None:
+def _recover_missing_sessions(
+    c: Any, data: Any, entries: Any, a: Any, b: Any, pricing: Any, scope: Any, aliases: Any
+) -> None:
     if data.get('sessions_total', 0) <= len(data.get('sessions') or []):
         return
     from .store import Store
@@ -499,7 +502,11 @@ def _recover_missing_sessions(c: Any, data: Any, entries: Any, a: Any, b: Any, p
     present = {s['session'] for s in data['sessions']}
     missing = sorted({e['session'] for e in entries if e['session'] and a <= e['start'] and e['end'] <= b} - present)
     for offset in range(0, len(missing), 500):
-        data['sessions'].extend(Store.session_rows(c, a, b, pricing, scope, missing[offset : offset + 500]).values())
+        data['sessions'].extend(
+            Store.session_rows(
+                c, a, b, pricing, scope, missing[offset : offset + 500], project_aliases=aliases
+            ).values()
+        )
 
 
 def _public_interval(e: Any) -> Any:
@@ -589,14 +596,17 @@ def _add_scope_options(data: Any, e: Any, aliases: Any) -> None:
 def _apply_series_cumulative_deltas(series: Any, cumulative_deltas: Any) -> None:
     """Apply buffered supplement deltas across all later buckets in O(|series|) per label."""
     for label, by_idx in cumulative_deltas.items():
-        running = []
+        running: dict[str, int] = {}
         for idx, point in enumerate(series):
-            if idx in by_idx:
-                running.extend(by_idx[idx])
+            for ev in by_idx.get(idx, ()):
+                add(running, ev)
             if running:
                 cell = point['values'].setdefault(label, dict.fromkeys((*TOKENS, 'requests', 'cost', 'unpriced'), 0))
-                for ev in running:
-                    add(cell, ev)
+                cell['recorded_tokens'] = total(cell)
+                cell['total_tokens'] = cell['recorded_tokens'] + running['total_tokens']
+                for key, value in running.items():
+                    if key not in ('recorded_tokens', 'total_tokens'):
+                        cell[key] = cell.get(key, 0) + value
 
 
 def _apply_prior_and_calendar(
@@ -679,7 +689,9 @@ def _query_origin_tokens(c: Any, a: Any, b: Any, scope: Any, aliases: Any) -> di
     return {r['origin']: r['tokens'] for r in rows}
 
 
-def _apply_compare_entries(data: Any, entries: Any, group: Any, aliases: Any, a: Any, series_bounds: Any) -> None:
+def _apply_compare_entries(
+    data: Any, entries: Any, group: Any, aliases: Any, a: Any, series_bounds: Any, cumulative: bool
+) -> None:
     comparison = data.get('compare')
     if not comparison:
         return
@@ -690,6 +702,7 @@ def _apply_compare_entries(data: Any, entries: Any, group: Any, aliases: Any, a:
     el_a = stamp(elapsed['start']) if elapsed else None
     el_b = stamp(elapsed['end_exclusive']) if elapsed else None
     cmp_series = comparison.get('series', [])
+    deltas = {}
     for e in entries:
         if elapsed and el_a <= e['start'] and e['end'] <= el_b:
             add(elapsed, e)
@@ -697,15 +710,19 @@ def _apply_compare_entries(data: Any, entries: Any, group: Any, aliases: Any, a:
             continue
         placed = False
         label = series_label(e, group, aliases)
-        for p, (lo, hi) in zip(cmp_series, series_bounds):
+        for idx, (p, (lo, hi)) in enumerate(zip(cmp_series, series_bounds)):
             if lo - shift <= e['start'] and e['end'] <= hi - shift:
-                add(p['values'].setdefault(label, dict.fromkeys((*TOKENS, 'requests', 'cost', 'unpriced'), 0)), e)
+                if cumulative:
+                    deltas.setdefault(label, {}).setdefault(idx, []).append(e)
+                else:
+                    add(p['values'].setdefault(label, dict.fromkeys((*TOKENS, 'requests', 'cost', 'unpriced'), 0)), e)
                 if label not in data['labels']:
                     data['labels'].append(label)
                 placed = True
                 break
         if not placed:
             comparison['unallocated_tokens'] += e['tokens']
+    _apply_series_cumulative_deltas(cmp_series, deltas)
 
 
 def _overlay_period_entries(
@@ -783,14 +800,14 @@ def apply(
     entries = [e for e in entries if matches(e, scope, aliases)]
     first_seen = {}
     for r in received:
-        if matches(r, scope):
+        if matches(r, scope, aliases):
             first_seen[r['source']] = min(first_seen.get(r['source'], math.inf), r['start'])
     a, b = stamp(body['start']), stamp(body['end_exclusive'])
-    conflicts = [e for e in conflicts if matches(e, scope) and e['start'] < b and a < e['end']]
+    conflicts = [e for e in conflicts if matches(e, scope, aliases) and e['start'] < b and a < e['end']]
     if not entries and not conflicts:
         return body
     data = copy.deepcopy(body)
-    _recover_missing_sessions(c, data, entries, a, b, pricing, scope)
+    _recover_missing_sessions(c, data, entries, a, b, pricing, scope, aliases)
     series_bounds = [
         (stamp(p.get('range_start', p['time'])), stamp(p.get('range_end_exclusive', data['end_exclusive'])))
         for p in data['series']
@@ -824,7 +841,7 @@ def apply(
     )
     if origins:
         data['reconciliation']['origin_tokens'] = _query_origin_tokens(c, a, b, scope, aliases)
-    _apply_compare_entries(data, entries, group, aliases, a, series_bounds)
+    _apply_compare_entries(data, entries, group, aliases, a, series_bounds, cumulative)
     for key, which in [('coverage', 'totals'), ('lifetime_coverage', 'lifetime')]:
         if data.get('cost', {}).get(key) is not None:
             r = data[which]
