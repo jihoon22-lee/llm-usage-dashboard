@@ -707,7 +707,7 @@ export interface ConfigResponse {
   subscription_routes: string[];
   subscription_prices: Record<string, number>;
   subscription_price_history: Record<string, { until: number; usd: number }[]>;
-  ended_subscriptions: Record<string, { since?: number }>;
+  ended_subscriptions: Record<string, { since?: number | null }>;
   claude_accounts: ClaudeAccount[];
   claude_account_names: Record<string, string>;
   antigravity_accounts?: ClaudeAccount[];
