@@ -361,6 +361,8 @@ class UsageMixin:
         price_history: Any = None,
         origins: bool = True,
         project_aliases: Any = None,
+        *,
+        include_extras: bool = True,
     ) -> Any:
         from ..aliases import safe_aliases
         from ..antigravity_accounts import describe as describe_antigravity
@@ -447,21 +449,17 @@ class UsageMixin:
                 project_aliases=aliases,
             )
             sources, unavailable_routes = self._usage_live(c, body['rows'], now)
-            claude, antigravity = describe(c, names), describe_antigravity(c, names)
-            spike = usage_spike(c, now.timestamp()) if sections != 'insights' else None
-            month = self.project_month(c, now, pricing, project_aliases=aliases) if sections != 'insights' else None
-            gap = self.account_gap(c, 'codex', now.timestamp()) if sections != 'insights' else None
-        data = {
-            **body,
-            'sources': sources,
-            'unavailable_routes': unavailable_routes,
-            'collected_at': collected_at,
-            'spike': spike,
-            'project_month': month,
-            'account_gap': gap,
-            'claude_accounts': claude,
-            'antigravity_accounts': antigravity,
-        }
+            data = {**body, 'sources': sources, 'unavailable_routes': unavailable_routes, 'collected_at': collected_at}
+            # Only the interactive usage view needs these live fields. Summary
+            # callers still use unavailable_routes to distinguish missing data.
+            if include_extras and sections != 'insights':
+                data.update(
+                    spike=usage_spike(c, now.timestamp()),
+                    project_month=self.project_month(c, now, pricing, project_aliases=aliases),
+                    account_gap=self.account_gap(c, 'codex', now.timestamp()),
+                    claude_accounts=describe(c, names),
+                    antigravity_accounts=describe_antigravity(c, names),
+                )
         return self._filter_usage_sections(data, sections)
 
     def project_month(self, c: Any, now: Any, pricing: Any = None, project_aliases: Any = None) -> Any:
