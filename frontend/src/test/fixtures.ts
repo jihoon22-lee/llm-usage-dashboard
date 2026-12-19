@@ -338,6 +338,12 @@ export function makeProviderStatus(): ProviderStatusPayload {
 
 export function makeUsage(): UsageResponse {
   return {
+    evidence: {
+      recorded_tokens: 8_170_000,
+      cached_input: 5_250_000,
+      cache_denominator: 7_370_000,
+      unpriced_records: { hidden: 0, unknown_model: 0, no_public_price: 0, missing_rate: 170_000 },
+    },
     timezone: 'Asia/Seoul',
     first_record: NOW_SEC - 30 * 86400,
     claude_split: null,
@@ -421,7 +427,7 @@ export function makeUsage(): UsageResponse {
       reasoning_observed: 1,
       requests: 100,
       cost: 48.8,
-      unpriced: 1,
+      unpriced: 170_000,
     },
     lifetime: {
       uncached_input: 20_000_000,

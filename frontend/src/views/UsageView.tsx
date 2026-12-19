@@ -27,6 +27,7 @@ export function UsageView({
   onOpenProject,
   onOpenCodexTask,
   onOpenPricingSettings,
+  onOpenDiagnostics,
 }: {
   usage: UsageResponse | null;
   reports: ReportsResponse | null;
@@ -43,6 +44,7 @@ export function UsageView({
   onOpenProject: (name: string) => void;
   onOpenCodexTask: (key: string) => void;
   onOpenPricingSettings: () => void;
+  onOpenDiagnostics?: () => void;
 }) {
   const [compactNums, setCompactNums] = useState<boolean>(() => {
     try {
@@ -163,7 +165,14 @@ export function UsageView({
       ) : (
         <>
           {subTab === 'trend' && (
-            <UsageTrendTab usage={usage} query={query} numText={numText} onChangeQuery={onChangeQuery} />
+            <UsageTrendTab
+              usage={usage}
+              query={query}
+              numText={numText}
+              onChangeQuery={onChangeQuery}
+              onOpenPricingSettings={onOpenPricingSettings}
+              onOpenDiagnostics={onOpenDiagnostics}
+            />
           )}
           {subTab === 'projects' && (
             <UsageProjectsTab

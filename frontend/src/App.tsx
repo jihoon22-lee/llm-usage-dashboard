@@ -229,6 +229,7 @@ export function App() {
                 onOpenProject={(name) => patchOverlays({ selectedProject: name })}
                 onOpenCodexTask={(key) => patchOverlays({ selectedCodexTask: key })}
                 onOpenPricingSettings={() => openSettings('pricing')}
+                onOpenDiagnostics={() => setView('status')}
               />
             </Suspense>
           )}

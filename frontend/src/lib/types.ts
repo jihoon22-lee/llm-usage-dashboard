@@ -445,7 +445,22 @@ export interface UsageAccountSplit {
   cost: number | null;
 }
 
+export interface UnpricedRecords {
+  hidden: number;
+  unknown_model: number;
+  no_public_price: number;
+  missing_rate: number;
+}
+
+export interface UsageEvidence {
+  recorded_tokens: number;
+  cached_input: number;
+  cache_denominator: number;
+  unpriced_records: UnpricedRecords;
+}
+
 export interface UsageResponse {
+  evidence: UsageEvidence;
   timezone: 'Asia/Seoul';
   first_record: number | null;
   claude_split: UsageAccountSplit[] | null;
@@ -489,8 +504,13 @@ export interface UsageResponse {
   efforts: UsageEffortRow[];
   subscriptions: UsageSubscriptionRow[];
   reconciliation?: {
+    recorded_tokens?: number;
+    supplemental_tokens?: number;
+    residual_tokens?: number;
     unallocated_tokens?: number;
+    unallocated_intervals?: { tokens: number }[];
     overlapping_intervals?: { tokens: number }[];
+    conflicts?: { reason: string }[];
     origin_tokens?: Record<string, number>;
     sources?: string[];
   };

@@ -8,7 +8,6 @@ import {
   fmt,
   ORIGIN_LABELS,
   percent,
-  priorChange,
   reasoningKnown,
   residualText,
   ROUTE_NAMES,
@@ -16,6 +15,7 @@ import {
   usd,
 } from '../../lib/format';
 import type { UsageResponse, UsageRow } from '../../lib/types';
+import { UsageSummary } from './UsageSummary';
 import { perMillionOf, type UsageQueryState } from './types';
 
 const COST_TYPE_LABELS: Record<string, string> = {
@@ -32,11 +32,15 @@ export function UsageTrendTab({
   query,
   numText,
   onChangeQuery,
+  onOpenPricingSettings,
+  onOpenDiagnostics,
 }: {
   usage: UsageResponse;
   query: UsageQueryState;
   numText: (v: number | null | undefined) => string;
   onChangeQuery: (patch: Partial<UsageQueryState>) => void;
+  onOpenPricingSettings?: () => void;
+  onOpenDiagnostics?: () => void;
 }) {
   const [metric, setMetric] = useState<'tokens' | 'cost' | 'requests'>('tokens');
   const [chartType, setChartType] = useState<'bar' | 'line'>('bar');
@@ -75,7 +79,6 @@ export function UsageTrendTab({
   }, [usage, sortKey, sortDir]);
 
   const denom = total(usage.totals);
-  const recorded = usage.totals.recorded_tokens ?? (denom - (usage.totals.supplemental_tokens ?? 0));
   const unallocated = usage.reconciliation?.unallocated_tokens;
   const overlapping = usage.reconciliation?.overlapping_intervals?.length;
   const compareUnallocated = usage.compare?.unallocated_tokens;
@@ -88,42 +91,13 @@ export function UsageTrendTab({
 
   return (
     <div className="space-y-5">
-      <div id="cards" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <article className="stat card p-4">
-          <div className="text-[12px] text-[var(--muted)]">기간 총 토큰</div>
-          <div className="mt-1 text-[22px] font-semibold tabular" title={fmt(denom)}>
-            {numText(denom)}
-          </div>
-          <div className="mt-1 text-[11px] text-[var(--muted)]">
-            {priorChange(
-              usage.prior,
-              query.period,
-              usage.prior?.current_tokens,
-              usage.prior ? total(usage.prior) : null
-            ) || `누적 ${compact(total(usage.lifetime))}`}
-          </div>
-        </article>
-        <article className="stat card p-4">
-          <div className="text-[12px] text-[var(--muted)]">정가 환산 비용</div>
-          <div className="mt-1 text-[22px] font-semibold tabular">{usd(usage.cost.period)}</div>
-          <div className="mt-1 text-[11px] text-[var(--muted)]">
-            {usage.cost.coverage != null ? `단가 반영률 ${percent(usage.cost.coverage)}` : '단가 미산정'}
-          </div>
-        </article>
-        <article className="stat card p-4">
-          <div className="text-[12px] text-[var(--muted)]">캐시 절감 · 적중률</div>
-          <div className="mt-1 text-[22px] font-semibold tabular">{usd(usage.cost.cache_savings)}</div>
-          <div className="mt-1 text-[11px] text-[var(--muted)]">적중률 {percent(usage.insights?.cache?.rate)}</div>
-        </article>
-        <article className="stat card p-4">
-          <div className="text-[12px] text-[var(--muted)]">요청 수</div>
-          <div className="mt-1 text-[22px] font-semibold tabular">{fmt(usage.totals.requests)}</div>
-          <div className="mt-1 text-[11px] text-[var(--muted)]">
-            요청당 평균 {usage.totals.requests ? numText(Math.round(recorded / usage.totals.requests)) : '—'}
-            {recorded !== denom && ' · 상세 기록 기준'}
-          </div>
-        </article>
-      </div>
+      <UsageSummary
+        usage={usage}
+        query={query}
+        numText={numText}
+        onOpenPricingSettings={onOpenPricingSettings}
+        onOpenDiagnostics={onOpenDiagnostics}
+      />
 
       <section className="card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

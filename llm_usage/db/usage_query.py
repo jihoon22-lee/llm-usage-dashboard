@@ -1217,7 +1217,7 @@ class UsageMixin:
         lifetime: Any,
         cutoff: Any,
     ) -> dict[str, Any]:
-        from ..insights import usage_insights
+        from ..insights import usage_evidence, usage_insights
 
         period, granularity, group = opts['period'], opts['granularity'], opts['group']
         sections, pricing, aliases = opts['sections'], opts['pricing'], opts['aliases']
@@ -1303,6 +1303,7 @@ class UsageMixin:
             end_exclusive=b.isoformat(),
             timezone='Asia/Seoul',
             totals=total,
+            evidence=usage_evidence(total, rows, pricing) if sections != 'insights' else None,
             lifetime=lifetime,
             granularity=granularity,
             heatmap=heatmap,
