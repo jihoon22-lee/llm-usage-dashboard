@@ -106,6 +106,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
 
   const fetchLimits = useCallback(async (signal?: AbortSignal) => {
     const data = await api<LimitsResponse>('/api/limits', undefined, { signal });
+    if (signal?.aborted) return;
     setClaudeAccounts(data.claude_accounts);
     setAntigravityAccounts(data.antigravity_accounts);
     limitsLoadedRef.current = true;
@@ -131,7 +132,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
         api<OverviewResponse>('/api/overview', undefined, { signal }),
         fetchLimits(signal),
       ]);
-      dispatch({ type: 'patch', patch: { overview: ov } });
+      if (!signal?.aborted) dispatch({ type: 'patch', patch: { overview: ov } });
     },
     [fetchLimits]
   );
@@ -158,6 +159,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
 
   const fetchReportsOnly = useCallback(async (signal?: AbortSignal) => {
     const rep = await api<ReportsResponse>('/api/reports', undefined, { signal });
+    if (signal?.aborted) return;
     reportsLoadedRef.current = true;
     dispatch({ type: 'patch', patch: { reports: rep } });
     return rep;
@@ -169,7 +171,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
         fetchReportsOnly(signal),
         api<Pick<UsageResponse, 'calendar'>>('/api/usage?period=7d&sections=insights', undefined, { signal }),
       ]);
-      dispatch({ type: 'patch', patch: { reportCalendar: data } });
+      if (!signal?.aborted) dispatch({ type: 'patch', patch: { reportCalendar: data } });
     },
     [fetchReportsOnly]
   );

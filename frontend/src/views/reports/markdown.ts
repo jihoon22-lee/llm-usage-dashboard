@@ -10,17 +10,15 @@ import {
   usd,
 } from '../../lib/format';
 import type { MonthlyReport, WeeklyReport } from '../../lib/types';
+import { weeklyTotals } from './weeklyTotals';
 
 export function weeklyToMarkdown(r: WeeklyReport): string {
-  const tok = r.totals?.tokens ?? r.tokens;
-  const req = r.totals?.requests ?? r.requests;
-  const cost = r.totals?.cost ?? r.cost;
-  const cacheShare = r.totals?.cache_share ?? r.cache_share;
+  const { tokens: tok, requests: req, cost, cache_share: cacheShare } = weeklyTotals(r);
   const lines = [
     `# 주간 LLM 사용 리포트 (${r.start} ~ ${r.end})`,
     '',
-    `- 총 토큰: **${fmt(tok)}** (${compact(tok)})`,
-    `- 총 요청: **${fmt(req)}회**`,
+    tok == null ? '- 총 토큰: **—**' : `- 총 토큰: **${fmt(tok)}** (${compact(tok)})`,
+    req == null ? '- 총 요청: **—**' : `- 총 요청: **${fmt(req)}회**`,
     `- 정가 환산 비용: **${usd(cost)}**`,
     ...(cacheShare != null ? [`- 캐시 적중률: **${percent(cacheShare)}**`] : []),
     '',

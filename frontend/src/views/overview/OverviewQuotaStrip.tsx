@@ -3,6 +3,7 @@ import { QuotaRing } from '../../components/charts/QuotaRing';
 import {
   agyBucket,
   agyFamilies,
+  blockedByText,
   bucketName,
   familyOf,
   hhmmKst,
@@ -61,7 +62,8 @@ export function OverviewQuotaStrip({
           const multiFamily = families.length > 1;
           const agyInfo = familyOf(route) === 'antigravity' ? agyBucket(tightest.bucket) : null;
           const winName = agyInfo ? `${agyInfo.family} ${agyInfo.window}` : bucketName(tightest);
-          const exhausted = val <= 0 && tightest.remaining != null;
+          const blocked = blockedByText(tightest, now);
+          const exhausted = tightest.remaining != null && tightest.remaining <= 0;
 
           return (
             <button
@@ -132,7 +134,7 @@ export function OverviewQuotaStrip({
                         {quotaValue(tightest)}
                       </span>
                       <span className="truncate text-[11px] text-[var(--muted)]">
-                        {winName}{exhausted ? ' 소진' : ''}
+                        {blocked ?? (exhausted ? `${winName} 소진` : winName)}
                       </span>
                     </div>
                     <div className="truncate text-[11px] text-[var(--muted)] tabular">
