@@ -582,6 +582,7 @@ def this_week(store: Any, now: Any, pricing: Any = None) -> dict[str, Any]:
             sections='core',
             now=now,
             origins=False,
+            include_extras=False,
         )
     routes = {}
     for row in usage['rows']:

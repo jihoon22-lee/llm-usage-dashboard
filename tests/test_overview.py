@@ -78,6 +78,33 @@ class OverviewTests(unittest.TestCase):
     def build(self, **kw):
         return overview.build(self.store, NOW, pricing=PRICING, **kw)
 
+    def test_overview_and_reports_skip_unused_dashboard_queries_without_hiding_unavailable_sources(self):
+        from llm_usage.reports import this_week
+
+        with self.store.connect() as c:
+            self.store.source(c, 'devin-records', 'unavailable', 'missing', NOW - 60)
+        prices = {'codex': 20, 'devin': 10}
+        expected = self.build(subscriptions=prices)
+        weekly = this_week(self.store, NOW, PRICING)
+        with (
+            patch.object(self.store, 'project_month', wraps=self.store.project_month) as project,
+            patch.object(self.store, 'account_gap', wraps=self.store.account_gap) as gap,
+            patch('llm_usage.signals.usage_spike', return_value=None) as spike,
+        ):
+            data = self.build(subscriptions=prices)
+            self.assertEqual(data, expected)
+            self.assertEqual(this_week(self.store, NOW, PRICING), weekly)
+            self.assertFalse(next(f for f in data['facts'] if f['kind'] == 'idle_subscription')['collected'])
+            for operation in (project, gap, spike):
+                operation.assert_not_called()
+            # The public API still receives every live field on a cache hit.
+            result = self.store.usage(period='30d', **SPAN)
+            self.assertTrue(
+                {'project_month', 'account_gap', 'spike', 'claude_accounts', 'antigravity_accounts'} <= result.keys()
+            )
+            for operation in (project, gap, spike):
+                operation.assert_called_once()
+
     def test_periods_equal_the_usage_cards(self):
         data = self.build()
         today = self.store.usage(period='today', **SPAN)
