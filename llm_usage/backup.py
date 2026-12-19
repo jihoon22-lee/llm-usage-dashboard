@@ -37,6 +37,16 @@ def error_text(exc: Any) -> Any:
     return type(exc).__name__
 
 
+def save_result(store: Any, c: Any, result: dict) -> dict:
+    """A newer manual backup can finish before the daily result is collected."""
+    c.execute('BEGIN IMMEDIATE')
+    previous = store.state(c, 'backup') or {}
+    if previous.get('ts', 0) > result['ts']:
+        return previous
+    store.save_state(c, 'backup', result)
+    return result
+
+
 def backup_now(database: Any) -> Any:
     database = Path(database)
     backups = database.parent / 'backups'

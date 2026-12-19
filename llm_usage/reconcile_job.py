@@ -12,6 +12,7 @@ secrets that must not appear in a process list.
 
 from typing import Any
 
+from concurrent.futures import CancelledError
 import json
 import os
 from pathlib import Path
@@ -41,12 +42,15 @@ def run_reconcile(
     ping: Any = None,
     poll: Any = POLL_SECONDS,
     command: Any = None,
+    cancel: Any = None,
 ) -> Any:
     """reconcile(database, settings) in a child process; returns its result.
 
     ping() is called about every `poll` seconds while the child runs. A child still
     running after `timeout` seconds is stopped with SIGABRT first, so that its
     faulthandler prints where it was."""
+    if cancel is not None and cancel.is_set():
+        raise CancelledError
     payload = json.dumps(dict(database=str(database), settings=settings), default=str).encode()
     process = subprocess.Popen(
         command or [sys.executable, '-m', 'llm_usage.reconcile_job'],
@@ -60,8 +64,11 @@ def run_reconcile(
     data: bytes | None = payload
     try:
         while True:
+            if cancel is not None and cancel.is_set():
+                raise CancelledError
             try:
-                out, _ = process.communicate(data, timeout=poll)
+                timeout_left = max(0, deadline - time.monotonic())
+                out, _ = process.communicate(data, timeout=min(timeout_left, poll))
                 break
             except subprocess.TimeoutExpired:
                 data = None  # sent once; a retry keeps reading what the child writes
@@ -75,7 +82,7 @@ def run_reconcile(
 
                         log_exception('reconcile keep-alive', exc)
     finally:
-        stop(process)
+        stop(process, cancelled=cancel is not None and cancel.is_set())
     if process.returncode:
         reported = _decode(out)
         if isinstance(reported, dict) and isinstance(reported.get('error'), str):
@@ -87,12 +94,12 @@ def run_reconcile(
     return result
 
 
-def stop(process: Any) -> None:
+def stop(process: Any, *, cancelled: bool = False) -> None:
     """End a child that is still running (SIGABRT, then SIGKILL) and close its pipes."""
     if process.poll() is None:
         try:
-            process.send_signal(signal.SIGABRT)
-            process.wait(10)
+            process.send_signal(signal.SIGTERM if cancelled else signal.SIGABRT)
+            process.wait(2 if cancelled else 10)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()

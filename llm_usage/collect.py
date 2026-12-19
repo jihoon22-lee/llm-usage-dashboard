@@ -18,7 +18,7 @@ from .limits import codex_limits, poll_limits
 from .provider_status import poll as poll_provider_status
 from .record_files import RecordReadError, compressed, open_record, record_files, unsupported_files
 from .store import Store, identity, project_label, stamp
-from .util import LOGGER, log_exception, prefix_bounds
+from .util import log_exception, prefix_bounds
 from .collect_backfill import (
     _codex_kind,
     _codex_meta,
@@ -206,6 +206,7 @@ def _parse_codex_record(store: Any, c: Any, d: Any, p: Any, state: Any) -> None:
 
 
 def _parse_codex_token_count(store: Any, c: Any, d: Any, p: Any, state: Any) -> None:
+    state.pop('_native_tail', None)
     ts = stamp(d.get('timestamp'))
     if p.get('rate_limits') and ts:
         codex_limits(store, c, p['rate_limits'], ts, 'codex-local')
@@ -296,6 +297,22 @@ def _misaligned_errors(c: Any, path: Any, key: Any) -> bool:
     return False
 
 
+def _finish_codex(store: Any, c: Any, state: Any) -> None:
+    from .codex_usage import project_tail
+
+    tail = state.pop('_native_tail', None)
+    session = state.pop('_dirty', None)
+    effort = state.pop('_effort', None)
+    if session and not (tail and not effort and project_tail(store, c, session, tail)):
+        store.rebuild_codex(
+            c,
+            session,
+            dict(session=state.get('session'), project=state.get('project'), agent_kind=state.get('agent_kind')),
+        )
+    if effort:
+        store.apply_turn_efforts(c, state['session'])
+
+
 def collect_file(store: Any, path: Any, route: Any) -> Any:
     stat = path.stat()
     key = 'file:' + str(path)
@@ -337,6 +354,14 @@ def collect_file(store: Any, path: Any, route: Any) -> Any:
             from .aside import session_id
 
             state['session'] = session_id(path)
+        if (
+            route == 'codex'
+            and offset
+            and state.get('session')
+            and state.get('agent_kind') != 'fork'
+            and not state.get('fork_started')
+        ):
+            state['_native_tail'] = []
         with open_record(path) as f:
             f.seek(offset)
             while True:
@@ -350,17 +375,10 @@ def collect_file(store: Any, path: Any, route: Any) -> Any:
                 try:
                     parse_line(store, c, route, json.loads(line), state)
                 except RECORD_ERRORS as exc:
+                    state.pop('_native_tail', None)
                     store.import_error(c, key, start, type(exc).__name__)
-            if state.get('_dirty'):
-                store.rebuild_codex(
-                    c,
-                    state.pop('_dirty'),
-                    dict(
-                        session=state.get('session'), project=state.get('project'), agent_kind=state.get('agent_kind')
-                    ),
-                )
-            if state.pop('_effort', None):
-                store.apply_turn_efforts(c, state['session'])
+            if route == 'codex':
+                _finish_codex(store, c, state)
             end = f.tell()
             f.seek(max(0, end - TAIL_BYTES))
             tail = hashlib.sha256(f.read(end - max(0, end - TAIL_BYTES))).hexdigest()
@@ -734,45 +752,14 @@ def _run_limits_pass(
     return manual_acked, polled_all
 
 
-def _run_daily_verify(store: Any, settings: Any) -> tuple[Any, Any]:
-    from .backup import error_text
-    from .reconcile_job import ReconcileFailed, run_reconcile
-    from .verify import VERIFY_FORMAT, failed
-
-    try:
-        result = run_reconcile(settings['database'], settings, ping=lambda: keep_alive(store))
-        sections = {
-            section: {k: v for k, v in counts.items() if k != 'mismatch_samples'} for section, counts in result.items()
-        }
-        rollup_ok = store.rollup_matches()
-        if not rollup_ok:
-            store.rebuild_rollup()
-        outcome = dict(
-            ts=time.time(),
-            format=VERIFY_FORMAT,
-            ok=not failed(result) and rollup_ok,
-            rollup=dict(matches=rollup_ok),
-            **sections,
-        )
-    except Exception as e:
-        if isinstance(e, ReconcileFailed):
-            LOGGER.warning('daily reconcile failed: %s', e)
-            error = str(e)
-        else:
-            log_exception('daily reconcile', e)
-            error = error_text(e)
-        outcome = dict(ts=time.time(), format=VERIFY_FORMAT, ok=False, error=error)
-    with store.connect() as c:
-        store.save_state(c, 'verify', outcome)
-    return time.time(), bool(outcome.get('ok'))
-
-
 def run(settings: Any, once: bool = False) -> None:
+    from .maintenance import DailyJobs
+
     faulthandler.enable()
     store = Store(settings['database'], thresholds=settings.get('thresholds'))
     lock = Path(settings['database']).parent / 'collector.lock'
     lock_fd = os.open(lock, os.O_CREAT | os.O_WRONLY, 0o600)
-    with os.fdopen(lock_fd, 'w') as handle:
+    with os.fdopen(lock_fd, 'w') as handle, DailyJobs(store, settings, due) as daily:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -783,20 +770,11 @@ def run(settings: Any, once: bool = False) -> None:
         retire_legacy_sources(store)
         from .claude_usage import prepare_replay
         from .notify import collector_started, record_failure as notify_failure
-        from .verify import VERIFY_FORMAT
 
         prepare_replay(store)
         if not store.rollup_matches():
             store.rebuild_rollup()
         last_local = last_limits = last_accounts = last_beat = 0.0
-        with store.connect() as c:
-            backup = store.state(c, 'backup', {}) or {}
-            verify = store.state(c, 'verify', {}) or {}
-        last_backup, backup_ok = backup.get('ts', 0), backup.get('ok', True)
-        last_verify, verify_ok = (
-            verify.get('ts', 0) if verify.get('format') == VERIFY_FORMAT else 0,
-            verify.get('ok', True),
-        )
         local_seen = False
         try:
             collector_started(store, with_local(settings).get('notify'))
@@ -848,18 +826,6 @@ def run(settings: Any, once: bool = False) -> None:
                 if polled_all:
                     last_limits = time.time()
             sd_notify('WATCHDOG=1')
-            if not once and due(last_backup, backup_ok, now):
-                from .backup import backup_now
-
-                result = backup_now(settings['database'])
-                with store.connect() as c:
-                    store.save_state(c, 'backup', result)
-                    c.execute('PRAGMA optimize')
-                prune_stale_file_state(store, current_settings)
-                last_backup, backup_ok = time.time(), bool(result.get('ok'))
-            sd_notify('WATCHDOG=1')
-            if not once and due(last_verify, verify_ok, now):
-                last_verify, verify_ok = _run_daily_verify(store, settings)
             with store.connect() as c:
                 if collecting or manual or time.time() - last_beat >= HEARTBEAT_SECONDS:
                     last_beat = time.time()
@@ -869,4 +835,5 @@ def run(settings: Any, once: bool = False) -> None:
                 store.prune_history(c)
             if once:
                 return
+            daily.tick(time.time(), current_settings)
             time.sleep(2)

@@ -61,6 +61,7 @@ def record(store, c, payload, ts, state, provider, route):
     session = identity(state['session'])
     old = c.execute('SELECT * FROM codex_responses WHERE id=?', (key,)).fetchone()
     if old:
+        state.pop('_native_tail', None)
         # A stable response must not silently change ownership or numeric content.
         if (
             old['session'] != session
@@ -98,11 +99,13 @@ def record(store, c, payload, ts, state, provider, route):
             ),
         )
         state['_dirty'] = session
+        if '_native_tail' in state:
+            state['_native_tail'].append(key)
     from .reconciliation import aliases
 
     aliases(c, route, key, rid)
     pending = state.setdefault('pending_responses', [])
-    if key not in pending:
+    if not old or key not in pending:
         pending.append(key)
     return key
 
@@ -180,28 +183,67 @@ def project(store, c, session, groups, projects):
         active.append((row, project_name))
     c.executemany('DELETE FROM events WHERE id=?', [(key,) for key in covered])
     for row, project_name in active:
-        inp, cached, out, creation, reasoning = json.loads(row['usage'])
-        store.event(
-            c,
-            row['id'],
-            row['ts'],
-            row['provider'],
-            row['route'],
-            row['model'],
-            dict(
-                uncached_input=inp - cached - creation,
-                cached_input=cached,
-                output=out,
-                cache_creation=creation,
-                reasoning=reasoning,
-                reasoning_observed=row['reasoning_observed'],
-            ),
-            session=row['original_session'],
-            project=project_name,
-            agent_kind=row['agent_kind'],
-            account=row['account'],
-        )
-        c.execute('UPDATE codex_responses SET projected=1 WHERE id=?', (row['id'],))
+        _project_event(store, c, row, project_name)
+
+
+def _project_event(store, c, row, project_name):
+    inp, cached, out, creation, reasoning = json.loads(row['usage'])
+    store.event(
+        c,
+        row['id'],
+        row['ts'],
+        row['provider'],
+        row['route'],
+        row['model'],
+        dict(
+            uncached_input=inp - cached - creation,
+            cached_input=cached,
+            output=out,
+            cache_creation=creation,
+            reasoning=reasoning,
+            reasoning_observed=row['reasoning_observed'],
+        ),
+        session=row['original_session'],
+        project=project_name,
+        agent_kind=row['agent_kind'],
+        account=row['account'],
+    )
+    c.execute('UPDATE codex_responses SET projected=1 WHERE id=?', (row['id'],))
+
+
+def project_tail(store, c, session, keys):
+    """Append only a continuous native response sequence with no legacy overlap.
+
+    Validate the entire suffix before writing the first event. A late token_count
+    will still see every pending response ID and rebuild the full session.
+    """
+    if c.execute('SELECT 1 FROM codex_points WHERE session=? LIMIT 1', (session,)).fetchone():
+        return False
+    quality = c.execute(
+        'SELECT resets,partial,ambiguous,zero_baselines FROM session_quality WHERE session=?', (session,)
+    ).fetchone()
+    if not quality or any(quality):
+        return False
+    rows = c.execute(
+        'SELECT r.*,e.id AS existing FROM codex_responses r LEFT JOIN events e ON e.id=r.id '
+        'WHERE r.session=? ORDER BY r.ts DESC LIMIT ?',
+        (session, len(keys) + 1),
+    ).fetchall()
+    rows.reverse()
+    if len(rows) != len(keys) + 1 or not rows[0]['projected'] or rows[0]['conflict']:
+        return False
+    previous = rows[0]
+    counters = json.loads(previous['cumulative'])
+    for key, row in zip(keys, rows[1:]):
+        if row['id'] != key or row['existing'] is not None or row['ts'] <= previous['ts'] or row['conflict']:
+            return False
+        cumulative = json.loads(row['cumulative'])
+        if cumulative != [a + b for a, b in zip(counters, json.loads(row['usage']))]:
+            return False
+        previous, counters = row, cumulative
+    for row in rows[1:]:
+        _project_event(store, c, row, row['project'])
+    return True
 
 
 def summary(store, c):

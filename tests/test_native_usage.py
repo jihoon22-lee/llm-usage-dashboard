@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from llm_usage.collect import collect_file, collect_local, prepare_normalization
 from llm_usage.record_files import zstd
@@ -75,6 +76,48 @@ class NativeCodexTests(unittest.TestCase):
                     'SELECT COUNT(*),COALESCE(SUM(uncached_input+cached_input+cache_creation+output),0) FROM events'
                 ).fetchone()
             )
+
+    def test_native_append_writes_only_new_events_and_keeps_late_point_links(self):
+        part = usage(10, 2, 4, 1, 1)
+
+        def row(i):
+            return response(f'r{i}', part, usage(10 * i, 2 * i, 4 * i, i, i), ts=1000 + i)
+
+        self.collect([meta(), model(), *(row(i) for i in range(1, 101))])
+        with patch.object(self.store, 'rebuild_codex', wraps=self.store.rebuild_codex) as rebuild:
+            self.collect([row(101), row(102)], append=True)
+            rebuild.assert_not_called()
+            self.assertEqual(self.totals(), (102, 1224))
+            with self.store.connect() as c:
+                parser = self.store.state(c, 'file:' + str(self.path))['parser']
+                self.assertEqual(len(parser['pending_responses']), 102)
+                self.assertNotIn('_native_tail', parser)
+            self.collect([point(usage(1020, 204, 408, 102, 102), part, ts=1102)], append=True)
+            rebuild.assert_called_once()
+        self.assertEqual(self.totals(), (102, 1224))
+        self.assertTrue(self.store.rollup_matches())
+        self.assertEqual(_codex(self.store.path)['mismatches'], 0)
+
+    def test_native_tail_rebuilds_for_reset_out_of_order_duplicate_and_effort(self):
+        part = usage(10, 2)
+        self.collect([meta(), model(), response('first', part, ts=1000)])
+        for rows in (
+            [response('reset', part, ts=1001)],
+            [response('older', part, ts=999)],
+            [response('tie', part, ts=1001)],
+            [response('first', part, ts=1000), response('new', part, usage(20, 4), ts=1002)],
+            [
+                dict(type='turn_context', timestamp=1003, payload=dict(effort='high')),
+                response('last', part, usage(30, 6), ts=1004),
+            ],
+        ):
+            with patch.object(self.store, 'rebuild_codex', wraps=self.store.rebuild_codex) as rebuild:
+                self.collect(rows, append=True)
+                rebuild.assert_called_once()
+        self.assertEqual(self.totals(), (6, 72))
+        self.assertTrue(self.store.rollup_matches())
+        with self.store.connect() as c:
+            self.assertEqual(c.execute('SELECT effort FROM events WHERE ts=1004').fetchone()[0], 'high')
 
     def test_response_proof_recovers_consumption_hidden_by_a_repeated_baseline(self):
         rows = [meta(), model()]

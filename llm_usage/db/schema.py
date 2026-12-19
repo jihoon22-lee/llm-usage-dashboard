@@ -125,6 +125,22 @@ def time_segments(lo: float, hi: float, table: str = 'usage_hourly') -> list[tup
     return result
 
 
+def window_sums(
+    c: Any, lo: float, hi: float, where: str, args: tuple[Any, ...], table: str = 'usage_hourly'
+) -> dict[str, int]:
+    """Token components and requests over [lo, hi), preserving edge timestamps."""
+    keys = (*TOKENS, 'requests')
+    fields = ','.join(f'COALESCE(SUM({key}),0)' for key in keys)
+    result = dict.fromkeys(keys, 0)
+    for source, start, end in time_segments(lo, hi, table):
+        row = c.execute(
+            f'SELECT {fields} FROM {source} WHERE ts>=? AND ts<? AND {where}', (start, end, *args)
+        ).fetchone()
+        for key, value in zip(keys, row):
+            result[key] += value
+    return result
+
+
 def calendar_buckets(start: Any, end: Any, granularity: Any) -> Any:
     if end <= start:
         raise ValueError('시작·종료일이 올바르지 않습니다.')

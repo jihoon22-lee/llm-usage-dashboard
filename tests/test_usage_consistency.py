@@ -120,6 +120,37 @@ class UsageConsistencyTests(unittest.TestCase):
         old = self.store.usage(period='today', now=NOW, scope='project:raw', project_aliases={'raw': 'unified'})
         self.assertFalse(old.get('reconciliation', {}).get('conflicts'))
 
+    def test_cross_project_session_and_unassigned_requests_are_counted_in_one_pass(self):
+        with self.store.connect() as c:
+            for i, (project, session) in enumerate([('a', 'shared'), ('b', 'shared'), (None, 'shared'), ('b', None)]):
+                self.store.event(
+                    c,
+                    f'event{i}',
+                    NOW - 10 + i,
+                    'Anthropic',
+                    'claude-code',
+                    'm',
+                    dict(output=(i + 1) * 100000),
+                    project=project,
+                    session=session,
+                    agent_kind='main' if i else 'sub',
+                    account='claude-code',
+                )
+        aliases = {'a': 'merged', 'b': 'merged'}
+        data = self.store.usage(period='7d', pricing=PRICES, now=NOW, project_aliases=aliases)
+        self.assertEqual(data['sessions_total'], 1)
+        self.assertEqual(data['sessionless_requests'], 1)
+        session = data['sessions'][0]
+        self.assertEqual((session['project'], session['requests'], session['cost']), ('merged', 3, 6.0))
+        self.assertEqual((session['first_ts'], session['last_ts']), (NOW - 10, NOW - 8))
+        projects = {item['project']: item for item in data['projects']}
+        self.assertEqual((projects['merged']['sessions'], projects['merged']['requests']), (1, 3))
+        self.assertEqual((projects['merged']['cost'], projects['미분류']['cost']), (7.0, 3.0))
+        self.assertEqual(projects['merged']['last_ts'], NOW - 7)
+        with self.store.connect() as c:
+            recovered = self.store.session_rows(c, NOW - 100, NOW, PRICES, ids=['shared'], project_aliases=aliases)
+        self.assertEqual(recovered['shared'], session)
+
     def test_compare_clock_and_monthly_value_advance_on_cache_hit(self):
         with self.store.connect() as c:
             self.event(c, 'a', 30, NOW - 7 * DAY + 100)

@@ -65,3 +65,12 @@ def raw_names_for(canonical: Any, aliases: Any) -> Any:
     if canonical not in aliases:
         return [canonical, *sources]
     return sources
+
+
+def project_filter(canonical: str, aliases: Any) -> tuple[str, tuple[str, ...]]:
+    """Use the (project, ts) index on named projects, including alias sets."""
+    names = tuple(raw_names_for(canonical, aliases))
+    if not names:
+        return '1=0', ()
+    column = "COALESCE(project,'미분류')" if UNCLASSIFIED in names else 'project'
+    return f"{column} IN ({','.join('?' for _ in names)})", names

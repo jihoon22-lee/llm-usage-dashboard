@@ -16,19 +16,20 @@ from ..claude_accounts import account_source, describe as describe_claude, is_cl
 from .schema import (
     HISTORY_FIELDS,
     KST,
-    METRICS,
     QUOTA_PARENTS,
     SUPPORTED_ROUTES,
     USER_ENDED_DETAIL,
     route_events,
     route_family,
     stamp,
+    window_sums,
 )
 
 
 class LimitsMixin:
     if TYPE_CHECKING:
         thresholds: dict[str, Any]
+        table: str
 
         def connect(self) -> Any: ...
         def bump_data_version(self, c: Any) -> Any: ...
@@ -328,27 +329,23 @@ class LimitsMixin:
             row['note'] = cls._limit_note(row, agy, other)
             row['baseline'] = even_use(row)
 
-    @staticmethod
-    def _attach_window_usage(c: Any, rows: Any, now: Any, accounts: Any) -> None:
+    def _attach_window_usage(self, c: Any, rows: Any, now: Any, accounts: Any) -> None:
         from ..insights import token_total, window_seconds
         from ..signals import quota_events
 
-        sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS) + ',COALESCE(SUM(requests),0) AS requests'
         for row in rows:
             span = window_seconds(row['bucket'])
             if row['resets'] and span:
                 start, end = row['resets'] - span, min(now, row['resets'])
                 if end > start:
                     where, args = route_events(row['route'])
-                    r = c.execute(
-                        'SELECT ' + sums + ' FROM events WHERE ' + where + ' AND ts>=? AND ts<?', (*args, start, end)
-                    ).fetchone()
+                    r = window_sums(c, start, end, where, args, self.table)
                     row['window'] = dict(
                         start=start,
                         end=end,
                         open=end < row['resets'],
                         requests=r['requests'],
-                        tokens=token_total(dict(r)),
+                        tokens=token_total(r),
                     )
             row['events'] = (
                 quota_events(

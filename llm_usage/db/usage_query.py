@@ -264,23 +264,21 @@ class UsageMixin:
             while len(cache) > 12:
                 cache.popitem(last=False)
 
-    def _parse_scope(self, scope: Any, aliases: Any) -> tuple[Any, Any]:
-        from ..aliases import raw_names_for
+    @classmethod
+    def _parse_scope(cls, scope: Any, aliases: Any) -> tuple[Any, Any]:
+        from ..aliases import project_filter
 
         if scope is None or scope == '':
             return '', ()
         if not isinstance(scope, str):
             raise ValueError('범위가 올바르지 않습니다.')
         kind, _, value = scope.partition(':')
-        if kind not in self.SCOPE_KINDS or not value:
+        if kind not in cls.SCOPE_KINDS or not value:
             raise ValueError('범위가 올바르지 않습니다.')
-        if kind == 'project' and aliases:
-            raw_names = raw_names_for(value, aliases)
-            if not raw_names:
-                return ' AND 1=0', ()
-            placeholders = ','.join('?' for _ in raw_names)
-            return f' AND {self.SCOPE_KINDS[kind]} IN ({placeholders})', tuple(raw_names)
-        return ' AND ' + self.SCOPE_KINDS[kind] + '=?', (value,)
+        if kind == 'project':
+            clause, args = project_filter(value, aliases)
+            return ' AND ' + clause, args
+        return ' AND ' + cls.SCOPE_KINDS[kind] + '=?', (value,)
 
     def _filter_usage_sections(self, data: Any, sections: Any) -> Any:
         if sections == 'all':
@@ -820,91 +818,6 @@ class UsageMixin:
             series=cmp_series,
         )
 
-    def _query_sessions_and_projects(
-        self,
-        c: Any,
-        a: Any,
-        b: Any,
-        pricing: Any,
-        scope: Any,
-        scope_sql: Any,
-        scope_args: Any,
-        sums: Any,
-        count: Any,
-        aliases: Any,
-    ) -> tuple[Any, Any, Any, Any]:
-        from ..aliases import resolve_project
-        from ..pricing import estimate, rate_for
-
-        sessions = self.session_rows(c, a.timestamp(), b.timestamp(), pricing, scope, project_aliases=aliases)
-        sessions_total = len(sessions)
-        session_list = sorted(
-            sessions.values(),
-            key=lambda s: -(s['uncached_input'] + s['cached_input'] + s['output'] + s['cache_creation']),
-        )[:100]
-        sessionless = c.execute(
-            'SELECT COALESCE(SUM(requests),0) FROM events WHERE ts>=? AND ts<? AND session IS NULL' + scope_sql,
-            (a.timestamp(), b.timestamp(), *scope_args),
-        ).fetchone()[0]
-        if aliases:
-            session_sets = {}
-            for raw_proj, sid in c.execute(
-                "SELECT COALESCE(NULLIF(project,''),'미분류'), session FROM events "
-                'WHERE ts>=? AND ts<? AND session IS NOT NULL' + scope_sql + ' GROUP BY 1, 2',
-                (a.timestamp(), b.timestamp(), *scope_args),
-            ):
-                session_sets.setdefault(resolve_project(raw_proj, aliases), set()).add(sid)
-            project_sessions = {k: len(v) for k, v in session_sets.items()}
-        else:
-            project_sessions = dict(
-                c.execute(
-                    "SELECT COALESCE(NULLIF(project,''),'미분류'),COUNT(DISTINCT session) FROM events WHERE ts>=? AND ts<?"
-                    + scope_sql
-                    + " GROUP BY COALESCE(NULLIF(project,''),'미분류')",
-                    (a.timestamp(), b.timestamp(), *scope_args),
-                )
-            )
-        projects = {}
-        for r in c.execute(
-            "SELECT project,model,date(ts,'unixepoch','+9 hours') AS day,MAX(ts) AS last_ts,"
-            + count
-            + ','
-            + sums
-            + ' FROM events WHERE ts>=? AND ts<?'
-            + scope_sql
-            + ' GROUP BY project,model,day',
-            (a.timestamp(), b.timestamp(), *scope_args),
-        ):
-            label = resolve_project(r['project'], aliases)
-            e = projects.setdefault(
-                label,
-                dict(
-                    project=label,
-                    sessions=project_sessions.get(label, 0),
-                    last_ts=r['last_ts'],
-                    requests=0,
-                    cost=0.0,
-                    rated=False,
-                    **dict.fromkeys(METRICS, 0),
-                ),
-            )
-            e['last_ts'] = max(e['last_ts'], r['last_ts'])
-            e['requests'] += r['requests']
-            for k in METRICS:
-                e[k] += r[k]
-            if pricing:
-                rate = rate_for(r['model'], pricing, r['day'])
-                if rate:
-                    e['cost'] += estimate(dict(r), rate)
-                    e['rated'] = True
-        project_list = sorted(
-            projects.values(),
-            key=lambda p: -(p['uncached_input'] + p['cached_input'] + p['output'] + p['cache_creation']),
-        )
-        for p in project_list:
-            p['cost'] = round(p['cost'], 2) if p.pop('rated') else None
-        return session_list, sessions_total, sessionless, project_list
-
     def _query_scope_options(self, c: Any, aliases: Any) -> Any:
         from ..aliases import resolve_project
 
@@ -1344,8 +1257,10 @@ class UsageMixin:
             else None
         )
         if sections != 'core':
-            session_list, sessions_total, sessionless, project_list = self._query_sessions_and_projects(
-                c, a, b, pricing, opts['scope'], scope_sql, scope_args, sums, count, aliases
+            from ..store_ops import sessions_and_projects
+
+            session_list, sessions_total, sessionless, project_list = sessions_and_projects(
+                self, c, a.timestamp(), b.timestamp(), pricing, opts['scope'], aliases
             )
         else:
             session_list, sessions_total, sessionless, project_list = [], 0, 0, []

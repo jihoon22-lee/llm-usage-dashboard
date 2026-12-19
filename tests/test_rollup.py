@@ -5,7 +5,11 @@ import random
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from llm_usage import reconciliation
+from llm_usage.aliases import project_filter
+from llm_usage.db.schema import time_segments, window_sums
 from llm_usage.store import TOKENS, METRICS, Store, stamp
 
 NOW = stamp('2026-10-03T03:30:00Z')
@@ -106,6 +110,86 @@ class RollupTests(unittest.TestCase):
         self.assertFalse(self.store.rollup_matches())
         self.store.rebuild_rollup()
         self.assertTrue(self.store.rollup_matches())
+
+    def test_window_sums_keep_both_half_open_edges_and_account_filters(self):
+        hour = NOW - NOW % 3600
+        lo, hi = hour - 30.25, hour + 3600 + 11.75
+        self.assertEqual(
+            time_segments(lo, hi),
+            [
+                ('usage_hourly', hour, hour + 3600),
+                ('events', lo, hour),
+                ('events', hour + 3600, hi),
+            ],
+        )
+        with self.store.connect() as c:
+            for i, ts in enumerate((lo - 0.01, lo, hour, hour + 3600, hi - 0.01, hi)):
+                self.store.event(c, f'edge{i}', ts, 'OpenAI', 'codex', 'edge', dict(output=10, reasoning=2))
+            for start, end in ((lo, hi), (hour, hi), (lo, hour + 3600), (hour, hour + 3600), (lo, lo + 1)):
+                for where, args in [('route=?', ('codex',)), ('account=?', ('claude-code',)), ('model=?', ('edge',))]:
+                    self.assertEqual(
+                        window_sums(c, start, end, where, args), window_sums(c, start, end, where, args, 'events')
+                    )
+            raw = reconciliation._raw(c, dict(route='codex', model='edge'), lo, hi)
+            self.assertEqual((raw['output'], raw['reasoning']), (40, 8))
+
+    def test_origin_priority_and_scope_are_identical_for_large_and_small_queries(self):
+        with self.store.connect() as c:
+            for i, sources in enumerate(
+                (
+                    [],
+                    ['local'],
+                    ['aside'],
+                    ['aside', 'telemetry'],
+                    ['aside', 'telemetry', 'claude-cloud:a', 'claude-cloud:b'],
+                )
+            ):
+                key = f'origin{i}'
+                self.store.event(
+                    c,
+                    key,
+                    NOW - 1,
+                    'Anthropic',
+                    'claude-code',
+                    'special',
+                    dict(output=i + 1),
+                    project='old' if i < 3 else 'new',
+                    account='claude-code:second',
+                )
+                for source in sources:
+                    reconciliation.link(c, 'session', key, source)
+            aliases = {'old': 'new'}
+            for scope in (
+                None,
+                'project:new',
+                'project:old',
+                'project:미분류',
+                'provider:Anthropic',
+                'route:codex',
+                'model:special',
+                'account:claude-code:second',
+            ):
+                small = reconciliation._query_origin_tokens(c, NOW - 3600, NOW, scope, aliases)
+                recorded = dict(requests=100, total_tokens=sum(small.values()))
+                with patch.object(reconciliation, 'ORIGIN_JOIN_THRESHOLD', 1):
+                    large = reconciliation._query_origin_tokens(c, NOW - 3600, NOW, scope, aliases, recorded)
+                self.assertEqual(small, large, scope)
+                if scope == 'model:special':
+                    self.assertEqual(large, dict(local=3, aside=3, telemetry=4, cloud=5))
+
+    def test_named_project_uses_the_index_and_unclassified_keeps_nulls(self):
+        with self.store.connect() as c:
+            clause, args = project_filter('p2', {'p1': 'p2'})
+            plan = c.execute(
+                f'EXPLAIN QUERY PLAN SELECT session FROM events WHERE {clause} AND ts>=?', (*args, NOW - 100)
+            ).fetchall()
+            self.assertIn('events_project_ts', ' '.join(row[3] for row in plan))
+            clause, args = project_filter('미분류', {'p1': '미분류'})
+            actual = c.execute('SELECT COUNT(*) FROM events WHERE ' + clause, args).fetchone()[0]
+            expected = c.execute("SELECT COUNT(*) FROM events WHERE project IS NULL OR project='p1'").fetchone()[0]
+            self.assertGreater(actual, 0)
+            self.assertEqual(actual, expected)
+            self.assertEqual(project_filter('p1', {'p1': 'p2'}), ('1=0', ()))
 
     def test_usage_answers_match_the_events_table(self):
         direct = Store(self.path, rollup=False)
