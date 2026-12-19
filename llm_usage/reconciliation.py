@@ -16,7 +16,7 @@ import sqlite3
 import threading
 from datetime import datetime, UTC
 
-from .db.schema import account_sql, is_account_route
+from .db.schema import is_account_route, window_sums
 from .store import TOKENS, KST, identity, stamp
 from .util import is_nonnegative_int as number
 
@@ -199,17 +199,13 @@ def _raw(c: Any, row: Any, begin: Any, end: Any) -> dict[str, Any]:
     from .codex_usage import account_filter
 
     account_sql, account_args = account_filter(row.get('account_key'))
-    where = 'route=? AND ts>=? AND ts<? AND ' + account_sql
-    args = (row['route'], begin, end, *account_args)
+    where = 'route=? AND ' + account_sql
+    args = (row['route'], *account_args)
     if row['model']:
         where += ' AND model=?'
         args += (row['model'],)
-    return dict(
-        c.execute(
-            'SELECT ' + ','.join('COALESCE(SUM(' + k + '),0) AS ' + k for k in TOKENS) + ' FROM events WHERE ' + where,
-            args,
-        ).fetchone()
-    )
+    sums = window_sums(c, begin, end, where, args)
+    return {k: sums[k] for k in TOKENS}
 
 
 def _linked(c: Any, scope_id: Any) -> tuple[Any, Any]:
@@ -652,31 +648,41 @@ def _apply_prior_and_calendar(
         data['calendar'].sort(key=lambda x: x['day'])
 
 
-def _query_origin_tokens(c: Any, a: Any, b: Any, scope: Any, aliases: Any) -> dict[str, Any]:
-    where = 'e.ts>=? AND e.ts<?'
-    args = [a, b]
-    if scope:
-        kind, _, value = scope.partition(':')
-        if kind == 'project' and aliases:
-            from .aliases import raw_names_for
+# On short windows, probing a few events costs less than scanning the origin index.
+ORIGIN_JOIN_THRESHOLD = 20_000
 
-            names = raw_names_for(value, aliases)
-            if not names:
-                where += ' AND 1=0'
-            else:
-                placeholders = ','.join('?' for _ in names)
-                where += f" AND COALESCE(e.project,'미분류') IN ({placeholders})"
-                args.extend(names)
-        elif kind in ('route', 'provider', 'model', 'project', 'account'):
-            column = (
-                "COALESCE(e.project,'미분류')"
-                if kind == 'project'
-                else account_sql('e')
-                if kind == 'account'
-                else 'e.' + kind
+
+def _query_origin_tokens(c: Any, a: Any, b: Any, scope: Any, aliases: Any, recorded: Any = None) -> dict[str, Any]:
+    from .store import Store
+
+    clause, args = Store._parse_scope(scope, aliases)
+    where = 'e.ts>=? AND e.ts<?' + clause
+    args = (a, b, *args)
+    if recorded and recorded['requests'] >= ORIGIN_JOIN_THRESHOLD:
+        # Classify each nonlocal event once. CROSS JOIN keeps this small set
+        # on the outer side of the primary-key lookup. The subtotal comes
+        # from the same read transaction, before any supplements were added.
+        other = dict(
+            c.execute(
+                """WITH origins AS (
+                SELECT event_id,MAX(CASE WHEN source LIKE 'claude-cloud:%' THEN 3
+                    WHEN source='telemetry' THEN 2 ELSE 1 END) AS priority
+                FROM usage_origins
+                WHERE source != 'local' AND (source IN ('telemetry','aside') OR source LIKE 'claude-cloud:%')
+                GROUP BY event_id
             )
-            where += ' AND ' + column + '=?'
-            args.append(value)
+            SELECT CASE priority WHEN 3 THEN 'cloud' WHEN 2 THEN 'telemetry' ELSE 'aside' END,
+                SUM(e.uncached_input+e.cached_input+e.output+e.cache_creation)
+            FROM origins CROSS JOIN events e ON e.id=origins.event_id WHERE """
+                + where
+                + ' GROUP BY 1',
+                args,
+            )
+        )
+        local = total(recorded) - sum(other.values())
+        if local > 0:
+            return {**other, 'local': local}
+        # No local tokens: distinguish a zero-valued row from an absent origin.
     rows = c.execute(
         "SELECT CASE WHEN EXISTS(SELECT 1 FROM usage_origins o WHERE o.event_id=e.id AND o.source LIKE 'claude-cloud:%') THEN 'cloud' "
         "WHEN EXISTS(SELECT 1 FROM usage_origins o WHERE o.event_id=e.id AND o.source='telemetry') THEN 'telemetry' "
@@ -840,7 +846,7 @@ def apply(
         sources=sorted({e['source'] for e in accepted}),
     )
     if origins:
-        data['reconciliation']['origin_tokens'] = _query_origin_tokens(c, a, b, scope, aliases)
+        data['reconciliation']['origin_tokens'] = _query_origin_tokens(c, a, b, scope, aliases, body['totals'])
     _apply_compare_entries(data, entries, group, aliases, a, series_bounds, cumulative)
     for key, which in [('coverage', 'totals'), ('lifetime_coverage', 'lifetime')]:
         if data.get('cost', {}).get(key) is not None:

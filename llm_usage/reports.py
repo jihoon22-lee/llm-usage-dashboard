@@ -128,7 +128,7 @@ def _use(points: Any, start: Any, end: Any, gap: Any = OBSERVATION_GAP) -> tuple
 
 
 def _streams(c: Any, start: Any, end: Any) -> Any:
-    """[(route, bucket, source, points)] observed in [start, end), one source stream per bucket.
+    """[(route, bucket, source, usage)] observed in [start, end), one source stream per bucket.
 
     One bucket is often observed by two streams (account poll and local status line,
     'codex' and 'codex-local'); each sees the same exhaustion. Use the stream that observed
@@ -148,13 +148,12 @@ def _streams(c: Any, start: Any, end: Any) -> Any:
         canonical = (
             account_source(route) if is_claude(route) else agy_account_source(route) if is_antigravity(route) else route
         )
-        streams.setdefault((route, bucket), []).append(
-            ((_use(points, start, end, observation_gap(source))[0], source == canonical, n, source), points)
-        )
+        usage = _use(points, start, end, observation_gap(source))
+        streams.setdefault((route, bucket), []).append(((usage[0], source == canonical, n, source), usage))
     chosen = []
     for (route, bucket), items in sorted(streams.items()):
-        rank, points = max(items, key=lambda item: item[0])
-        chosen.append((route, bucket, rank[3], points))
+        rank, usage = max(items, key=lambda item: item[0])
+        chosen.append((route, bucket, rank[3], usage))
     return chosen
 
 
@@ -198,12 +197,14 @@ def _accounts(c: Any, usage: Any) -> Any:
     return rows or None
 
 
-def exhaustions(c: Any, start: Any, end: Any) -> list[Any]:
+def exhaustions(c: Any, start: Any, end: Any, *, streams: Any = None) -> list[Any]:
     """Quota exhaustions (remaining reaching 0 from above) observed in [start, end),
     per route and bucket, in each bucket's own source stream."""
     counts = {}
     since = {r[0]: r[1] for r in c.execute('SELECT route,since FROM resource_accounts')}
-    for route, bucket, source, _ in _streams(c, start, end):
+    if streams is None:
+        streams = _streams(c, start, end)
+    for route, bucket, source, _ in streams:
         boundary = since.get(route, 0)
         begin = max(start, boundary)
         previous = c.execute(
@@ -231,7 +232,7 @@ def exhaustions(c: Any, start: Any, end: Any) -> list[Any]:
     ]
 
 
-def quota_use(c: Any, start: Any, end: Any) -> Any:
+def quota_use(c: Any, start: Any, end: Any, *, streams: Any = None) -> Any:
     """How each quota window was used in [start, end), from observations only.
 
     observed_hours: time covered by consecutive observations (no gap over the source's
@@ -246,8 +247,9 @@ def quota_use(c: Any, start: Any, end: Any) -> Any:
     Readings up to one observation gap outside the week join it, so a reset or an interval at
     the week's edge is seen; time is counted only inside the week."""
     out = []
-    for route, bucket, source, points in _streams(c, start, end):
-        observed, zero, before = _use(points, start, end, observation_gap(source))
+    if streams is None:
+        streams = _streams(c, start, end)
+    for route, bucket, _, (observed, zero, before) in streams:
         if observed < 60 and not before:
             continue
         out.append(
@@ -309,11 +311,13 @@ def quota_covered_from(store: Any, c: Any, start: Any) -> Any:
     return max(start, history_cutoff(store, c) or start)
 
 
-def quota_rows(c: Any, start: Any, end: Any, exhausted: Any = None) -> Any:
+def quota_rows(c: Any, start: Any, end: Any, exhausted: Any = None, *, streams: Any = None) -> Any:
     """Quota use per window in [start, end) with its exhaustion count (exhausted)."""
+    if streams is None:
+        streams = _streams(c, start, end)
     if exhausted is None:
-        exhausted = exhaustions(c, start, end)
-    use = quota_use(c, start, end)
+        exhausted = exhaustions(c, start, end, streams=streams)
+    use = quota_use(c, start, end, streams=streams)
     counts = {(e['route'], e['bucket']): e['count'] for e in exhausted}
     # An exhaustion counted from a reading just before the span can leave a window with no
     # observed interval inside it; it keeps a row (observed 0) so the count is not lost.
@@ -409,8 +413,12 @@ def _build(store: Any, now: Any, pricing: Any = None) -> dict[str, Any]:
     # (not 0) and ensure_report keeps the values an earlier build computed.
     with store.connect() as c:
         covered = quota_covered(store, c, monday.timestamp())
-        exhausted = exhaustions(c, monday.timestamp(), next_monday.timestamp()) if covered else None
-        use = quota_rows(c, monday.timestamp(), next_monday.timestamp(), exhausted) if covered else None
+        exhausted = use = None
+        if covered:
+            start, end = monday.timestamp(), next_monday.timestamp()
+            streams = _streams(c, start, end)
+            exhausted = exhaustions(c, start, end, streams=streams)
+            use = quota_rows(c, start, end, exhausted, streams=streams)
         runs = streaks(store, c, monday, exhausted)
         residual = residual_share(c, monday.timestamp(), next_monday.timestamp())
         accounts = _accounts(c, current)

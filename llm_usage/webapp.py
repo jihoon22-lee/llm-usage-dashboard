@@ -410,23 +410,25 @@ class _WebAppContext:
         from .monthly import recent as months
         from .overview import current_month_summary, week_facts
         from .reports import recent, this_week
+        from .reconciliation import held
 
         pricing = self._load_pricing()
         now = time.time()
-        return jsonify(
-            reports=[{**r, 'facts': week_facts(r)} for r in recent(self.store)],
-            this_week=this_week(self.store, now, pricing),
-            months=months(self.store),
-            current_month=current_month_summary(
-                self.store,
-                now,
-                pricing=pricing,
-                subscriptions=self.config.get('subscription_prices'),
-                ended=self.config.get('ended_subscriptions'),
-                names=account_names(self.config),
-                price_history=self.config.get('subscription_price_history'),
-            ),
-        )
+        with held():
+            return jsonify(
+                reports=[{**r, 'facts': week_facts(r)} for r in recent(self.store)],
+                this_week=this_week(self.store, now, pricing),
+                months=months(self.store),
+                current_month=current_month_summary(
+                    self.store,
+                    now,
+                    pricing=pricing,
+                    subscriptions=self.config.get('subscription_prices'),
+                    ended=self.config.get('ended_subscriptions'),
+                    names=account_names(self.config),
+                    price_history=self.config.get('subscription_price_history'),
+                ),
+            )
 
     def limits(self) -> Response:
         return jsonify(self.store.limits(ended=ended_routes(self.config), names=account_names(self.config)))

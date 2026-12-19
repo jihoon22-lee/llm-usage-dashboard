@@ -105,6 +105,14 @@ class ReportTests(unittest.TestCase):
                     'codex',
                 )
 
+    def test_quota_use_and_exhaustion_share_one_stream_selection(self):
+        start = NOW - 7 * 86400
+        with self.store.connect() as c, patch.object(reports, '_streams', wraps=reports._streams) as streams:
+            rows = reports.quota_rows(c, start, NOW)
+            streams.assert_called_once_with(c, start, NOW)
+            self.assertEqual(rows[0]['exhausted'], 2)
+            self.assertEqual(reports.quota_use(c, start, NOW)[0]['zero_hours'], rows[0]['zero_hours'])
+
     def test_last_finished_week_is_monday_to_sunday_kst(self):
         # On Saturday 10-03 the running week is not finished; the last finished one is 09-21~27.
         monday, next_monday = reports.last_week(NOW)

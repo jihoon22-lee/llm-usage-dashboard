@@ -264,23 +264,21 @@ class UsageMixin:
             while len(cache) > 12:
                 cache.popitem(last=False)
 
-    def _parse_scope(self, scope: Any, aliases: Any) -> tuple[Any, Any]:
-        from ..aliases import raw_names_for
+    @classmethod
+    def _parse_scope(cls, scope: Any, aliases: Any) -> tuple[Any, Any]:
+        from ..aliases import project_filter
 
         if scope is None or scope == '':
             return '', ()
         if not isinstance(scope, str):
             raise ValueError('범위가 올바르지 않습니다.')
         kind, _, value = scope.partition(':')
-        if kind not in self.SCOPE_KINDS or not value:
+        if kind not in cls.SCOPE_KINDS or not value:
             raise ValueError('범위가 올바르지 않습니다.')
-        if kind == 'project' and aliases:
-            raw_names = raw_names_for(value, aliases)
-            if not raw_names:
-                return ' AND 1=0', ()
-            placeholders = ','.join('?' for _ in raw_names)
-            return f' AND {self.SCOPE_KINDS[kind]} IN ({placeholders})', tuple(raw_names)
-        return ' AND ' + self.SCOPE_KINDS[kind] + '=?', (value,)
+        if kind == 'project':
+            clause, args = project_filter(value, aliases)
+            return ' AND ' + clause, args
+        return ' AND ' + cls.SCOPE_KINDS[kind] + '=?', (value,)
 
     def _filter_usage_sections(self, data: Any, sections: Any) -> Any:
         if sections == 'all':

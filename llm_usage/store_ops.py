@@ -126,21 +126,20 @@ def project_detail(
     """One project over the last `days` KST days: models, daily use, busiest sessions,
     and this month so far with a straight-line month-end projection (and the budget
     share when a budget is given). '미분류' is the bucket of records with no project."""
-    from .aliases import raw_names_for, safe_aliases
+    from .aliases import project_filter, safe_aliases
     from .insights import token_total
     from .pricing import estimate, rate_for
     from .reconciliation import supplements
     from .store import KST, METRICS, PROJECTION_FROM_DAY
 
     aliases = safe_aliases(project_aliases)
-    raw_names = raw_names_for(project, aliases)
-    placeholders = ','.join('?' for _ in raw_names)
+    clause, raw_names = project_filter(project, aliases)
     now = now if isinstance(now, datetime) else datetime.fromtimestamp(now, KST)
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     start = midnight - timedelta(days=days - 1)
     month_start = midnight.replace(day=1)
     sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
-    where = f" WHERE COALESCE(project,'미분류') IN ({placeholders}) AND ts>=?" if raw_names else ' WHERE 1=0 AND ts>=?'
+    where = f' WHERE {clause} AND ts>=?'
     models, daily, month = {}, {}, dict(tokens=0, cost=0.0, priced=0)
     with store.connect() as c:
         c.execute('BEGIN')
@@ -245,25 +244,14 @@ def session_rows(
 
     Reconciliation uses the same aggregation to recover local detail for a
     supplemented session that did not make the request-only top 100."""
-    from .aliases import raw_names_for, resolve_project, safe_aliases
+    from .aliases import resolve_project, safe_aliases
     from .pricing import estimate, rate_for
     from .store import METRICS
 
     aliases = safe_aliases(project_aliases)
-    where = 'ts>=? AND ts<? AND session IS NOT NULL'
-    args = [start, end]
-    if scope:
-        kind, _, value = scope.partition(':')
-        if kind == 'project' and aliases:
-            names = raw_names_for(value, aliases)
-            if not names:
-                return {}
-            placeholders = ','.join('?' for _ in names)
-            where += f' AND {cls.SCOPE_KINDS[kind]} IN ({placeholders})'
-            args.extend(names)
-        else:
-            where += ' AND ' + cls.SCOPE_KINDS[kind] + '=?'
-            args.append(value)
+    scope_sql, scope_args = cls._parse_scope(scope, aliases)
+    where = 'ts>=? AND ts<? AND session IS NOT NULL' + scope_sql
+    args = [start, end, *scope_args]
     if ids is not None:
         if not ids:
             return {}
