@@ -230,47 +230,74 @@ def project_detail(
     )
 
 
-def session_rows(
-    cls,
-    c: Any,
-    start: Any,
-    end: Any,
-    pricing: Any = None,
-    scope: Any = None,
-    ids: Any = None,
-    project_aliases: Any = None,
-) -> Any:
-    """Request-only session rows in the selected range, optionally for a bounded ID batch.
-
-    Reconciliation uses the same aggregation to recover local detail for a
-    supplemented session that did not make the request-only top 100."""
-    from .aliases import resolve_project, safe_aliases
-    from .pricing import estimate, rate_for
+def _merge_group(groups: dict, key: tuple, row: Any) -> None:
+    """Combine SQL partials using the same SUM/MIN/MAX as the original query."""
     from .store import METRICS
 
-    aliases = safe_aliases(project_aliases)
+    if key not in groups:
+        groups[key] = dict(row)
+        return
+    item = groups[key]
+    for field in (*METRICS, 'requests'):
+        item[field] += row[field]
+    item['first_ts'] = min(item['first_ts'], row['first_ts'])
+    for field in ('last_ts', 'project', 'kind', 'route'):
+        if row[field] is not None and (item[field] is None or row[field] > item[field]):
+            item[field] = row[field]
+
+
+def _session_breakdown(cls: Any, c: Any, start: float, end: float, scope: Any, aliases: Any, ids: Any = None) -> tuple:
+    """Read grouped events once and keep two independent grains for pricing.
+
+    A session can span projects. Group before resolving aliases, then count
+    each session only once per visible project. Null session rows still supply
+    project tokens and the sessionless request count.
+    """
+    from .aliases import resolve_project
+    from .store import METRICS
+
     scope_sql, scope_args = cls._parse_scope(scope, aliases)
-    where = 'ts>=? AND ts<? AND session IS NOT NULL' + scope_sql
+    where = 'ts>=? AND ts<?' + scope_sql
     args = [start, end, *scope_args]
     if ids is not None:
         if not ids:
-            return {}
+            return {}, {}, {}, 0
         where += ' AND session IN (' + ','.join('?' for _ in ids) + ')'
         args.extend(ids)
-    sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
-    sessions = {}
-    for r in c.execute(
+    sums = ','.join(f'SUM({k}) AS {k}' for k in METRICS)
+    sessions, projects, members = {}, {}, {}
+    sessionless = 0
+    for row in c.execute(
         "SELECT session,model,date(ts,'unixepoch','+9 hours') AS day,"
         + cls.ACCOUNT_SQL
-        + ''' AS account,
-            MAX(route) AS route,MAX(project) AS project,MAX(agent_kind) AS kind,MIN(ts) AS first_ts,MAX(ts) AS last_ts,
-            COALESCE(SUM(requests),0) AS requests,'''
+        + ''' AS account, MAX(route) AS route,project,MAX(agent_kind) AS kind,
+            MIN(ts) AS first_ts,MAX(ts) AS last_ts,SUM(requests) AS requests,'''
         + sums
         + ' FROM events WHERE '
         + where
-        + ' GROUP BY session,model,day,4',
+        + ' GROUP BY session,model,day,4,project',
         args,
     ):
+        session, model, day = row['session'], row['model'], row['day']
+        if session is not None:
+            _merge_group(sessions, (session, model, day, row['account']), row)
+        else:
+            sessionless += row['requests']
+        if ids is None:
+            project = row['project']
+            _merge_group(projects, (project, model, day), row)
+            if session is not None:
+                members.setdefault(resolve_project(project, aliases), set()).add(session)
+    return sessions, projects, members, sessionless
+
+
+def _session_totals(groups: dict, pricing: Any, aliases: Any) -> dict:
+    from .aliases import resolve_project
+    from .pricing import estimate, rate_for
+    from .store import METRICS
+
+    sessions = {}
+    for r in groups.values():
         proj = resolve_project(r['project'], aliases) if r['project'] and aliases else r['project']
         e = sessions.setdefault(
             r['session'],
@@ -296,12 +323,67 @@ def session_rows(
             e[k] += r[k]
         rate = rate_for(r['model'], pricing, r['day']) if pricing else None
         if rate:
-            e['cost'] = (e['cost'] or 0) + estimate(dict(r), rate)
+            e['cost'] = (e['cost'] or 0) + estimate(r, rate)
     for e in sessions.values():
         e['accounts'].sort()
         if e['cost'] is not None:
             e['cost'] = round(e['cost'], 2)
     return sessions
+
+
+def session_rows(
+    cls,
+    c: Any,
+    start: Any,
+    end: Any,
+    pricing: Any = None,
+    scope: Any = None,
+    ids: Any = None,
+    project_aliases: Any = None,
+) -> Any:
+    """Recover request-only rows, including supplemented sessions outside the top 100."""
+    from .aliases import safe_aliases
+
+    aliases = safe_aliases(project_aliases)
+    groups, _, _, _ = _session_breakdown(cls, c, start, end, scope, aliases, ids)
+    return _session_totals(groups, pricing, aliases)
+
+
+def sessions_and_projects(cls: Any, c: Any, start: float, end: float, pricing: Any, scope: Any, aliases: Any) -> tuple:
+    from .aliases import resolve_project
+    from .insights import token_total
+    from .pricing import estimate, rate_for
+    from .store import METRICS
+
+    groups, parts, members, sessionless = _session_breakdown(cls, c, start, end, scope, aliases)
+    sessions = _session_totals(groups, pricing, aliases)
+    top = sorted(sessions.values(), key=token_total, reverse=True)[:100]
+    projects = {}
+    # Preserve SQLite's null-first raw project, model, day order on cost ties.
+    for key in sorted(parts, key=lambda k: (k[0] is not None, *k)):
+        r = parts[key]
+        label = resolve_project(r['project'], aliases)
+        item = projects.setdefault(
+            label,
+            dict(
+                project=label,
+                sessions=len(members.get(label, ())),
+                last_ts=r['last_ts'],
+                requests=0,
+                cost=None,
+                **dict.fromkeys(METRICS, 0),
+            ),
+        )
+        item['last_ts'] = max(item['last_ts'], r['last_ts'])
+        for field in (*METRICS, 'requests'):
+            item[field] += r[field]
+        rate = rate_for(r['model'], pricing, r['day']) if pricing else None
+        if rate:
+            item['cost'] = (item['cost'] or 0) + estimate(r, rate)
+    for item in projects.values():
+        if item['cost'] is not None:
+            item['cost'] = round(item['cost'], 2)
+    return top, len(sessions), sessionless, sorted(projects.values(), key=token_total, reverse=True)
 
 
 def _session_models(c: Any, session: Any, sums: Any, pricing: Any) -> tuple[Any, Any, Any]:
