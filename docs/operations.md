@@ -61,8 +61,8 @@ system_update.py는 릴리스와 환경 파일이 있는지만 확인하며 릴�
 ```bash
 git fetch origin --tags &&
   git switch main &&
-  git merge --ff-only v0.16.10 &&
-  test "$(git rev-parse HEAD)" = "$(git rev-parse v0.16.10^{commit})" &&
+  git merge --ff-only v0.16.11 &&
+  test "$(git rev-parse HEAD)" = "$(git rev-parse v0.16.11^{commit})" &&
   .venv/bin/python packaging/deploy.py
 ```
 
@@ -86,6 +86,12 @@ rollback은 릴리스 환경에서 이전 릴리스를 그 환경과 함께 다�
 
 브라우저 smoke는 배포 이후 별도 검사이므로 실패가 자동 rollback으로 연결되지 않습니다. 배포 확인에 실패해 이전 릴리스로 복귀할 때는 배포기가 복귀 재시작도 같은 health·heartbeat로 확인하고, 확인되지 않으면 그 사실을 알리고 끝납니다. 그 경우 서비스 상태를 직접 확인해야 합니다.
 공개 CI/릴리스는 운영 자동 배포가 아닙니다. [기여 안내](../CONTRIBUTING.md)의 합성 검사와 실제 사설 인증을 구분합니다.
+
+## 0.16.11 업데이트
+
+0.16.10에서 올릴 때 DB 스키마와 런타임 의존성은 그대로입니다. 첫 수집 때 이전 형식의 OpenCode 체크포인트를 다시 읽고 원본 대조를 새 형식으로 실행합니다. 재검사 중에는 이전 결과가 미확인으로 표시될 수 있습니다. 원본이 없어진 보관 이력이나 아직 읽지 못한 기록이 있으면 대조 후에도 부분 확인으로 남습니다. [원본 대조 상태 해석](collection-reconciliation.md#원본-대조와-과거-재처리)을 참고하세요.
+
+새 일일 백업은 DB와 설정을 같은 시점의 묶음으로 전환합니다. 외부로 복사할 때는 [백업·복구](#백업복구)의 링크와 숨김 폴더 처리 방법을 확인하세요. 기존 단일 파일 백업으로도 복구할 수 있습니다.
 
 ## 0.16.10 업데이트
 
