@@ -66,6 +66,37 @@ def check_usage_recovery(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
 
+def check_refresh_outcome(page):
+    requests = []
+    polls = []
+
+    def accept(route):
+        requests.append(route.request.method)
+        route.fulfill(status=202, json=dict(accepted=True, request_id=12))
+
+    def progress(route):
+        polls.append(route.request.method)
+        state = 'pending' if len(polls) == 1 else 'failed'
+        route.fulfill(
+            json=dict(
+                completed_id=12,
+                follow_up=dict(request_id=12, status=state, started=12, finished=None if state == 'pending' else 13),
+            )
+        )
+
+    page.route('**/api/refresh', accept)
+    page.route('**/api/collection', progress)
+    button = page.locator('#refresh')
+    button.click()
+    expect(button).to_be_disabled()
+    expect(page.get_by_role('status').filter(has_text='후속 조회 중')).to_be_visible()
+    expect(page.get_by_role('status').filter(has_text='후속 조회 실패')).to_be_visible()
+    expect(button).to_be_enabled()
+    assert requests == ['POST']
+    assert polls == ['GET', 'GET']
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
 with sync_playwright() as p:
     browser = p.chromium.launch()
     for viewport in ({'width': 1440, 'height': 900}, {'width': 390, 'height': 844}):
@@ -96,6 +127,7 @@ with sync_playwright() as p:
         expect(alert).to_have_count(0)
 
         check_usage_recovery(page)
+        check_refresh_outcome(page)
         assert not errors, errors
         page.close()
     browser.close()

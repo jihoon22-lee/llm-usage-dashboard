@@ -202,12 +202,14 @@ def resource_error(
 
 
 def codex_resources(c: Any, data: Any, checked: Any) -> Any:
-    groups = data.get('rateLimitsByLimitId') or {'codex': data.get('rateLimits') or {}}
+    groups = data.get('rateLimitsByLimitId')
+    if not isinstance(groups, dict) or not groups:
+        groups = {'codex': data.get('rateLimits')}
     # Credit data is account/workspace-wide, even when repeated in model buckets.
     credit_values = [
         row['credits'] for row in groups.values() if isinstance(row, dict) and isinstance(row.get('credits'), dict)
     ]
-    common = (groups.get('codex') or {}).get('credits')
+    common = groups['codex'].get('credits') if isinstance(groups.get('codex'), dict) else None
     credits = common if isinstance(common, dict) else credit_values[0] if credit_values else None
     if credits is not None:
         balance = amount(credits.get('balance'))
@@ -244,8 +246,11 @@ def codex_resources(c: Any, data: Any, checked: Any) -> Any:
         and reset['availableCount'] >= 0
     ):
         grants = []
-        for row in reset.get('credits') or []:
+        entries = reset.get('credits')
+        details_known = isinstance(entries, list)
+        for row in entries if details_known else []:
             if not isinstance(row, dict):
+                details_known = False
                 continue
             grants.append(
                 dict(
@@ -273,7 +278,7 @@ def codex_resources(c: Any, data: Any, checked: Any) -> Any:
                 enabled=None,
                 observation='observed',
                 grants=grants,
-                details_known=isinstance(reset.get('credits'), list),
+                details_known=details_known,
                 expires=None,
                 expiry_known=False,
             ),
@@ -311,8 +316,8 @@ def claude_spend(c: Any, data: Any, checked: Any, route: str = 'claude-code') ->
     if not isinstance(extra, dict) and not isinstance(spend, dict):
         resource_error(c, route, 'spending-allowance', 'usage_credit', checked, 'claude-oauth' + tag)
         return 0
-    extra = extra or {}
-    spend = spend or {}
+    extra = extra if isinstance(extra, dict) else {}
+    spend = spend if isinstance(spend, dict) else {}
     used, currency = money(spend.get('used'))
     limit, limit_currency = money(spend.get('limit'))
     enabled = spend.get('enabled', extra.get('is_enabled'))
@@ -477,11 +482,16 @@ def claude_resets(c: Any, data: Any, checked: Any, route: str = 'claude-code') -
         return 0
     grants = []
     complete = isinstance(reset.get('grants'), list)
-    for row in reset.get('grants') or []:
+    for row in reset['grants'] if complete else []:
         if not isinstance(row, dict) or type(row.get('resets_left')) is not int or row['resets_left'] < 0:
             complete = False
             continue
-        targets = [v for v in row.get('clears') or [] if isinstance(v, str) and re.fullmatch('[A-Za-z0-9_-]{1,64}', v)]
+        clears = row.get('clears')
+        targets = [
+            v
+            for v in (clears if isinstance(clears, list) else [])
+            if isinstance(v, str) and re.fullmatch('[A-Za-z0-9_-]{1,64}', v)
+        ]
         grants.append(
             dict(
                 id=key('claude-grant', str(row.get('id', ''))),
@@ -725,7 +735,9 @@ def _burn_rate(c: Any, row: Any, owner: Any, now: Any) -> Any:
     if len(history) < 3 or history[-1]['checked'] - history[0]['checked'] < 900:
         return None
     valid = all(p['spent'] is not None and p['period_reset'] == row['period_reset'] for p in history)
-    valid &= all(0 < b['checked'] - a['checked'] <= 600 and b['spent'] >= a['spent'] for a, b in pairwise(history))
+    valid = valid and all(
+        0 < b['checked'] - a['checked'] <= 600 and b['spent'] >= a['spent'] for a, b in pairwise(history)
+    )
     if not valid:
         return None
     return (history[-1]['spent'] - history[0]['spent']) * 3600 / (history[-1]['checked'] - history[0]['checked'])

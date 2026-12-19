@@ -4,6 +4,8 @@ import { api } from '../../lib/api';
 import { compact, usd } from '../../lib/format';
 import type { ConfigResponse } from '../../lib/types';
 
+const EMPTY_RATE = { model: '', input: '', cached: '', cache_write: '', output: '', loaded: '' };
+
 export function PricingTab({
   cfg,
   busy,
@@ -15,23 +17,30 @@ export function PricingTab({
 }) {
   const [pricingQuery, setPricingQuery] = useState('');
   const [pricingFilter, setPricingFilter] = useState<'all' | 'custom' | 'unpriced'>('all');
-  const [newModel, setNewModel] = useState({ model: '', input: '', cached: '', cache_write: '', output: '' });
+  const [newModel, setNewModel] = useState(EMPTY_RATE);
 
   const saveCustomPrice = () =>
     runAction(async () => {
       const model = newModel.model.trim();
-      const existing = cfg.models.find((m) => m.model === model)?.rate || cfg.pricing[model];
+      const loadedRate = cfg.models.find((m) => m.model === model)?.rate;
+      const existing = loadedRate || cfg.pricing[model];
       if (!existing && (!newModel.input.trim() || !newModel.output.trim())) {
         throw new Error('새 모델은 입력·출력 단가를 모두 입력하세요.');
       }
+      // An empty field clears a rate only when the editor actually loaded it.
+      // Typing a model name and a partial update must leave other rates alone.
+      const optionalRate = (key: 'cached' | 'cache_write') => {
+        if (newModel[key].trim()) return { [key]: Number(newModel[key]) };
+        return model === newModel.loaded && loadedRate?.[key] != null ? { [key]: null } : {};
+      };
       await api('/api/config/pricing', {
         model,
         ...(newModel.input.trim() ? { input: Number(newModel.input) } : {}),
         ...(newModel.output.trim() ? { output: Number(newModel.output) } : {}),
-        ...(newModel.cached.trim() ? { cached: Number(newModel.cached) } : {}),
-        ...(newModel.cache_write.trim() ? { cache_write: Number(newModel.cache_write) } : {}),
+        ...optionalRate('cached'),
+        ...optionalRate('cache_write'),
       });
-      setNewModel({ model: '', input: '', cached: '', cache_write: '', output: '' });
+      setNewModel(EMPTY_RATE);
     }, '모델 단가를 저장했습니다.');
 
   const resetModelPrice = (model: string) =>
@@ -159,6 +168,7 @@ export function PricingTab({
                         onClick={() =>
                           setNewModel({
                             model: m.model,
+                            loaded: m.model,
                             input: m.rate?.input != null ? String(m.rate.input) : '',
                             cached: m.rate?.cached != null ? String(m.rate.cached) : '',
                             cache_write: m.rate?.cache_write != null ? String(m.rate.cache_write) : '',

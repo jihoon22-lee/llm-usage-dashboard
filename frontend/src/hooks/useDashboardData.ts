@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import type { ViewId } from '../components/Header';
 import { api, readMetaRefreshSeconds } from '../lib/api';
+import { COLLECTION_TIMEOUT_MS, waitForRefresh } from '../lib/refresh';
 import { setAntigravityAccounts, setClaudeAccounts, setResidualName } from '../lib/format';
 import type {
+  CollectionStatusResponse,
   LimitsResponse,
   OverviewResponse,
   ProviderStatusPayload,
@@ -81,23 +83,30 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
   const [state, dispatch] = useReducer(reducer, undefined, initialState);
   const abortRef = useRef<AbortController | null>(null);
   const refreshController = useRef(new AbortController());
-  const refreshCount = useRef(0);
+  const refreshWait = useRef<AbortController | null>(null);
   const limitsLoadedRef = useRef(false);
   const reportsLoadedRef = useRef(false);
 
+  const noticeTimer = useRef<number | undefined>(undefined);
   const showNotice = useCallback((text: string) => {
+    window.clearTimeout(noticeTimer.current);
     dispatch({ type: 'patch', patch: { notice: text } });
-    window.setTimeout(() => dispatch({ type: 'clearNoticeIf', text }), 4000);
+    noticeTimer.current = window.setTimeout(() => dispatch({ type: 'clearNoticeIf', text }), 4000);
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     refreshController.current = controller;
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      window.clearTimeout(noticeTimer.current);
+      refreshWait.current?.abort();
+    };
   }, []);
 
   const fetchLimits = useCallback(async (signal?: AbortSignal) => {
     const data = await api<LimitsResponse>('/api/limits', undefined, { signal });
+    if (signal?.aborted) return;
     setClaudeAccounts(data.claude_accounts);
     setAntigravityAccounts(data.antigravity_accounts);
     limitsLoadedRef.current = true;
@@ -107,7 +116,10 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
 
   const fetchProviderStatus = useCallback(async (signal?: AbortSignal) => {
     try {
-      const col = await api<{ provider_status?: ProviderStatusPayload }>('/api/collection', undefined, { signal });
+      const col = await api<CollectionStatusResponse>('/api/collection', undefined, {
+        signal, timeout: COLLECTION_TIMEOUT_MS,
+      });
+      if (signal?.aborted) return;
       dispatch({ type: 'patch', patch: { providerStatus: col.provider_status ?? null } });
     } catch {
       if (!signal?.aborted) dispatch({ type: 'patch', patch: { providerStatus: null } });
@@ -120,7 +132,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
         api<OverviewResponse>('/api/overview', undefined, { signal }),
         fetchLimits(signal),
       ]);
-      dispatch({ type: 'patch', patch: { overview: ov } });
+      if (!signal?.aborted) dispatch({ type: 'patch', patch: { overview: ov } });
     },
     [fetchLimits]
   );
@@ -147,6 +159,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
 
   const fetchReportsOnly = useCallback(async (signal?: AbortSignal) => {
     const rep = await api<ReportsResponse>('/api/reports', undefined, { signal });
+    if (signal?.aborted) return;
     reportsLoadedRef.current = true;
     dispatch({ type: 'patch', patch: { reports: rep } });
     return rep;
@@ -158,7 +171,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
         fetchReportsOnly(signal),
         api<Pick<UsageResponse, 'calendar'>>('/api/usage?period=7d&sections=insights', undefined, { signal }),
       ]);
-      dispatch({ type: 'patch', patch: { reportCalendar: data } });
+      if (!signal?.aborted) dispatch({ type: 'patch', patch: { reportCalendar: data } });
     },
     [fetchReportsOnly]
   );
@@ -210,44 +223,40 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
 
   const handleManualRefresh = useCallback(
     async (targets?: string[]) => {
-      const { signal } = refreshController.current;
-      refreshCount.current++;
-      dispatch({ type: 'patch', patch: { refreshing: true, error: '' } });
+      // A second manual request may add targets. Keep the POST alive and
+      // let only the most recent waiter reload the screen or announce results.
+      refreshWait.current?.abort();
+      const waiter = new AbortController();
+      refreshWait.current = waiter;
+      const { signal } = waiter;
+      dispatch({ type: 'patch', patch: { refreshing: true, error: '', notice: '' } });
+      const reload = () => {
+        limitsLoadedRef.current = false;
+        reportsLoadedRef.current = false;
+        void currentLoader.current();
+      };
       try {
-        const res = await api<{ accepted?: boolean; request_id?: number }>(
+        const response = await api<{ accepted: boolean; request_id: number }>(
           '/api/refresh',
           targets ? { targets } : {},
-          { method: 'POST', signal }
+          { method: 'POST', signal: refreshController.current.signal }
         );
-        const reqId = res?.request_id ?? 0;
-        if (reqId > 0) {
-          let completed = false;
-          for (let attempt = 0; attempt < 12; attempt++) {
-            await new Promise<void>((resolve) => window.setTimeout(resolve, 1200));
-            if (signal.aborted) return;
-            try {
-              const col = await api<{ completed_id?: number }>('/api/collection', undefined, { signal });
-              if ((col.completed_id ?? 0) >= reqId) {
-                completed = true;
-                break;
-              }
-            } catch {
-              break;
-            }
-          }
-          if (signal.aborted) return;
-          await currentLoader.current();
-          showNotice(completed ? '수집 갱신을 완료했습니다.' : '갱신 요청을 보냈습니다. 백그라운드에서 계속 반영됩니다.');
-        } else {
-          if (signal.aborted) return;
-          await currentLoader.current();
-          showNotice('화면을 새로고침했습니다.');
-        }
+        if (signal.aborted) return;
+        const requestId = response?.request_id;
+        const message = Number.isSafeInteger(requestId) && requestId > 0
+          ? await waitForRefresh(requestId, signal, () => {
+              reload();
+              dispatch({ type: 'patch', patch: { notice: '기본 갱신 처리 · 후속 조회 중입니다.' } });
+            })
+          : '수집 요청 ID를 확인하지 못했습니다. 진단에서 상태를 확인하세요.';
+        if (signal.aborted) return;
+        reload();
+        showNotice(message);
       } catch (e) {
         if (!signal.aborted) dispatch({ type: 'patch', patch: { error: String((e as Error)?.message || e) } });
       } finally {
-        refreshCount.current--;
-        if (!signal.aborted && refreshCount.current === 0) {
+        if (!signal.aborted) {
+          refreshWait.current = null;
           dispatch({ type: 'patch', patch: { refreshing: false } });
         }
       }

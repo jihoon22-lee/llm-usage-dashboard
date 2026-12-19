@@ -80,4 +80,85 @@ describe('API client', () => {
       status: 400,
     });
   });
+
+  it('uses the oldest saved timestamp and purges legacy paths when opening offline statistics', async () => {
+    const keys = ['/api/config', '/api/usage', '/api/collection'].map(path => new Request(new URL(path, location.origin)));
+    const cache = {
+      keys: async () => keys,
+      delete: vi.fn().mockResolvedValue(true),
+      match: async (path: string) => {
+        if (path === '/api/usage') return undefined;
+        return Response.json({ saved: path === '/api/limits' ? 100 : 200, data: { path } });
+      },
+    };
+    vi.stubGlobal('caches', { open: async () => cache, delete: async () => true });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    const { api, clearStatisticsCache, getOfflineSince } = await freshClient();
+    const overview = await api<object>('/api/overview');
+    const limits = await api<object>('/api/limits');
+    expect(getOfflineSince(overview, null, limits)).toBe(100);
+    expect(cache.delete.mock.calls.map(([key]) => key.url)).toEqual([keys[0].url, keys[2].url]);
+    await expect(api('/api/usage')).rejects.toThrow('네트워크');
+    await expect(api('/api/collection')).rejects.toThrow('네트워크');
+    await clearStatisticsCache();
+  });
+
+  it('clearing storage during a network response prevents repopulation from a pending cache open', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const cache = { keys: async () => [], put: vi.fn() };
+    const stores = { open: async () => { await gate; return cache; }, delete: vi.fn().mockResolvedValue(true) };
+    vi.stubGlobal('caches', stores);
+    vi.stubGlobal('fetch', () => json(200, { tokens: 12 }));
+    const { api, clearStatisticsCache } = await freshClient();
+    const request = api('/api/limits');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const clear = clearStatisticsCache();
+    release();
+    await clear;
+    await expect(request).resolves.toEqual({ tokens: 12 });
+    expect(cache.put).not.toHaveBeenCalled();
+    expect(stores.delete).toHaveBeenCalledOnce();
+  });
+
+  it('does not replace a cancelled offline read with cache data and handles blocked storage', async () => {
+    const cancel = new AbortController();
+    const cache = { keys: async () => [], match: async () => {
+      cancel.abort();
+      return Response.json({ saved: 123, data: { old: true } });
+    } };
+    const open = vi.fn().mockRejectedValueOnce(new Error('disabled')).mockResolvedValue(cache);
+    vi.stubGlobal('caches', { open, delete: async () => true });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    const { api, clearStatisticsCache } = await freshClient();
+    await expect(api('/api/overview', undefined, { signal: cancel.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(open).toHaveBeenCalledTimes(2);
+    await clearStatisticsCache();
+  });
+
+  it('handles a method-only write and never dispatches a cancelled request', async () => {
+    const fetch = vi.fn((path: string) => json(200, path === '/api/bootstrap' ? { csrf: 'fixture' } : {}));
+    vi.stubGlobal('fetch', fetch);
+    const { api } = await freshClient();
+    const cancel = new AbortController();
+    cancel.abort();
+    await expect(api('/api/config', undefined, { signal: cancel.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).not.toHaveBeenCalled();
+    await api('/api/refresh', undefined, { method: 'POST' });
+    expect(fetch).toHaveBeenCalledWith('/api/refresh', expect.objectContaining({ body: '{}', method: 'POST' }));
+    await expect(api('/api/collection', undefined, { deadline: Date.now() - 1 })).rejects.toThrow('시간이 초과');
+  });
+
+  it.each(['29', '3601', 'invalid', '30', '3600'])('bounds the refresh interval in metadata (%s)', async value => {
+    const meta = document.createElement('meta');
+    meta.name = 'llm-refresh';
+    meta.content = value;
+    document.head.appendChild(meta);
+    try {
+      const { readMetaRefreshSeconds } = await freshClient();
+      expect(readMetaRefreshSeconds()).toBe(['30', '3600'].includes(value) ? Number(value) : 300);
+    } finally {
+      meta.remove();
+    }
+  });
 });

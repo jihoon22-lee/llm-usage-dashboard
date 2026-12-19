@@ -1,12 +1,13 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ViewId } from '../components/Header';
 import { StackedBarChart } from '../components/charts/StackedBarChart';
 import { useDashboardData } from '../hooks/useDashboardData';
 import { defaultUsageQuery } from '../hooks/useUrlState';
 import { api } from '../lib/api';
 import { UsageSimulatorCard } from '../views/usage/UsageSimulatorCard';
 import { perMillionOf, usageCsv } from '../views/usage/types';
-import { makeLimits, makeReports, makeSimulatorResponse, makeUsage } from './fixtures';
+import { makeLimits, makeOverview, makeProviderStatus, makeReports, makeSimulatorResponse, makeUsage } from './fixtures';
 
 vi.mock('../lib/api', () => ({ api: vi.fn(), readMetaRefreshSeconds: () => 300 }));
 
@@ -19,6 +20,92 @@ function deferred<T>() {
 
 describe('Usage queries', () => {
   beforeEach(() => vi.resetAllMocks());
+
+  it('ignores late quota, overview, and report data after leaving those views', async () => {
+    const firstLimits = deferred<unknown>();
+    const firstOverview = deferred<unknown>();
+    const firstStatus = deferred<unknown>();
+    const oldReports = deferred<unknown>();
+    const oldCalendar = deferred<unknown>();
+    const nextLimits = makeLimits();
+    const nextOverview = makeOverview();
+    let limitsCalls = 0;
+    let overviewCalls = 0;
+    vi.mocked(api).mockImplementation(async path => {
+      if (path === '/api/overview') return overviewCalls++ ? nextOverview : firstOverview.promise;
+      if (path === '/api/limits') return limitsCalls++ ? nextLimits : firstLimits.promise;
+      if (path === '/api/reports') return oldReports.promise;
+      if (path === '/api/collection') return firstStatus.promise;
+      return oldCalendar.promise;
+    });
+    const query = defaultUsageQuery();
+    const { result, rerender } = renderHook((view: ViewId) =>
+      useDashboardData(view, query), { initialProps: 'overview' as ViewId });
+    rerender('quota');
+    rerender('reports');
+    rerender('overview');
+    await waitFor(() => expect(result.current.state.overview).toBe(nextOverview));
+    await act(async () => {
+      firstStatus.resolve({ provider_status: makeProviderStatus() });
+      firstLimits.resolve({ ...makeLimits(), collected_at: 1 });
+      firstOverview.resolve({ ...makeOverview(), generated: 1 });
+      oldReports.resolve(makeReports());
+      oldCalendar.resolve({ calendar: makeUsage().calendar });
+    });
+    expect(result.current.state.limits).toBe(nextLimits);
+    expect(result.current.state.overview).toBe(nextOverview);
+    expect(result.current.state.providerStatus).toBeNull();
+    expect(result.current.state.reports).toBeNull();
+    expect(result.current.state.reportCalendar).toBeNull();
+    expect(result.current.state.loads).toBe(1);
+  });
+
+  it('keeps the quota view usable after status failures and disregards a stale bootstrap interval', async () => {
+    const query = defaultUsageQuery();
+    let attempt = 0;
+    vi.mocked(api).mockImplementation(async path => {
+      if (path === '/api/limits') return makeLimits();
+      if (path === '/api/bootstrap') return { refresh_seconds: 1 };
+      if (++attempt === 1) return { provider_status: makeProviderStatus() };
+      if (attempt === 2) throw new Error('status unavailable');
+      return {};
+    });
+    const { result } = renderHook(() => useDashboardData('quota', query));
+    await waitFor(() => expect(result.current.state.providerStatus).not.toBeNull());
+    await act(async () => result.current.loadCurrentView());
+    expect(result.current.state.providerStatus).toBeNull();
+    await act(async () => {
+      result.current.syncRefreshSeconds();
+      await result.current.loadCurrentView();
+    });
+    expect(result.current.state).toMatchObject({ error: '', loads: 3, refreshSeconds: 300, providerStatus: null });
+    expect(result.current.state.limits).not.toBeNull();
+  });
+
+  it('ignores a late failure after navigation and a POST that finishes after unmount', async () => {
+    const previous = deferred<unknown>();
+    const refresh = deferred<unknown>();
+    vi.mocked(api).mockImplementation(async path => {
+      if (path === '/api/limits') return makeLimits();
+      if (path === '/api/overview' || path === '/api/collection') return previous.promise;
+      if (path === '/api/reports') return makeReports();
+      if (path.startsWith('/api/usage')) return makeUsage();
+      return refresh.promise;
+    });
+    const query = defaultUsageQuery();
+    const { result, rerender, unmount } = renderHook((view: ViewId) =>
+      useDashboardData(view, query), { initialProps: 'overview' as ViewId });
+    rerender('quota');
+    rerender('usage');
+    await act(async () => previous.reject(new Error('late')));
+    expect(result.current.state.error).toBe('');
+    act(() => { void result.current.handleManualRefresh(); });
+    const before = vi.mocked(api).mock.calls.length;
+    unmount();
+    await act(async () => refresh.resolve({ accepted: true, request_id: 10 }));
+    expect(vi.mocked(api).mock.calls).toHaveLength(before);
+    expect(vi.mocked(api).mock.calls.at(-1)?.[2]?.signal?.aborted).toBe(true);
+  });
 
   it('keeps the new query loading when an aborted request finishes and ignores a late success', async () => {
     const first = deferred<unknown>();

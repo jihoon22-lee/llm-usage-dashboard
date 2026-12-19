@@ -16,7 +16,7 @@ PYTHONPATH=. .venv/bin/python tests/browser_ci.py
 CI는 Python에 Ruff, 프런트엔드에 ESLint와 TypeScript 검사를 실행합니다. Linux 브라우저 라이브러리가 없으면 playwright install --with-deps chromium이 필요합니다.
 Python 파일의 배치는 ruff 포매터가 정합니다(`ruff format .`). 개발 그룹 없이 만든 환경에서는 `uvx ruff@0.17.5`로 같은 검사를 실행합니다. 전체 포맷 커밋은 `.git-blame-ignore-revs`에 있어 `git blame --ignore-revs-file .git-blame-ignore-revs`로 건너뜁니다.
 기본 브라우저 검사는 임시 DB·합성 응답·예제 origin을 사용합니다. 실제 레이아웃·CSP·모바일 검사와 실제 계정 인증은 다릅니다.
-`tests/browser_ci.py`는 위에서 빌드한 화면을 실제 Flask API와 합성 DB로 띄워 `browser_smoke.py`(화면 전환·이전 주소·모바일 가로 넘침), `browser_features_e2e.py`(세션 분석·시뮬레이터·수동 자원 기록·진단·설정), `browser_privacy_csp.py`(엄격 CSP·오프라인 사본 범위), `browser_resilience.py`(한 화면의 표시 오류가 탭과 다른 화면을 막지 않는지, 1440/390px)를 차례로 실행합니다. 제공사 읽기와 초기화권 소비·구매 검증을 혼동하지 않습니다. 공개 fixture에는 실제 잔액·계정 식별자·인증정보를 넣지 않습니다.
+`tests/browser_ci.py`는 위에서 빌드한 화면을 실제 Flask API와 합성 DB로 띄워 `browser_contract.py`(Flask 응답의 필수 필드·타입·null 허용 여부와 TypeScript 호환성), `browser_smoke.py`(화면 전환·이전 주소·모바일 가로 넘침), `browser_features_e2e.py`(세션 분석·시뮬레이터·수동 자원 기록·진단·설정), `browser_privacy_csp.py`(엄격 CSP·오프라인 사본 범위), `browser_resilience.py`(렌더링·조회 실패 복구, CSV와 수동 갱신 결과, 1440/390px), `browser_provider_status.py`(제공사 상태)를 차례로 실행합니다. 제공사 읽기와 초기화권 소비·구매 검증을 혼동하지 않습니다. 공개 fixture에는 실제 잔액·계정 식별자·인증정보를 넣지 않습니다.
 `browser_smoke.py --origin https://dashboard.example.ts.net:9444`는 본인의 사설 사이트를 명시하는 운영 검사이며 공개 CI에서 실행하지 않습니다.
 ### 문서와 화면 예시
 

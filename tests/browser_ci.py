@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 CHECKS = (
+    'contract',
     'smoke',
     'features_e2e',
     'privacy_csp',

@@ -276,7 +276,7 @@ describe('ReportsView', () => {
   });
 
   it('handles empty reports and months gracefully', () => {
-    render(<ReportsView reports={{ reports: [], this_week: null, months: [] }} calendar={[]} />);
+    render(<ReportsView reports={{ reports: [], this_week: null, months: [], current_month: null }} calendar={[]} />);
     expect(document.getElementById('view-reports')).not.toBeNull();
   });
 });

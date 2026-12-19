@@ -242,7 +242,7 @@ def _poll_codex_or_opencode(store: Any, settings: Any, route: Any, manual: bool 
 
 def poll_slow_sources(
     store: Any, settings: Any, *, claude_accounts: Any = None, poll_codex_threads: bool = False
-) -> None:
+) -> bool:
     """Run heavier cloud-session and Codex thread probes concurrently without blocking fast quota refresh."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -260,10 +260,11 @@ def poll_slow_sources(
     if poll_codex_threads and 'codex' not in ended:
         tasks.append(lambda: poll_codex_thread(store, settings))
     if not tasks:
-        return
+        return True
     if len(tasks) == 1:
         tasks[0]()
-        return
+        return True
+    completed = True
     with ThreadPoolExecutor(max_workers=min(4, len(tasks))) as pool:
         futures = [pool.submit(fn) for fn in tasks]
         for fut in futures:
@@ -271,6 +272,8 @@ def poll_slow_sources(
                 fut.result()
             except Exception as exc:
                 log_exception('poll_slow_sources', exc)
+                completed = False
+    return completed
 
 
 def _build_poll_tasks(store: Any, settings: Any, ended: Any, target_set: Any, manual: Any) -> tuple[Any, Any]:

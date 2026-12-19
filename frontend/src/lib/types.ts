@@ -69,6 +69,26 @@ export interface ProviderStatusPayload {
   providers: ProviderStatusEntry[];
 }
 
+export interface RefreshFollowUp {
+  request_id: number;
+  status: 'pending' | 'completed' | 'partial' | 'failed' | 'interrupted';
+  started: number;
+  finished: number | null;
+}
+
+export interface CollectionStatusResponse {
+  follow_up: RefreshFollowUp | null;
+  collector: Record<string, unknown>;
+  backup: Record<string, unknown>;
+  verify: Record<string, unknown>;
+  telemetry: Record<string, unknown>;
+  requested: number;
+  completed: number;
+  request_id: number;
+  completed_id: number;
+  provider_status: ProviderStatusPayload;
+}
+
 export interface ClaudeAccount {
   route: string;
   label: string;
@@ -131,6 +151,13 @@ export interface LimitEventRow {
   remaining?: number | null;
 }
 
+export interface QuotaEvents {
+  days: number;
+  exhausted: number;
+  last_exhausted: number | null;
+  recent: LimitEventRow[];
+}
+
 export interface LimitRow {
   route: string;
   bucket: string;
@@ -138,7 +165,15 @@ export interface LimitRow {
   resets: number | null;
   reset_kst?: string | null;
   checked: number | null;
-  source?: string;
+  source?: string | null;
+  family?: string;
+  account_epoch?: string | null;
+  last_attempt?: number | null;
+  user_ended?: boolean;
+  stale?: boolean;
+  not_applicable?: boolean;
+  window_seconds?: number | null;
+  detail?: string;
   status: string;
   seconds_to_reset?: number | null;
   seconds_left?: number | null;
@@ -162,9 +197,9 @@ export interface LimitRow {
   };
   window?: LimitWindowSummary | null;
   baseline?: LimitBaseline | null;
-  events?: LimitEventRow[];
+  events?: QuotaEvents | null;
   history?: LimitHistoryPoint[];
-  history_source?: string;
+  history_source?: string | null;
   trends?: LimitTrend[];
   decreases?: LimitDecreaseRow[];
 }
@@ -234,17 +269,17 @@ export interface LimitsResponse {
   resources: { accounts?: unknown[]; items?: ResourceRow[] } | ResourceRow[];
   sources: SourceRow[];
   claude_accounts: ClaudeAccount[];
-  antigravity_accounts?: ClaudeAccount[];
-  quota_policies?: Record<string, unknown>;
-  history_days?: number;
-  retention_days?: number;
-  low_percent?: number;
-  quota_hide_days?: number;
-  stale_seconds?: number;
-  unused_percent?: number;
-  unused_hours?: number;
-  now?: number;
-  collected_at?: number | null;
+  antigravity_accounts: ClaudeAccount[];
+  quota_policies: Record<string, unknown>;
+  history_days: number;
+  retention_days: number;
+  low_percent: number;
+  quota_hide_days: number;
+  stale_seconds: number;
+  unused_percent: number;
+  unused_hours: number;
+  now: number;
+  collected_at: number | null;
 }
 
 export interface OverviewPeriod {
@@ -342,7 +377,7 @@ export interface OverviewResponse {
   models: OverviewRanked[];
   projects: OverviewRanked[];
   month: OverviewMonthSummary | null;
-  current_month?: OverviewMonthSummary | null;
+  current_month: OverviewMonthSummary | null;
   facts: OverviewFact[];
 }
 
@@ -403,7 +438,19 @@ export interface UsageSubscriptionRow {
   effective_usd: number | null;
 }
 
+export interface UsageAccountSplit {
+  account: string;
+  tokens: number;
+  requests: number;
+  cost: number | null;
+}
+
 export interface UsageResponse {
+  timezone: 'Asia/Seoul';
+  first_record: number | null;
+  claude_split: UsageAccountSplit[] | null;
+  antigravity_split: UsageAccountSplit[] | null;
+  spike: { hour_start: number; tokens: number; baseline: number; ratio: number; current: boolean } | null;
   period: string;
   start: string;
   end_exclusive: string;
@@ -447,20 +494,20 @@ export interface UsageResponse {
     origin_tokens?: Record<string, number>;
     sources?: string[];
   };
-  account_gap?: { route: string; total_gap: number; days: { day: string; account: number; local: number; gap: number }[] } | null;
-  unavailable_routes?: { route: string; observed?: boolean; observation_stale?: boolean }[];
+  account_gap: { route: string; total_gap: number; days: { day: string; account: number; local: number; gap: number }[] } | null;
+  unavailable_routes: { route: string; observed?: boolean; observation_stale?: boolean }[];
   sources: SourceRow[];
   collected_at: number | null;
   unpriced_models: string[];
   project_budgets: Record<string, { tokens?: number | null; usd?: number | null }>;
-  project_aliases?: Record<string, string>;
-  project_month?: { month: string; projects: Record<string, { tokens: number; cost: number | null; priced_share: number | null }> } | null;
+  project_aliases: Record<string, string>;
+  project_month: { month: string; projects: Record<string, { tokens: number; cost: number | null; priced_share: number | null }> } | null;
   residual_label: string;
   claude_accounts: ClaudeAccount[];
-  antigravity_accounts?: ClaudeAccount[];
+  antigravity_accounts: ClaudeAccount[];
   scope: string | null;
-  scope_options?: Record<string, string[]>;
-  insights?: {
+  scope_options: Record<string, string[]>;
+  insights: {
     quality: Record<string, unknown>;
     cache: { rate: number | null; rows: { provider: string; route: string; model: string; rate: number | null }[]; series: { time: string; label: string; rate: number | null }[] };
     comparison: {
@@ -474,14 +521,20 @@ export interface UsageResponse {
     };
     month?: { total: number; projected: number | null; days_elapsed: number; days_in_month: number; alert_usd?: number | null } | null;
   };
-  sessions?: UsageSessionRow[];
-  sessions_total?: number;
-  sessionless_requests?: number;
-  projects?: UsageProjectRow[];
-  calendar?: { day: string; tokens: number; requests: number; cost: number | null }[];
-  coverage?: string;
-  token_note?: string;
+  sessions: UsageSessionRow[];
+  sessions_total: number;
+  sessionless_requests: number;
+  projects: UsageProjectRow[];
+  calendar: { day: string; tokens: number; requests: number; cost: number | null }[];
+  coverage: string;
+  token_note: string;
 }
+
+type UsageDetailKeys = 'insights' | 'sessions' | 'sessions_total' | 'sessionless_requests' | 'projects' | 'calendar';
+export type UsageCoreResponse = Omit<UsageResponse, UsageDetailKeys>;
+export type UsageInsightsResponse = Pick<UsageResponse, UsageDetailKeys |
+  'period' | 'start' | 'end_exclusive' | 'timezone' | 'granularity' | 'scope' | 'labels' | 'series' |
+  'subscriptions' | 'reconciliation' | 'sources' | 'collected_at'>;
 
 export interface SessionTreeNode {
   kind: string;
@@ -561,7 +614,7 @@ export interface ReportsResponse {
   reports: WeeklyReport[];
   this_week: WeeklyReport | null;
   months: MonthlyReport[];
-  current_month?: OverviewMonthSummary | null;
+  current_month: OverviewMonthSummary | null;
 }
 
 export interface ReportQuotaUseRow {
@@ -599,6 +652,10 @@ export interface WeeklyReport {
   totals?: { tokens?: number; requests?: number; cost?: number | null; cache_share?: number | null };
   prior?: (TokenMetrics & {
     mode: string;
+    label?: string;
+    start?: string;
+    current_end?: string;
+    end_exclusive?: string;
     running: boolean;
     complete: boolean;
     current_tokens?: number;
@@ -608,7 +665,7 @@ export interface WeeklyReport {
   routes?: { route: string; tokens: number; change_pct?: number | null; cost?: number | null }[];
   models?: { model: string; route?: string; tokens: number; cost?: number | null }[];
   projects?: { project: string; tokens: number; cost?: number | null }[];
-  accounts?: ReportAccountRow[];
+  accounts?: ReportAccountRow[] | null;
   residual?: { tokens: number; account_tokens: number; days: number } | null;
   exhausted?: { route: string; bucket: string; count: number; display_name?: string; account_label?: string }[];
   quota_use?: ReportQuotaUseRow[] | null;
@@ -632,7 +689,7 @@ export interface MonthlyReport {
   }[];
   models?: { model: string; route?: string; tokens: number; cost?: number | null }[];
   projects?: { project: string; tokens: number; cost?: number | null }[];
-  accounts?: ReportAccountRow[];
+  accounts?: ReportAccountRow[] | null;
   quota_use?: ReportQuotaUseRow[] | null;
   quota_from?: number | null;
 }
@@ -650,7 +707,7 @@ export interface ConfigResponse {
   subscription_routes: string[];
   subscription_prices: Record<string, number>;
   subscription_price_history: Record<string, { until: number; usd: number }[]>;
-  ended_subscriptions: Record<string, { since?: number }>;
+  ended_subscriptions: Record<string, { since?: number | null }>;
   claude_accounts: ClaudeAccount[];
   claude_account_names: Record<string, string>;
   antigravity_accounts?: ClaudeAccount[];
@@ -703,6 +760,7 @@ export interface SystemDiagnosticsResponse {
     request_id: number;
     completed_id: number;
     pending_targets: string[] | null;
+    follow_up: RefreshFollowUp | null;
   };
   available_targets: string[];
 }
@@ -738,7 +796,7 @@ export interface SimulatorResponse {
     ratio: number | null;
     verdict: 'subscription_cheaper' | 'api_cheaper' | 'equal' | 'insufficient_data';
   };
-  ended_routes_excluded?: string[];
+  ended_routes_excluded: string[];
   by_route: {
     route: string;
     ended?: boolean;

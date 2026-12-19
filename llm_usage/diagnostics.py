@@ -76,6 +76,7 @@ def system_diagnostics(store: Any) -> dict[str, Any]:
             request_id=store.state(c, 'refresh_request_id', 0),
             completed_id=store.state(c, 'refresh_completed_id', 0),
             pending_targets=store.state(c, 'refresh_targets'),
+            follow_up=store.state(c, 'refresh_follow_up'),
         )
         manual_backup_at = store.state(c, 'manual_backup_at', 0)
 

@@ -1,13 +1,15 @@
 """API contract synchronization and Phase 1 bug-fix regression tests."""
 
-import ast
+from functools import cache
+import math
 import json
 from pathlib import Path
 import re
 import socket
 import tempfile
 import time
-from types import SimpleNamespace
+from types import SimpleNamespace, UnionType
+from typing import Any, Literal, get_args, get_origin, get_type_hints, is_typeddict
 import unittest
 from unittest.mock import patch
 import urllib.request
@@ -17,88 +19,167 @@ from llm_usage.store import Store
 from llm_usage.webapp import create_app
 
 
-def _extract_ts_top_level_fields(ts_text: str) -> dict[str, set[str]]:
-    out: dict[str, set[str]] = {}
-    for match in re.finditer(r'export interface (\w+)\s*\{', ts_text):
-        name = match.group(1)
-        pos = match.end()
+def _ts_interfaces(text):
+    """Top-level interface fields and optionality. Real samples are also compiled by browser CI."""
+    result = {}
+    for match in re.finditer(r'export interface (\w+)(?: extends (\w+))?\s*\{', text):
+        name, parent = match.groups()
+        fields = dict(result.get(parent, {}))
         depth = 1
-        chars: list[str] = []
-        while pos < len(ts_text) and depth > 0:
-            ch = ts_text[pos]
-            if ch == '{':
-                depth += 1
-            elif ch == '}':
-                depth -= 1
-                if depth == 0:
-                    break
+        for line in text[match.end() :].splitlines():
             if depth == 1:
-                chars.append(ch)
-            pos += 1
-        body = ''.join(chars)
-        out[name] = set(re.findall(r'^\s*([A-Za-z0-9_]+)\??:', body, re.M))
-    return out
+                field = re.match(r'\s*(\w+)(\??):', line)
+                if field:
+                    fields[field[1]] = not bool(field[2])
+            depth += line.count('{') - line.count('}')
+            if not depth:
+                break
+        result[name] = fields
+    return result
 
 
-def _extract_py_typeddict_fields(py_text: str) -> dict[str, set[str]]:
-    tree = ast.parse(py_text)
-    out: dict[str, set[str]] = {}
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef):
-            out[node.name] = {
-                item.target.id
-                for item in node.body
-                if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
-            }
-    return out
+@cache
+def _fields(contract):
+    return get_type_hints(contract)
+
+
+def assert_contract(value, contract, path='response'):
+    """Validate the JSON wire shape without relying on Python's bool-is-int rule."""
+    if contract is Any:
+        return
+    origin = get_origin(contract)
+    args = get_args(contract)
+    if is_typeddict(contract) and isinstance(value, dict):
+        fields = _fields(contract)
+        missing = contract.__required_keys__ - value.keys()
+        extra = value.keys() - fields.keys()
+        if missing or extra:
+            raise AssertionError(f'{path} missing {sorted(missing)}, undeclared {sorted(extra)}')
+        for k, v in value.items():
+            assert_contract(v, fields[k], f'{path}.{k}')
+        return
+    if origin is list and isinstance(value, list):
+        for i, v in enumerate(value):
+            assert_contract(v, args[0], f'{path}[{i}]')
+        return
+    if origin is dict and isinstance(value, dict):
+        for k, v in value.items():
+            assert_contract(k, args[0], path)
+            assert_contract(v, args[1], f'{path}.{k}')
+        return
+    if origin is UnionType:
+        for option in args:
+            try:
+                assert_contract(value, option, path)
+                return
+            except AssertionError:
+                continue
+    elif origin is Literal and value in args:
+        return
+    elif contract is float and type(value) in (int, float) and math.isfinite(value):
+        return
+    elif contract in (type(None), int, str, bool) and type(value) is contract:
+        return
+    raise AssertionError(f'{path} expected {contract}, received {type(value).__name__}')
+
+
+ENDPOINTS = {
+    '/api/limits': api_types.LimitsResponse,
+    '/api/overview': api_types.OverviewResponse,
+    '/api/usage?period=7d': api_types.UsageResponse,
+    '/api/reports': api_types.ReportsResponse,
+    '/api/collection': api_types.CollectionStatusResponse,
+    '/api/diagnostics/system': api_types.SystemDiagnosticsResponse,
+}
 
 
 class ApiContractTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root / 'usage.db')
+        origin = 'https://pc.example.ts.net:9444'
+        app = create_app(
+            dict(
+                database=self.store.path,
+                config_file=str(self.root / 'config.json'),
+                origin=origin,
+                secret_key='contract-secret',
+                allowed_logins=['owner'],
+            )
+        )
+        self.client = app.test_client()
+        self.kw = dict(
+            base_url=origin,
+            headers={'Tailscale-User-Login': 'owner'},
+            environ_overrides={'REMOTE_ADDR': '', 'gunicorn.socket': SimpleNamespace(family=socket.AF_UNIX)},
+        )
+
+    def get(self, url):
+        res = self.client.get(url, **self.kw)
+        self.assertEqual(res.status_code, 200, url)
+        return res.get_json()
+
     def test_api_types_and_frontend_types_have_zero_drift(self):
         root = Path(__file__).resolve().parents[1]
-        py_fields = _extract_py_typeddict_fields((root / 'llm_usage/api_types.py').read_text(encoding='utf-8'))
-        ts_fields = _extract_ts_top_level_fields((root / 'frontend/src/lib/types.ts').read_text(encoding='utf-8'))
-        shared = sorted(set(py_fields) & set(ts_fields))
-        self.assertGreaterEqual(len(shared), 10)
-        for name in shared:
-            self.assertEqual(py_fields[name], ts_fields[name], f'Contract drift in {name}')
+        ts = _ts_interfaces((root / 'frontend/src/lib/types.ts').read_text(encoding='utf-8'))
+        shared = {k: v for k, v in vars(api_types).items() if is_typeddict(v) and k in ts}
+        for response in (*ENDPOINTS.values(), api_types.SimulatorResponse):
+            self.assertIn(response.__name__, shared)
+        for name, contract in shared.items():
+            self.assertEqual(set(_fields(contract)), set(ts[name]), name)
+            self.assertEqual(contract.__required_keys__, {k for k, required in ts[name].items() if required}, name)
 
     def test_live_flask_endpoints_conform_to_api_types_keys(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            store = Store(root / 'usage.db')
-            origin = 'https://pc.example.ts.net:9444'
-            app = create_app(
-                dict(
-                    database=store.path,
-                    config_file=str(root / 'config.json'),
-                    origin=origin,
-                    secret_key='contract-secret',
-                    allowed_logins=['owner'],
-                )
+        for url, contract in ENDPOINTS.items():
+            with self.subTest(url=url):
+                assert_contract(self.get(url), contract, url)
+
+    def test_each_required_field_is_checked_for_presence_and_type(self):
+        for url, contract in ENDPOINTS.items():
+            body = self.get(url)
+            assert_contract(body, contract, url)
+            for field in sorted(contract.__required_keys__):
+                with self.subTest(url=url, field=field):
+                    with self.assertRaises(AssertionError):
+                        assert_contract({k: v for k, v in body.items() if k != field}, contract)
+                    with self.assertRaises(AssertionError):
+                        assert_contract({**body, field: True}, contract)
+
+    def test_populated_contracts_and_section_specific_shapes(self):
+        now = time.time()
+        with self.store.connect() as c:
+            self.store.event(
+                c, 'one', now - 1, 'OpenAI', 'codex', 'gpt-test', dict(output=12), session='sample', project='test'
             )
-            client = app.test_client()
-            kw = dict(
-                base_url=origin,
-                headers={'Tailscale-User-Login': 'owner'},
-                environ_overrides={'REMOTE_ADDR': '', 'gunicorn.socket': SimpleNamespace(family=socket.AF_UNIX)},
-            )
-            checks = [
-                ('/api/limits', api_types.LimitsResponse),
-                ('/api/overview', api_types.OverviewResponse),
-                ('/api/usage?period=7d', api_types.UsageResponse),
-                ('/api/reports', api_types.ReportsResponse),
-                ('/api/collection', api_types.CollectionStatusResponse),
-                ('/api/diagnostics/system', api_types.SystemDiagnosticsResponse),
-            ]
-            for url, contract in checks:
-                res = client.get(url, **kw)
-                self.assertEqual(res.status_code, 200, url)
-                body = res.get_json()
-                self.assertIsInstance(body, dict, url)
-                defined = set(contract.__annotations__)
-                # Every key declared in api_types is kept accurate against live payloads
-                self.assertTrue(defined & set(body), f'{url} has no overlap with {contract.__name__}')
+            self.store.limit(c, 'codex', 'weekly', 42, now + 3600, now - 60, 'codex')
+            self.store.source(c, 'codex', 'ok', 'fixture', now - 60)
+            self.store.save_state(c, 'last_local', now - 60)
+        for url, contract in ENDPOINTS.items():
+            with self.subTest(url=url):
+                assert_contract(self.get(url), contract, url)
+        for section, contract in [
+            ('all', api_types.UsageResponse),
+            ('core', api_types.UsageCoreResponse),
+            ('insights', api_types.UsageInsightsResponse),
+        ]:
+            url = f'/api/usage?period=1h&compare=previous&sections={section}'
+            body = self.get(url)
+            assert_contract(body, contract, url)
+            self.assertEqual('rows' in body, section != 'insights')
+            self.assertEqual('calendar' in body, section != 'core')
+        data = self.get('/api/usage')
+        for parent, key, bad in [
+            (data['totals'], 'requests', False),
+            (data['rows'][0], 'output', '12'),
+            (data['cost'], 'period', float('nan')),
+            (data['series'][0], 'values', []),
+        ]:
+            with self.subTest(key=key), patch.dict(parent, {key: bad}), self.assertRaises(AssertionError):
+                assert_contract(data, api_types.UsageResponse)
+        with self.assertRaises(AssertionError):
+            assert_contract({**data, 'extra': 1}, api_types.UsageResponse)
 
 
 class Phase1RegressionTests(unittest.TestCase):

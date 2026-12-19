@@ -4,6 +4,7 @@ import { compact, fmt, pctChange, percent, priorChange, ROUTE_NAMES, total, usd 
 import type { ReportsResponse } from '../../lib/types';
 import { factText } from '../overview/factText';
 import { weeklyToMarkdown } from './markdown';
+import { weeklyTotals } from './weeklyTotals';
 import { QuotaUseTable } from './QuotaUseTable';
 
 export function WeeklyReportsSection({
@@ -16,27 +17,18 @@ export function WeeklyReportsSection({
   onCopy: (key: string, text: string) => void;
 }) {
   const tw = reports.this_week;
+  const current = tw && weeklyTotals(tw);
   const twPriorText = tw?.prior
-    ? priorChange(tw.prior, '7d', tw.prior.current_tokens ?? tw.tokens, tw.prior.tokens ?? total(tw.prior), '지난주')
+    ? priorChange(tw.prior, '7d', tw.prior.current_tokens ?? current?.tokens, tw.prior.tokens ?? total(tw.prior), '지난주')
     : '';
 
-  const trendItems = [
-    ...(tw
-      ? [
-          {
-            label: `${tw.start.slice(5)}~`,
-            tokens: tw.totals?.tokens ?? tw.tokens ?? 0,
-            cost: tw.totals?.cost ?? tw.cost ?? null,
-            current: true,
-          },
-        ]
-      : []),
-    ...reports.reports.slice(0, 8).map((r) => ({
-      label: r.start.slice(5),
-      tokens: r.totals?.tokens ?? r.tokens ?? 0,
-      cost: r.totals?.cost ?? r.cost ?? null,
-    })),
-  ];
+  const trendItems = [tw, ...reports.reports.slice(0, 8)].flatMap((report, index) => {
+    if (!report) return [];
+    const { tokens, cost } = weeklyTotals(report);
+    if (tokens == null) return [];
+    const label = report.start.slice(5) + (index === 0 ? '~' : '');
+    return [{ label, tokens, cost: cost ?? null, current: index === 0 }];
+  });
 
   return (
     <section className="space-y-3">
@@ -74,20 +66,20 @@ export function WeeklyReportsSection({
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="card-subtle p-3">
               <div className="text-[11px] text-[var(--muted)]">총 토큰</div>
-              <div className="mt-0.5 text-[16px] font-semibold tabular">{compact(tw.totals?.tokens ?? tw.tokens)}</div>
+              <div className="mt-0.5 text-[16px] font-semibold tabular">{current?.tokens == null ? '—' : compact(current.tokens)}</div>
             </div>
             <div className="card-subtle p-3">
               <div className="text-[11px] text-[var(--muted)]">요청 수</div>
-              <div className="mt-0.5 text-[16px] font-semibold tabular">{fmt(tw.totals?.requests ?? tw.requests)}</div>
+              <div className="mt-0.5 text-[16px] font-semibold tabular">{current?.requests == null ? '—' : fmt(current.requests)}</div>
             </div>
             <div className="card-subtle p-3">
               <div className="text-[11px] text-[var(--muted)]">정가 환산</div>
-              <div className="mt-0.5 text-[16px] font-semibold tabular">{usd(tw.totals?.cost ?? tw.cost)}</div>
+              <div className="mt-0.5 text-[16px] font-semibold tabular">{usd(current?.cost)}</div>
             </div>
             <div className="card-subtle p-3">
               <div className="text-[11px] text-[var(--muted)]">캐시 적중률</div>
               <div className="mt-0.5 text-[16px] font-semibold tabular">
-                {percent(tw.totals?.cache_share ?? tw.cache_share)}
+                {percent(current?.cache_share)}
               </div>
             </div>
           </div>
@@ -119,6 +111,7 @@ export function WeeklyReportsSection({
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {reports.reports.map((rep) => {
             const key = `week-${rep.start}`;
+            const totals = weeklyTotals(rep);
             return (
               <article key={rep.start} className="card p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
@@ -141,11 +134,11 @@ export function WeeklyReportsSection({
                 </div>
 
                 <div className="flex flex-wrap gap-4 text-[12px] text-[var(--text-secondary)] tabular">
-                  <span>토큰 <strong className="text-[var(--text)]">{compact(rep.totals?.tokens)}</strong></span>
-                  <span>요청 <strong className="text-[var(--text)]">{fmt(rep.totals?.requests)}</strong></span>
-                  <span>정가 <strong className="text-[var(--text)]">{usd(rep.totals?.cost)}</strong></span>
-                  {rep.totals?.cache_share != null && (
-                    <span>캐시 <strong className="text-[var(--text)]">{percent(rep.totals.cache_share)}</strong></span>
+                  <span>토큰 <strong className="text-[var(--text)]">{totals.tokens == null ? '—' : compact(totals.tokens)}</strong></span>
+                  <span>요청 <strong className="text-[var(--text)]">{totals.requests == null ? '—' : fmt(totals.requests)}</strong></span>
+                  <span>정가 <strong className="text-[var(--text)]">{usd(totals.cost)}</strong></span>
+                  {totals.cache_share != null && (
+                    <span>캐시 <strong className="text-[var(--text)]">{percent(totals.cache_share)}</strong></span>
                   )}
                 </div>
 

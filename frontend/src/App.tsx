@@ -162,7 +162,7 @@ export function App() {
         {notice && (
           <div
             role="status"
-            className="mb-4 rounded-lg border border-[var(--ok)]/40 bg-[var(--ok-soft)] px-4 py-2 text-[12px] text-[var(--ok)]"
+            className="mb-4 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-4 py-2 text-[12px] text-[var(--text)]"
           >
             {notice}
           </div>
