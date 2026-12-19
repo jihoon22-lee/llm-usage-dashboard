@@ -97,6 +97,45 @@ def check_refresh_outcome(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
 
+def check_evidence(page):
+    with page.expect_response('**/api/usage?period=7d*') as served:
+        page.goto(URL + '?view=usage&period=7d&cumulative=1')
+    data = served.value.json()
+    base = data['evidence']['recorded_tokens']
+    added = data['reconciliation']['supplemental_tokens']
+    assert base + added == data['totals']['total_tokens']
+    disclosure = page.get_by_role('button', name='데이터 근거 확인')
+    disclosure.focus()
+    page.keyboard.press('Enter')
+    panel = page.get_by_role('region', name='데이터 근거')
+    expect(panel).to_be_visible()
+    expect(panel).to_contain_text(f'상세 기록 {base:,} + 제공사 보완 {added:,} = {base + added:,} 토큰')
+    expect(panel).to_contain_text('마지막 누계')
+    expect(panel).to_contain_text(f"차트 미배분{data['reconciliation']['unallocated_tokens']:,}")
+    expect(panel).to_contain_text(f"미산정 합계{data['totals']['unpriced']:,}")
+    expect(panel.get_by_role('alert')).to_have_count(0)
+    for private in ('fixture-session', 'fixture-codex-acct', 'fixture-project'):
+        expect(panel).not_to_contain_text(private)
+    for title in ('캐시 절감 · 적중률', '정가 환산 비용', '요청 수'):
+        button = page.locator('#cards').get_by_role('button', name=title)
+        button.focus()
+        page.keyboard.press('Space')
+        expect(panel.get_by_role('heading', name=title + ' 계산 근거')).to_be_visible()
+        expect(button).to_have_attribute('aria-expanded', 'true')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    panel.get_by_role('button', name='진단 열기').focus()
+    page.keyboard.press('Escape')
+    expect(panel).not_to_be_visible()
+    expect(button).to_be_focused()
+    disclosure.click()
+    panel.get_by_role('button', name='모델 단가 보기').click()
+    dialog = page.locator('#settings-dialog')
+    expect(dialog.get_by_placeholder('모델명', exact=True)).to_be_visible()
+    dialog.get_by_role('button', name='닫기').click()
+    panel.get_by_role('button', name='진단 열기').click()
+    expect(page.locator('#view-status')).to_be_visible()
+
+
 with sync_playwright() as p:
     browser = p.chromium.launch()
     for viewport in ({'width': 1440, 'height': 900}, {'width': 390, 'height': 844}):
@@ -128,6 +167,7 @@ with sync_playwright() as p:
 
         check_usage_recovery(page)
         check_refresh_outcome(page)
+        check_evidence(page)
         assert not errors, errors
         page.close()
     browser.close()

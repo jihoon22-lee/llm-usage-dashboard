@@ -79,6 +79,7 @@ describe('Model trend details', () => {
       { ...first, model: 'beta', requests: 10, total_tokens: 150, est_cost: 1.8 },
     ];
     usage.totals.recorded_tokens = 250;
+    usage.evidence.recorded_tokens = 250;
     usage.reconciliation = { overlapping_intervals: [{ tokens: 75 }], origin_tokens: { custom_origin: 250 } };
     usage.compare!.unallocated_tokens = 25;
     usage.cost.by_type = { custom_fee: 1.8 };

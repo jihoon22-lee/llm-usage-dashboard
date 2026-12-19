@@ -98,6 +98,62 @@ class UsageConsistencyTests(unittest.TestCase):
             self.assertEqual(last['m']['supplemental_tokens'], 70)
             self.assertEqual(last['m']['output'], 150)
             self.assertEqual(last['m']['total_tokens'], 150)
+            evidence = data['evidence']
+            self.assertEqual(evidence['recorded_tokens'], 330)
+            self.assertEqual(sum(evidence['unpriced_records'].values()) + 70, expected)
+
+    def test_evidence_separates_missing_price_reasons_and_preserves_the_raw_cache_rate(self):
+        with self.store.connect() as c:
+            for name, tokens in [('unknown', 2), ('codex-auto-review', 3), ('no-price', 5), ('hidden', 7)]:
+                self.event(c, name, tokens, model=name)
+            self.store.event(
+                c,
+                'test-only-session-id',
+                NOW - 30,
+                'Anthropic',
+                'claude-code',
+                'm',
+                dict(uncached_input=20, cached_input=30, cache_creation=10, output=5, reasoning=2),
+                session='test-only-session-id',
+                project='private-name',
+            )
+            rec.link(c, 'test-only-key', 'test-only-session-id', 'local')
+            rec.snapshot(
+                self.store,
+                c,
+                source='claude-cloud',
+                scope_id='test-only-key',
+                route='claude-code',
+                provider='Anthropic',
+                model='m',
+                session='test-only-session-id',
+                project='private-name',
+                start=NOW - 60,
+                end=NOW,
+                tokens=105,
+                parts=dict(uncached_input=20, cached_input=70, cache_creation=10, output=5),
+            )
+        prices = {'m': dict(input=0, output=0), 'hidden': None}
+        for section in ('core', 'all', 'all'):
+            data = self.store.usage(period='today', now=NOW, pricing=prices, sections=section)
+            self.assertEqual(
+                data['evidence'],
+                dict(
+                    recorded_tokens=82,
+                    cached_input=30,
+                    cache_denominator=60,
+                    unpriced_records=dict(hidden=7, unknown_model=2, no_public_price=3, missing_rate=5),
+                ),
+            )
+            self.assertEqual(data['totals']['cached_input'], 70)
+            self.assertEqual(data['totals']['unpriced'], 57)
+            self.assertEqual(data['cost']['period'], 0)
+            if section == 'all':
+                self.assertEqual(data['insights']['cache']['rate'], 50)
+        self.assertNotIn('evidence', self.store.usage(period='today', now=NOW, pricing=prices, sections='insights'))
+        filtered = self.store.usage(period='today', now=NOW, pricing=prices, scope='model:hidden')
+        self.assertEqual(filtered['evidence']['recorded_tokens'], 7)
+        self.assertEqual(sum(filtered['evidence']['unpriced_records'].values()), 7)
 
     def test_scope_preserves_supplemented_sessions_and_conflicts(self):
         with self.store.connect() as c:

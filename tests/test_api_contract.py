@@ -173,6 +173,7 @@ class ApiContractTests(unittest.TestCase):
         for parent, key, bad in [
             (data['totals'], 'requests', False),
             (data['rows'][0], 'output', '12'),
+            (data['evidence']['unpriced_records'], 'missing_rate', False),
             (data['cost'], 'period', float('nan')),
             (data['series'][0], 'values', []),
         ]:

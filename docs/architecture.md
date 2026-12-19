@@ -22,6 +22,8 @@ flowchart LR
 - **저장** — SQLite 스키마는 `PRAGMA user_version` 순서로 갱신합니다. 스키마 7은 프로젝트별 기간 조회에 `events(project, ts)` 인덱스를 사용합니다.
 - **화면** — Flask가 React 빌드 결과를 제공합니다. 해시가 붙은 정적 파일은 브라우저에 1년간 캐시하고 API 응답은 `no-store`로 보냅니다. 응답 압축은 클라이언트 지원에 따라 zstd, gzip 순으로 선택합니다.
 
+사용량의 [데이터 근거 확인](usage.md#데이터-근거-확인)은 같은 API 응답의 `evidence`, `totals`, `series`, `reconciliation`, `sources`를 사용합니다. 추가 제공사 조회 없이 상세 기록과 보완량, 차트와 기간 총계, 미산정 사유별 합계를 대조합니다. 마지막 원본 대조 상태와 시각은 해당 응답을 만들 때의 전체 이력 진단 결과입니다.
+
 `/api/collection`과 `/api/diagnostics/system`의 갱신 정보에서 `completed_id`는 기본 처리를 마친 요청을 가리킵니다. `follow_up`은 해당 요청의 ID, 상태, 시작·종료 시각입니다. 로컬 처리만 한 경우에는 `null`입니다. 클라우드·스레드 등 후속 조회는 대기·실행 중(`pending`), 종료(`completed`), 일부 확인 필요(`partial`), 실패(`failed`), 수집기 재시작으로 중단(`interrupted`)을 구분합니다. 조회 종료 표시는 모든 제공사에서 새 값을 받았다는 보장이 없습니다. 실제 수신 결과는 수집원별 상태와 관측 시각에서 확인합니다.
 
 ### 요청과 합계

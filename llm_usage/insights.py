@@ -5,6 +5,7 @@ from typing import Any
 from datetime import datetime
 from itertools import pairwise
 
+from .api_types import UsageEvidence, UnpricedRecords
 from .store import KST, TOKENS
 
 
@@ -15,9 +16,39 @@ def token_total(values: Any) -> Any:
     return values.get('total_tokens', sum(values.get(key, 0) for key in TOKENS if key != 'reasoning'))
 
 
+def _cache_denominator(values: Any) -> int:
+    return sum(values.get(key, 0) for key in ('uncached_input', 'cached_input', 'cache_creation'))
+
+
 def cache_rate(values: Any) -> Any:
-    denominator = sum(values.get(key, 0) for key in ('uncached_input', 'cached_input', 'cache_creation'))
+    denominator = _cache_denominator(values)
     return 100 * values.get('cached_input', 0) / denominator if denominator else None
+
+
+def usage_evidence(totals: Any, rows: Any, pricing: Any) -> UsageEvidence:
+    """Explain the raw ledger before supplemental counters change totals or token splits."""
+    from .pricing import NO_PUBLIC_PRICE, hidden
+
+    gaps = UnpricedRecords(hidden=0, unknown_model=0, no_public_price=0, missing_rate=0)
+    for row in rows:
+        amount = row['unpriced']
+        if not amount:
+            continue
+        model = row['model']
+        if hidden(model, pricing):
+            gaps['hidden'] += amount
+        elif model == 'unknown':
+            gaps['unknown_model'] += amount
+        elif model in NO_PUBLIC_PRICE:
+            gaps['no_public_price'] += amount
+        else:
+            gaps['missing_rate'] += amount
+    return UsageEvidence(
+        recorded_tokens=token_total(totals),
+        cached_input=totals['cached_input'],
+        cache_denominator=_cache_denominator(totals),
+        unpriced_records=gaps,
+    )
 
 
 def usage_insights(c: Any, totals: Any, rows: Any, buckets: Any) -> dict[str, Any]:

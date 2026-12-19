@@ -158,6 +158,20 @@ class UsageCost(TypedDict):
     by_type: dict[str, float] | None
 
 
+class UnpricedRecords(TypedDict):
+    hidden: int
+    unknown_model: int
+    no_public_price: int
+    missing_rate: int
+
+
+class UsageEvidence(TypedDict):
+    recorded_tokens: int
+    cached_input: int
+    cache_denominator: int
+    unpriced_records: UnpricedRecords
+
+
 class UsageShared(TypedDict):
     period: str
     start: str
@@ -174,6 +188,7 @@ class UsageShared(TypedDict):
 
 
 class UsageCoreResponse(UsageShared):
+    evidence: UsageEvidence
     first_record: float | None
     scope_options: dict[str, list[str]]
     rows: list[UsageRow]
