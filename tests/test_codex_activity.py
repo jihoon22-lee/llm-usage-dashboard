@@ -169,6 +169,109 @@ class ActivityTests(unittest.TestCase):
                 activity.record_consumption(c, self.account, payload, [SID], NOW)
         return key
 
+    def test_malformed_optional_task_fields_cannot_discard_a_valid_identity(self):
+        for value in ('badZ', '2026-10-24', 10**400, True):
+            with self.subTest(timestamp=value):
+                self.assertIsNone(activity.timestamp(value))
+        self.assertEqual(activity.timestamp('2026-10-24T12:00:00+09:00'), NOW)
+        self.assertIsNone(activity.decimal('1e999999999999999999999999999999'))
+        self.assertEqual(activity.execution_state([]), 'unknown')
+        clean = activity.task_metadata(
+            dict(id='task_1', url='https://[', pull_requests=[None, {'pull_request': None}, {'url': 'https://['}]),
+            'new_kind',
+        )
+        self.assertEqual((clean['prs'], clean['url'], clean['kind']), ([], None, 'unknown'))
+
+    def test_older_or_sparse_task_metadata_preserves_the_review_kind_and_source_link(self):
+        item = task()
+        item['url'] = 'https://chatgpt.com/codex/tasks/' + item['id']
+        item['task_status_display']['initial_intent'] = 'security_cr'
+        with self.store.connect() as c:
+            key = activity.record_task(c, self.account, item, NOW)
+            sparse = dict(id=item['id'], updated_at=NOW)
+            activity.record_task(c, self.account, sparse, NOW + 1, 'archived')
+            activity.record_task(c, self.account, task(), NOW + 2)
+            activity.record_task(c, self.account, dict(id='task_new'), NOW, 'all')
+            row = c.execute('SELECT * FROM codex_activity_tasks WHERE id=?', (key,)).fetchone()
+            self.assertEqual((row['kind'], row['url'], row['checked']), ('security_review', item['url'], NOW + 1))
+            self.assertEqual(json.loads(row['prs'])[0]['number'], 12)
+            self.assertNotIn(SECRET, str(dict(row)))
+
+    def test_detail_thread_reconciliation_replaces_a_placeholder_and_deduplicates_worklog_threads(self):
+        item = task()
+        with self.store.connect() as c:
+            key = activity.record_task(c, self.account, item, NOW)
+            turn = dict(id='turn_1')
+            data = dict(current_assistant_turn=turn)
+            self.assertEqual(activity.record_detail(c, key, data, NOW), 1)
+            turn.update(
+                thread_id=SID,
+                thread_events={
+                    'events': [
+                        None,
+                        {'params': 'not-a-dict'},
+                        {'method': 'thread/started', 'params': {'thread': {}}},
+                        {'method': 'thread/started', 'params': {'thread': {'id': CHILD, 'forkedFromId': SID}}},
+                    ]
+                },
+                worklog={'messages': [{'metadata': {'thread_id': SID}, 'content': SECRET}]},
+            )
+            self.assertEqual(activity.record_detail(c, key, data, NOW + 1), 2)
+            self.assertEqual(
+                dict(c.execute('SELECT thread_id,parent_thread FROM codex_activity_runs')), {SID: None, CHILD: SID}
+            )
+
+    def test_invalid_detail_cannot_leave_partial_turns_in_the_database(self):
+        item = task()
+        with self.store.connect() as c:
+            key = activity.record_task(c, self.account, item, NOW)
+        turn = dict(id='turn_1')
+        for expected, identifier, data in (
+            ('unknown task', 'missing', dict(current_assistant_turn=turn)),
+            ('identity mismatch', key, dict(task=task(2), current_assistant_turn=turn)),
+            ('outdated', key, dict(task={**item, 'updated_at': NOW - 1000}, current_assistant_turn=turn)),
+            ('missing turn', key, dict(current_assistant_turn={})),
+            ('thread events', key, dict(current_assistant_turn={**turn, 'thread_events': {'events': 1}})),
+            (
+                'too many',
+                key,
+                dict(current_assistant_turn={**turn, 'child_turns': [dict(id=f'child-{n}') for n in range(200)]}),
+            ),
+        ):
+            with self.subTest(reason=expected), self.assertRaisesRegex(ValueError, expected), self.store.connect() as c:
+                activity.record_detail(c, identifier, data, NOW)
+        with self.store.connect() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM codex_activity_runs').fetchone()[0], 0)
+
+    def test_rejected_consumption_rows_rollback_the_whole_batch(self):
+        row = usage()['threads'][0]
+        for payload in (
+            {},
+            {'threads': [row, row]},
+            {'threads': [dict(thread_id=CHILD)]},
+            {'threads': [dict(thread_id=[])]},
+            {'threads': [{**row, 'groups': {}}]},
+            {'threads': [{**row, 'groups': [None]}]},
+        ):
+            with self.subTest(payload=payload), self.assertRaises(ValueError), self.store.connect() as c:
+                activity.record_consumption(c, self.account, payload, [SID], NOW)
+        with self.store.connect() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM codex_thread_consumption').fetchone()[0], 0)
+
+    def test_invalid_day_rejects_the_batch_but_bad_breakdown_rows_are_counted(self):
+        data = daily()
+        row = data['data'][0]
+        for batch in ({}, [None], [{'date': 'October'}], [row, row], [{**row, 'models': 1}]):
+            with self.subTest(batch=batch), self.assertRaises(ValueError), self.store.connect() as c:
+                activity.record_daily(c, self.account, {**data, 'data': batch}, NOW)
+        with self.store.connect() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM codex_daily_consumption').fetchone()[0], 0)
+            row['attribution'] += [None, dict(value='?')]
+            self.assertEqual(activity.record_daily(c, self.account, data, NOW), (1, 0, 2))
+            stored = json.loads(c.execute('SELECT payload FROM codex_daily_consumption').fetchone()[0])
+            self.assertEqual(stored['totals']['attribution'], '2')
+            self.assertEqual(stored['invalid_rows'], 2)
+
     def test_activity_does_not_change_any_token_ledger_or_totals(self):
         with self.store.connect() as c:
             before = {

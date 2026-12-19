@@ -5,7 +5,6 @@ survive parsing. Task transcripts, PR bodies and credentials are never persisted
 """
 
 import json
-import math
 import re
 import time
 from datetime import date, datetime, timedelta, UTC
@@ -64,7 +63,7 @@ def timestamp(value):
             )
         except (ValueError, OverflowError, OSError):
             return None
-    return float(value) if type(value) in (float, int) and math.isfinite(value) and 0 < value < 253402300800 else None
+    return float(value) if type(value) in (float, int) and 0 < value < 253402300800 else None
 
 
 def decimal(value):
@@ -85,6 +84,8 @@ def decimal(value):
 
 
 def execution_state(value):
+    if not isinstance(value, str):
+        return 'unknown'
     value = {'in_progress': 'running', 'queued': 'pending', 'canceled': 'cancelled'}.get(value, value)
     return value if value in STATES else 'unknown'
 
@@ -316,7 +317,11 @@ def record_consumption(c, account, raw, requested, checked):
     found = set()
     as_of = timestamp(raw.get('data_as_of'))
     for item in raw['threads']:
-        if not isinstance(item, dict) or item.get('thread_id') not in requested:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get('thread_id'), str)
+            or item['thread_id'] not in requested
+        ):
             raise ValueError('unexpected thread identity')
         sid = item['thread_id']
         if sid in found:

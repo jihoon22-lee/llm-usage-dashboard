@@ -17,6 +17,8 @@ from llm_usage.resources import (
     claude_balance,
     claude_cloud_credits,
     claude_resets,
+    claude_spend,
+    codex_resources,
     observe_account,
     save_auto,
     write_manual,
@@ -68,6 +70,143 @@ class ResourcesPlanningTests(unittest.TestCase):
 
     def item(self, pool):
         return next(r for r in self.store.limits(self.now)['resources']['items'] if r['pool_key'] == pool)
+
+    def test_stale_expiry_and_bad_reset_details_never_become_available(self):
+        with self.store.connect() as c:
+            owner = observe_account(c, 'codex', 'A', self.now)
+            self.assertEqual(observe_account(c, 'codex', 'B', self.now + 600), owner)
+            save_auto(
+                c,
+                'codex',
+                'partial',
+                'usage_credit',
+                self.now,
+                dict(amount=4, unit='credit', scope='subscription', expires=self.now - 1, expiry_is_partial=True),
+                'codex',
+            )
+            codex_resources(c, {'rateLimitResetCredits': {'availableCount': 1, 'credits': [None]}}, self.now)
+            self.assertEqual(claude_resets(c, {'cedar_ember': {'eligible': 1}}, self.now), 0)
+            self.assertEqual(
+                claude_resets(
+                    c,
+                    {
+                        'cedar_ember': {
+                            'eligible': True,
+                            'grants': [
+                                {'resets_left': 3},
+                                {'resets_left': -1},
+                            ],
+                        }
+                    },
+                    self.now + 1,
+                ),
+                1,
+            )
+        self.assertEqual(self.item('partial')['status'], 'stale')
+        resets = {r['route']: r for r in self.store.limits(self.now)['resources']['items'] if r['kind'] == 'reset'}
+        self.assertIsNone(resets['claude-code']['amount'])
+        self.assertEqual(resets['claude-code']['status'], 'unavailable')
+        self.assertEqual(resets['codex']['amount'], 1)
+        self.assertFalse(resets['codex']['details_known'])
+
+    def test_malformed_optional_fields_do_not_prevent_independent_balances(self):
+        with self.store.connect() as c:
+            claude_spend(
+                c,
+                dict(
+                    extra_usage='missing',
+                    spend={
+                        'used': {'amount_minor': 100, 'currency': 'USD', 'exponent': 2},
+                        'limit': {'amount_minor': 500, 'currency': 'EUR', 'exponent': 2},
+                        'balance': {'amount_minor': 1200, 'currency': 'USD', 'exponent': 2},
+                    },
+                ),
+                self.now,
+            )
+            self.assertEqual(claude_resets(c, {'cedar_ember': {'eligible': True, 'grants': 1}}, self.now), 1)
+            codex_resources(
+                c,
+                {
+                    'rateLimitsByLimitId': {'codex': 'invalid'},
+                    'rateLimitResetCredits': {'availableCount': 1, 'credits': 1},
+                },
+                self.now,
+            )
+        self.assertEqual(self.item('prepaid-credits')['amount'], 12)
+        self.assertIsNone(self.item('spending-allowance')['amount'])
+        with self.store.connect() as c:
+            self.assertEqual(claude_balance(c, dict(amount='unknown'), self.now + 1), 0)
+        self.assertEqual(self.item('prepaid-credits')['amount'], 12)
+        self.assertEqual(self.item('prepaid-credits')['status'], 'unavailable')
+
+    def test_incomplete_spending_history_suppresses_rate_without_breaking_quota_view(self):
+        with self.store.connect() as c:
+            for i, spent in enumerate((1, None, 3)):
+                save_auto(
+                    c,
+                    'claude-code',
+                    'spending-allowance',
+                    'usage_credit',
+                    self.now - 1000 + i * 500,
+                    dict(amount=10, unit='USD', spent=spent, scope='subscription', period_reset=self.now + 1000),
+                    'claude-oauth',
+                )
+        self.assertIsNone(self.item('spending-allowance')['rate_per_hour'])
+        with self.store.connect() as c:
+            c.execute('UPDATE resource_history SET spent=2 WHERE spent IS NULL')
+        self.assertAlmostEqual(self.item('spending-allowance')['rate_per_hour'], 7.2)
+        with self.store.connect() as c:
+            c.execute('UPDATE resource_history SET spent=4 WHERE spent=2')
+        self.assertIsNone(self.item('spending-allowance')['rate_per_hour'])
+        with self.store.connect() as c:
+            c.execute('DELETE FROM resource_history WHERE spent=4')
+        self.assertIsNone(self.item('spending-allowance')['rate_per_hour'])
+
+    def test_invalid_manual_edits_leave_no_record_or_link(self):
+        self.codex(self.now, credits=dict(balance='20', hasCredits=True))
+        target = self.item('workspace-credits')
+        changes = [
+            {'route': 'unsupported'},
+            {'unit': 'count'},
+            {'unit': 'points'},
+            {'label': ' '},
+            {'kind': 'reset', 'unit': 'count', 'scope': 'api'},
+            {'model': '?'},
+            {'spend_remaining': -1},
+            {'spend_remaining': 0, 'spend_unlimited': True},
+            {'linked_id': 'invalid'},
+            {'checked': []},
+            {'request_id': 'invalid'},
+            {'linked_id': '0' * 64},
+            {'linked_id': target['id'], 'scope': 'cloud'},
+        ]
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                write_manual(self.store, {**self.manual(), **change})
+        with self.assertRaises(ValueError):
+            write_manual(self.store, [])
+        self.assertFalse(any(r['origin'] == 'manual' for r in self.store.limits(self.now)['resources']['items']))
+
+    def test_manual_capacity_is_checked_after_replay_and_allows_existing_edits(self):
+        body = {**self.manual(), 'request_id': 'f' * 32}
+        first = write_manual(self.store, body)
+        with self.store.connect() as c:
+            c.executemany(
+                """INSERT INTO resource_items SELECT ?,route,account_key,pool_key,kind,origin,checked,revision,data
+                   FROM resource_items WHERE id=?""",
+                [(f'{i:032x}', first['id']) for i in range(99)],
+            )
+        with self.assertRaisesRegex(ValueError, '100'):
+            write_manual(self.store, self.manual())
+        self.assertTrue(write_manual(self.store, body)['replayed'])
+        changed = write_manual(self.store, {**body, 'revision': 1, 'amount': 50}, first['id'])
+        self.assertEqual(changed['revision'], 2)
+
+    def test_unparseable_spend_is_not_zero(self):
+        with self.store.connect() as c:
+            claude_spend(c, dict(spend={'used': {'amount_minor': 'bad', 'currency': 'USD', 'exponent': 2}}), self.now)
+        self.assertIsNone(self.item('spending-allowance')['spent'])
+        self.assertIsNone(self.item('spending-allowance')['amount'])
 
     def test_workspace_credits_are_not_duplicated_per_model(self):
         credits = dict(balance='12.50', hasCredits=True, unlimited=False)
