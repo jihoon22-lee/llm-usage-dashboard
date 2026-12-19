@@ -23,7 +23,7 @@ journalctl -u llm-usage.service -u llm-usage-collector.service --since '10 minut
 웹 stop/restart는 수집기에 전달됩니다. 수집기는 외부 종료 신호 후 재시작하지만 명시적인 systemctl stop 이후에는 시작하지 않습니다.
 
 멈춘 수집기는 systemd watchdog(30분)이 재시작합니다. 그 전에 watchdog 간격의 2/3 동안 응답이 없으면 한 번, 종료 신호를 받을 때 다시 모든 스레드의 Python 스택(파일·줄·함수, 값 없음)을 journal에 남기므로 멈춘 위치를 위 `journalctl`로 확인합니다. 실패 로그는 예외 종류에 HTTP 상태·원인·errno를 붙이며(`HTTPError 429`, `URLError(TimeoutError)`) 메시지와 주소는 남기지 않습니다.
-일일 원본 대조는 수집기와 별도 프로세스에서 실행하므로 끝나면 그 메모리를 돌려줍니다. 20분을 넘기면 중단해 `TimeoutError`로 기록하고 실패한 대조와 같이 1시간 뒤 다시 시도합니다. 그동안 수집기는 watchdog 응답과 heartbeat를 유지합니다.
+일일 원본 대조는 수집기와 별도 프로세스에서 실행하므로 끝나면 그 메모리를 돌려줍니다. 20분을 넘기면 중단해 `TimeoutError`로 기록하고 실패한 대조와 같이 1시간 뒤 다시 시도합니다. 일일 백업과 원본 대조는 하나씩 별도 작업으로 실행합니다. 그동안 수집기 본체는 상태줄·수동 요청을 확인하고 watchdog 응답과 heartbeat를 유지합니다. 원본 대조 결과 저장과 불일치한 시간별 집계의 재생성은 본체에서 수행합니다. 로컬 수집이나 제공사 응답 대기 자체가 길어지는 경우에는 화면 갱신이 늦어질 수 있습니다.
 수집기 유닛의 `MemoryHigh`는 768M입니다. DB를 읽은 페이지 캐시도 이 값에 포함되며, 넘으면 종료되지 않고 회수·감속됩니다(종료 기준은 `MemoryMax` 1024M). 배포기는 유닛을 바꾸지 않으므로 이전 설치는 한 번 `sudo .venv/bin/python packaging/system_update.py --owner "$USER"`로 적용합니다. 플래그 없이 실행하면 실행 위치(릴리스·checkout)는 그대로 두고 수집기 설정만 맞춘 뒤 재시작해 확인합니다.
 
 ## 릴리스 실행과 업데이트

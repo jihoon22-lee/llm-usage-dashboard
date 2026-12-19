@@ -108,7 +108,7 @@ def system_diagnostics(store: Any) -> dict[str, Any]:
 
 def trigger_manual_backup(store: Any) -> Any:
     """Run an immediate online SQLite backup with a 30s cooldown lock."""
-    from .backup import backup_now
+    from .backup import backup_now, save_result
 
     with _backup_lock:
         now = time.time()
@@ -119,6 +119,6 @@ def trigger_manual_backup(store: Any) -> Any:
                 return None, wait
         result = backup_now(store.path)
         with store.connect() as c:
-            store.save_state(c, 'backup', result)
+            save_result(store, c, result)
             store.save_state(c, 'manual_backup_at', time.time())
         return result, 0
