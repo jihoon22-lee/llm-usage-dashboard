@@ -4,7 +4,9 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from llm_usage import antigravity
 from llm_usage.antigravity import collect_database, collect_databases, message, repair_efforts, InvalidProtobuf
 from llm_usage.collect import model_provider
 from llm_usage.store import Store, stamp, DETAILS
@@ -96,6 +98,58 @@ class AntigravityHistoryTests(unittest.TestCase):
     def events(self):
         with self.store.connect() as c:
             return [dict(r) for r in c.execute("SELECT * FROM events WHERE route='antigravity' ORDER BY ts")]
+
+    def test_metadata_ignores_unneeded_fields_and_declines_unsupported_wire_types(self):
+        self.assertEqual(message(b'\x09' + b'a' * 8 + b'\x15' + b'b' * 4 + uint(3, 23), {3: 0}), {3: 23})
+        for payload in (None, 'text', b'\x0f'):
+            with self.subTest(payload=payload), self.assertRaises(InvalidProtobuf):
+                message(payload, {})
+        for payload in (uint(1, 0), uint(1, 1) + uint(2, 10**9)):
+            with self.assertRaises(antigravity.MissingTimestamp):
+                antigravity.timestamp(payload)
+        for label in (None, b'a' * 161, b'\xff'):
+            self.assertIsNone(antigravity.model_name(label))
+
+    def test_metadata_model_fallback_requires_matching_enum_and_an_unambiguous_name(self):
+        step = metadata(usage(), self.when)
+        models = {1318: {'known'}}
+        self.assertEqual(antigravity.step_request(step, {}, {}, models)[1]['model'], 'known')
+        models[1318].add('other')
+        self.assertEqual(antigravity.step_request(step, {}, {}, models)[1]['model'], 'unknown')
+        for enum, expected in ((1318, 'direct'), (5000, 'unknown')):
+            extra = blob(24, uint(1, enum) + blob(8, 'direct'))
+            self.assertEqual(antigravity.step_request(step + extra, {}, {}, models)[1]['model'], expected)
+
+    def test_parser_keeps_valid_steps_and_reports_separate_model_and_usage_errors(self):
+        self.write(
+            [
+                (0, b''),
+                (1, metadata(uint(99, 3), self.when)),
+                (2, metadata(usage('negative-sentinel', input=2**63), self.when)),
+                (3, metadata(usage('impossible') + uint(9, 21), self.when)),
+                (4, metadata(usage('valid'), self.when)),
+            ],
+            [(0, b'\x80'), (1, b'')],
+        )
+        result = self.collect()
+        self.assertEqual((result['requests'], result['errors']), (1, 3))
+        self.assertEqual(len(self.events()), 1)
+        self.assertEqual(self.collect(), result)
+
+    def test_specific_home_wins_only_at_a_path_component_boundary(self):
+        parent = self.root / 'profile'
+        child = parent / 'second'
+        routes = {str(parent.resolve()): 'main', str(child.resolve()): 'extra'}
+        for path, expected in (
+            (child, 'extra'),
+            (child / 'data', 'extra'),
+            (parent / 'second-copy', 'main'),
+            (self.root / 'profile-2', None),
+        ):
+            for mapping in (routes, dict(reversed(routes.items()))):
+                self.assertEqual(antigravity._account_for_path(path, mapping), expected)
+        with patch.object(antigravity.os.path, 'realpath', side_effect=OSError):
+            self.assertIsNone(antigravity._account_for_path(child, routes))
 
     def test_requests_belong_to_their_conversation_as_a_hashed_session(self):
         self.write([(0, metadata(usage(), self.when)), (1, metadata(usage('response-2'), self.when + 60))])
