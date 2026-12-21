@@ -57,10 +57,10 @@ events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. �
 |---|---|---|---|
 | [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) | Fable 5.2 | 8 / 0.2 / 40 | Claude는 5분 / 1시간 순으로 10 / 16 |
 | Anthropic | Fable 5.1, 5 | 10 / 0.25 / 50, 5는 읽기 1 | 12.5 / 20 |
-| Anthropic | Opus 5.5 | 4 / 0.2 / 20 | 5 / 8 |
+| Anthropic | Opus 5.6, 5.5 | 4 / 0.2 / 20 | 5 / 8 |
 | Anthropic | Opus 5, 4.8, 4.7, 4.6, 4.5 | 5 / 0.5 / 25 | 6.25 / 10 |
 | Anthropic | Opus 4.1, 4 | 15 / 1.5 / 75 | 18.75 / 30 |
-| Anthropic | Sonnet 5.5, 5 | 2 / 0.1 / 10, 5는 읽기 0.2 | 2.5 / 4 |
+| Anthropic | Sonnet 5.6, 5.5, 5 | 2 / 0.1 / 10, 5는 읽기 0.2 | 2.5 / 4 |
 | Anthropic | Sonnet 4.6, 4.5, 4 | 3 / 0.3 / 15 | 3.75 / 6 |
 | Anthropic | Haiku 5.5 | 0.1 / 0.01 / 0.5 | 0.125 / 0.2 |
 | Anthropic | Haiku 4.5 | 1 / 0.1 / 5 | 1.25 / 2 |
@@ -75,8 +75,8 @@ events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. �
 | [OpenAI](https://developers.openai.com/api/docs/models/gpt-5) | GPT-5 | 1.25 / 0.125 / 10 | 입력과 같은 값으로 추정 |
 | [OpenAI](https://developers.openai.com/api/docs/models/gpt-5-mini) | GPT-5 mini | 0.25 / 0.025 / 2 | 입력과 같은 값으로 추정 |
 | [Google](https://ai.google.dev/gemini-api/docs/pricing) | Gemini 4 Argon | 2 / 0.1 / 10 → 4 / 0.2 / 20 | 2026-12-01부터 |
-| Google | Gemini 4 Neon | 3 / 0.15 / 15 | 기본 구간 |
-| Google | Gemini 4 Hydrogen | 1.5 / 0.075 / 7.5 | 기본 구간 |
+| Google | Gemini 4 Neon | 3 / 0.15 / 15 | 입력과 같은 값 → 3.75, 2027-01-12부터 |
+| Google | Gemini 4 Hydrogen | 1.5 / 0.075 / 7.5 | 입력과 같은 값 → 1.875, 2027-01-12부터 |
 | Google | Gemini 3.6, 3.7, 3.8 Flash | 0.75 / 0.075 / 3.75 → 1.5 / 0.15 / 7.5 | 2027-01-01부터 |
 | Google | Gemini 3.1 Pro | 2 / 0.2 / 12 | 20만 이하 |
 | Google | Gemini 2.5 Pro | 1.25 / 0.125 / 10 | 20만 이하 |
