@@ -74,12 +74,12 @@ events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. �
 | OpenAI | GPT-5.6 Luna | 0.2 / 0.02 / 1.2 | 0.25 |
 | [OpenAI](https://developers.openai.com/api/docs/models/gpt-5) | GPT-5 | 1.25 / 0.125 / 10 | 입력과 같은 값으로 추정 |
 | [OpenAI](https://developers.openai.com/api/docs/models/gpt-5-mini) | GPT-5 mini | 0.25 / 0.025 / 2 | 입력과 같은 값으로 추정 |
-| [Google](https://ai.google.dev/gemini-api/docs/pricing) | Gemini 4 Argon | 2 / 0.1 / 10 → 4 / 0.2 / 20 | 2026-12-01부터 |
+| [Google](https://aistudio.google.com/docs/pricing) | Gemini Carbon, 4 Argon | 2 / 0.1 / 10 → 4 / 0.2 / 20 | 2026-12-01부터. 캐시 생성은 입력과 같은 값 → 5, 2027-01-12부터 |
 | Google | Gemini 4 Neon | 3 / 0.15 / 15 | 입력과 같은 값 → 3.75, 2027-01-12부터 |
-| Google | Gemini 4 Hydrogen | 1.5 / 0.075 / 7.5 | 입력과 같은 값 → 1.875, 2027-01-12부터 |
+| Google | Gemini Helium, 4 Hydrogen | 1.5 / 0.075 / 7.5 | 입력과 같은 값 → 1.875, 2027-01-12부터 |
 | Google | Gemini 3.6, 3.7, 3.8 Flash | 0.75 / 0.075 / 3.75 → 1.5 / 0.15 / 7.5 | 2027-01-01부터 |
 | Google | Gemini 3.1 Pro | 2 / 0.2 / 12 | 20만 이하 |
-| Google | Gemini 2.5 Pro | 1.25 / 0.125 / 10 | 20만 이하 |
+| Google | Gemini 2.5 Pro | 1.25 / 0.125 / 10 → 0.75 / 0.075 / 3.75 → 1.5 / 0.15 / 7.5 | 20만 이하 → 2026-12-01부터 3.8 Flash 단가 → 2027-01-01부터 |
 | Google | Gemini 2.5 Flash | 0.3 / 0.03 / 2.5 | 텍스트 기준 |
 | [Meta](https://dev.meta.ai/docs/pricing-rate-limits) | Muse Spark 1.2, 1.3 | 1.25 / 0.15 / 4.25 | Standard |
 | Meta | Muse Spark 1.2, 1.3 Contributor | 0.1 / 0.002 / 0.2 | Contributor |
@@ -87,7 +87,7 @@ events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. �
 | [DeepSeek 전환 공지](https://api-docs.deepseek.com/news/news260910) | V4 Flash | 0.14 / 0.0028 / 0.28 → 0.15 / 0.003 / 0.6 | 2026-09-10부터 |
 | [Z.ai](https://docs.z.ai/guides/overview/pricing) | GLM-5.3-Flash | 0.15 / 0.03 / 0.5 | 저장 요금 제외 |
 
-[GPT-5.6 Sol 할인 공지](https://developers.openai.com/api/docs/changelog)에는 최소 보장일만 있어 API 표준가 복귀를 확인한 날부터 적용합니다. DeepSeek 전환은 한국 시각 13시였으나 일별 환산에서는 당일 전체에 새 가격을 씁니다. OpenAI의 12시간 쓰기는 Claude의 1시간 쓰기와 구분하며 현재 별도로 환산하지 않습니다.
+[GPT-5.6 Sol 할인 공지](https://developers.openai.com/api/docs/changelog)에는 최소 보장일만 있어 API 표준가 복귀를 확인한 날부터 적용합니다. DeepSeek 전환은 한국 시각 13시였으나 일별 환산에서는 당일 전체에 새 가격을 씁니다. [Google 변경 기록](https://aistudio.google.com/docs/changelog)에 따라 Argon 요청은 2026-12-15부터 Carbon으로, 2.5 Pro와 2.5 Flash 요청은 2026-12-01부터 각각 3.8 Flash와 3.5 Flash-Lite로 처리됩니다. 2.5 Flash는 전환 후에도 단가가 같습니다. OpenAI의 12시간 쓰기는 Claude의 1시간 쓰기와 구분하며 현재 별도로 환산하지 않습니다.
 
 ## 수집과 검증 수준
 
