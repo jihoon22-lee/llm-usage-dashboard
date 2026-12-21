@@ -95,6 +95,12 @@ class BuiltinTableTests(unittest.TestCase):
     def test_current_models_resolve_to_their_own_rate(self):
         expected = {
             'claude-fable-5-2': (8, 0.2, 40, 10, 16),
+            'claude-opus-5-6': (4, 0.2, 20, 5, 8),
+            'claude-opus-5-6 (high)': (4, 0.2, 20, 5, 8),
+            'claude-opus-5-6-high': (4, 0.2, 20, 5, 8),
+            'claude-sonnet-5-6': (2, 0.1, 10, 2.5, 4),
+            'claude-sonnet-5-6 (high)': (2, 0.1, 10, 2.5, 4),
+            'claude-sonnet-5-6-high': (2, 0.1, 10, 2.5, 4),
             'claude-opus-5-5': (4, 0.2, 20, 5, 8),
             'claude-opus-5': (5, 0.5, 25, 6.25, 10),
             'claude-opus-4-7': (5, 0.5, 25, 6.25, 10),
@@ -158,6 +164,16 @@ class BuiltinTableTests(unittest.TestCase):
                 self.assertEqual((old['input'], old['cached'], old['output']), (0.75, 0.075, 3.75))
                 self.assertEqual((new['input'], new['cached'], new['output']), (1.5, 0.15, 7.5))
 
+    def test_gemini_4_cache_writes_cost_more_from_january_12(self):
+        tokens = dict(uncached_input=1_000_000, cached_input=1_000_000, output=1_000_000, cache_creation=1_000_000)
+        for model, before, after in (
+            ('gemini-4-neon', 3 + 0.15 + 15 + 3, 3 + 0.15 + 15 + 3.75),
+            ('gemini-4-hydrogen-tiered-high', 1.5 + 0.075 + 7.5 + 1.5, 1.5 + 0.075 + 7.5 + 1.875),
+        ):
+            with self.subTest(model=model):
+                self.assertAlmostEqual(estimate(tokens, rate_for(model, BUILTIN, '2027-01-11')), before)
+                self.assertAlmostEqual(estimate(tokens, rate_for(model, BUILTIN, '2027-01-12')), after)
+
     def test_astra_estimate_uses_standard_rates_even_for_large_totals(self):
         rate = rate_for('gpt-6.3-astra (high)', BUILTIN, '2026-12-12')
         tokens = dict(uncached_input=500_000, cached_input=1_000_000, output=100_000, cache_creation=50_000)
@@ -167,8 +183,8 @@ class BuiltinTableTests(unittest.TestCase):
     def test_a_newer_version_never_inherits_an_older_rate(self):
         for model in (
             'claude-fable-5-3',
-            'claude-opus-5-6',
-            'claude-sonnet-5-6',
+            'claude-opus-5-7',
+            'claude-sonnet-5-7',
             'claude-haiku-5-6',
             'claude-haiku-4',
             'claude-opus-6',
