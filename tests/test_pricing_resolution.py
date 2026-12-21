@@ -128,6 +128,8 @@ class BuiltinTableTests(unittest.TestCase):
             'gemini-4-neon': (3, 0.15, 15),
             'gemini-4-hydrogen-tiered-high': (1.5, 0.075, 7.5),
             'gemini-4-argon-trial': (2, 0.1, 10),
+            'gemini-helium': (1.5, 0.075, 7.5),
+            'gemini-helium-high': (1.5, 0.075, 7.5),
             'gemini-3.1-pro-low': (2, 0.2, 12),
             'gemini-3.8-flash-n': (0.75, 0.075, 3.75),
             'muse-spark-1.3': (1.25, 0.15, 4.25),
@@ -145,6 +147,10 @@ class BuiltinTableTests(unittest.TestCase):
         for model, before, after, old, new in (
             ('deepseek-v4-flash', '2026-09-09', '2026-09-10', (0.14, 0.0028, 0.28), (0.15, 0.003, 0.6)),
             ('gemini-4-argon-trial', '2026-11-30', '2026-12-01', (2, 0.1, 10), (4, 0.2, 20)),
+            ('gemini-4-carbon-high', '2026-11-30', '2026-12-01', (2, 0.1, 10), (4, 0.2, 20)),
+            # Requests are served and billed as Gemini 3.8 Flash from this day.
+            ('gemini-2.5-pro', '2026-11-30', '2026-12-01', (1.25, 0.125, 10), (0.75, 0.075, 3.75)),
+            ('gemini-2.5-pro', '2026-12-31', '2027-01-01', (0.75, 0.075, 3.75), (1.5, 0.15, 7.5)),
             ('gpt-5.6-sol (high)', '2026-12-11', '2026-12-12', (4, 0.4, 20), (5, 0.5, 30)),
         ):
             for day, expected in ((before, old), (after, new)):
@@ -169,6 +175,9 @@ class BuiltinTableTests(unittest.TestCase):
         for model, before, after in (
             ('gemini-4-neon', 3 + 0.15 + 15 + 3, 3 + 0.15 + 15 + 3.75),
             ('gemini-4-hydrogen-tiered-high', 1.5 + 0.075 + 7.5 + 1.5, 1.5 + 0.075 + 7.5 + 1.875),
+            ('gemini-helium', 1.5 + 0.075 + 7.5 + 1.5, 1.5 + 0.075 + 7.5 + 1.875),
+            ('gemini-4-carbon', 4 + 0.2 + 20 + 4, 4 + 0.2 + 20 + 5),
+            ('gemini-4-argon-trial', 4 + 0.2 + 20 + 4, 4 + 0.2 + 20 + 5),
         ):
             with self.subTest(model=model):
                 self.assertAlmostEqual(estimate(tokens, rate_for(model, BUILTIN, '2027-01-11')), before)
