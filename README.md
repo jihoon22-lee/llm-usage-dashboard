@@ -43,7 +43,7 @@ systemd가 동작하는 Linux 또는 WSL에 Git, Python 3.11 이상, uv 0.12.23,
 개인 계정으로 Tailscale에 로그인하고 HTTPS와 Serve를 활성화합니다.
 
 ```bash
-git clone --branch v0.16.11 https://github.com/jihoon22-lee/llm-usage-dashboard.git
+git clone --branch v0.16.12 https://github.com/jihoon22-lee/llm-usage-dashboard.git
 cd llm-usage-dashboard
 git switch -c main
 uv sync --locked --no-dev
