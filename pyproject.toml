@@ -22,7 +22,7 @@ llm_usage = ["web/*", "web/dist/*", "web/dist/assets/*", "data/*.json"]
 include = ["llm_usage*"]
 
 [dependency-groups]
-dev = ["mypy==2.5.0", "pip-audit==2.10.1", "playwright==1.65.2", "ruff==0.17.5"]
+dev = ["mypy==2.5.0", "pip-audit==2.10.1", "playwright==1.66.1", "ruff==0.17.5"]
 
 [tool.uv]
 # pip-audit's file cache must not resolve the vulnerable pre-4.3.0 releases.
