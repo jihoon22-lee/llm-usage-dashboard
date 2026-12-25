@@ -505,7 +505,7 @@ describe('UsageView — Toolbar, Trend, Projects & Efficiency interactions', () 
     expect(document.getElementById('view-usage')).not.toBeNull();
   });
 
-  it('UsageProjectsTab sorts projects, filters sessions, and handles empty state', () => {
+  it('UsageProjectsTab sorts projects, filters sessions, and handles empty state', async () => {
     const { rerender } = render(
       <UsageView
         usage={makeUsage()}
@@ -523,7 +523,7 @@ describe('UsageView — Toolbar, Trend, Projects & Efficiency interactions', () 
       />
     );
 
-    const searchInputs = screen.getAllByPlaceholderText(/검색/);
+    const searchInputs = await screen.findAllByPlaceholderText(/검색/);
     if (searchInputs.length > 1) {
       fireEvent.change(searchInputs[1], { target: { value: 'sess-abc' } });
     }

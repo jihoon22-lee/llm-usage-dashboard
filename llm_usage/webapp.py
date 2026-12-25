@@ -118,6 +118,8 @@ class _WebAppContext:
         self.config_lock = threading.RLock()
         self.base_local = {key: config[key] for key in LOCAL_KEYS if key in config}
         self.local_sig: tuple[int, int, int] | None = None
+        self._index_sig: tuple[int, int, int] | None = None
+        self._index_html: str | None = None
         self.sync_config()
 
     def _file_sig(self, path: Path) -> tuple[int, int, int] | None:
@@ -221,12 +223,15 @@ class _WebAppContext:
     def index(self) -> Response:
         refresh_sec = int(self.config.get('refresh_seconds', 300))
         built_index = self.dist_root / 'index.html'
-        if built_index.is_file():
-            html = built_index.read_text(encoding='utf-8')
+        sig = self._file_sig(built_index)
+        if sig is not None:
+            if sig != self._index_sig or self._index_html is None:
+                self._index_html = built_index.read_text(encoding='utf-8')
+                self._index_sig = sig
             html = re.sub(
                 r'<meta\s+name="llm-refresh"\s+content="[^"]*"\s*/?>',
                 f'<meta name="llm-refresh" content="{refresh_sec}">',
-                html,
+                self._index_html,
                 count=1,
             )
             return Response(html, mimetype='text/html; charset=utf-8')

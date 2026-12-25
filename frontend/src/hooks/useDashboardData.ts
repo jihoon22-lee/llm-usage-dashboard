@@ -86,6 +86,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
   const refreshWait = useRef<AbortController | null>(null);
   const limitsLoadedRef = useRef(false);
   const reportsLoadedRef = useRef(false);
+  const lastLoadedAtRef = useRef(0);
 
   const noticeTimer = useRef<number | undefined>(undefined);
   const showNotice = useCallback((text: string) => {
@@ -104,8 +105,9 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
     };
   }, []);
 
-  const fetchLimits = useCallback(async (signal?: AbortSignal) => {
-    const data = await api<LimitsResponse>('/api/limits', undefined, { signal });
+  const fetchLimits = useCallback(async (signal?: AbortSignal, includeHistory = true) => {
+    const endpoint = includeHistory ? '/api/limits' : '/api/limits?history=0';
+    const data = await api<LimitsResponse>(endpoint, undefined, signal ? { signal } : {});
     if (signal?.aborted) return;
     setClaudeAccounts(data.claude_accounts);
     setAntigravityAccounts(data.antigravity_accounts);
@@ -116,9 +118,11 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
 
   const fetchProviderStatus = useCallback(async (signal?: AbortSignal) => {
     try {
-      const col = await api<CollectionStatusResponse>('/api/collection', undefined, {
-        signal, timeout: COLLECTION_TIMEOUT_MS,
-      });
+      const col = await api<CollectionStatusResponse>(
+        '/api/collection',
+        undefined,
+        signal ? { signal, timeout: COLLECTION_TIMEOUT_MS } : { timeout: COLLECTION_TIMEOUT_MS }
+      );
       if (signal?.aborted) return;
       dispatch({ type: 'patch', patch: { providerStatus: col.provider_status ?? null } });
     } catch {
@@ -129,8 +133,8 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
   const fetchOverview = useCallback(
     async (signal?: AbortSignal) => {
       const [ov] = await Promise.all([
-        api<OverviewResponse>('/api/overview', undefined, { signal }),
-        fetchLimits(signal),
+        api<OverviewResponse>('/api/overview', undefined, signal ? { signal } : {}),
+        fetchLimits(signal, false),
       ]);
       if (!signal?.aborted) dispatch({ type: 'patch', patch: { overview: ov } });
     },
@@ -158,7 +162,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
   }, [path, query.period]);
 
   const fetchReportsOnly = useCallback(async (signal?: AbortSignal) => {
-    const rep = await api<ReportsResponse>('/api/reports', undefined, { signal });
+    const rep = await api<ReportsResponse>('/api/reports', undefined, signal ? { signal } : {});
     if (signal?.aborted) return;
     reportsLoadedRef.current = true;
     dispatch({ type: 'patch', patch: { reports: rep } });
@@ -169,7 +173,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
     async (signal?: AbortSignal) => {
       const [, data] = await Promise.all([
         fetchReportsOnly(signal),
-        api<Pick<UsageResponse, 'calendar'>>('/api/usage?period=7d&sections=insights', undefined, { signal }),
+        api<Pick<UsageResponse, 'calendar'>>('/api/usage?period=7d&sections=calendar', undefined, signal ? { signal } : {}),
       ]);
       if (!signal?.aborted) dispatch({ type: 'patch', patch: { reportCalendar: data } });
     },
@@ -183,19 +187,25 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
     dispatch({ type: 'patch', patch: { error: '' } });
     try {
       if (view === 'overview') await fetchOverview(ac.signal);
-      else if (view === 'quota' || view === 'status') {
+      else if (view === 'quota') {
         void fetchProviderStatus(ac.signal);
-        await fetchLimits(ac.signal);
+        await fetchLimits(ac.signal, true);
+      } else if (view === 'status') {
+        void fetchProviderStatus(ac.signal);
+        await fetchLimits(ac.signal, false);
       } else if (view === 'usage') {
         await Promise.all([
           fetchUsage(ac.signal),
-          limitsLoadedRef.current ? Promise.resolve() : fetchLimits(ac.signal),
+          limitsLoadedRef.current ? Promise.resolve() : fetchLimits(ac.signal, false),
           reportsLoadedRef.current ? Promise.resolve() : fetchReportsOnly(ac.signal),
         ]);
       } else if (view === 'reports') {
-        await Promise.all([fetchReports(ac.signal), fetchLimits(ac.signal)]);
+        await Promise.all([fetchReports(ac.signal), fetchLimits(ac.signal, false)]);
       }
-      if (!ac.signal.aborted) dispatch({ type: 'incLoads' });
+      if (!ac.signal.aborted) {
+        lastLoadedAtRef.current = Date.now();
+        dispatch({ type: 'incLoads' });
+      }
     } catch (e) {
       if (!ac.signal.aborted) {
         dispatch({ type: 'patch', patch: { error: String((e as Error)?.message || e) } });
@@ -218,7 +228,16 @@ export function useDashboardData(view: ViewId, query: UsageQueryState) {
     const id = setInterval(() => {
       if (document.visibilityState === 'visible') void currentLoader.current();
     }, ms);
-    return () => clearInterval(id);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && lastLoadedAtRef.current && Date.now() - lastLoadedAtRef.current >= ms) {
+        void currentLoader.current();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [state.refreshSeconds]);
 
   const handleManualRefresh = useCallback(

@@ -116,7 +116,8 @@ describe('dashboard refresh lifecycle', () => {
   function dashboard(accept: () => Promise<Response>, poll = () => reply(followUp('completed'))) {
     const fetch = vi.fn((path: string, _init: RequestInit) => {
       switch (path) {
-        case '/api/limits': return reply(makeLimits());
+        case '/api/limits':
+        case '/api/limits?history=0': return reply(makeLimits());
         case '/api/overview': return reply(makeOverview());
         case '/api/bootstrap': return reply({ csrf: 'fixture', refresh_seconds: 45 });
         case '/api/collection': return poll();

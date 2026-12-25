@@ -114,7 +114,7 @@ with sync_playwright() as p:
                 row.update(status='error', remaining=82, scope={'role': 'common'}, previous_account=False)
         route.fulfill(json=payload)
 
-    page.route('**/api/limits', limits_after_partial_collection)
+    page.route('**/api/limits*', limits_after_partial_collection)
     page.reload()
     summary = page.locator('#view-overview button.card-subtle')
     expect(summary.filter(has_text='Antigravity')).to_contain_text('48.0%')
@@ -136,7 +136,7 @@ with sync_playwright() as p:
     assert from_scope == cells.all_text_contents()
 
     # End the synthetic subscription whose reset grant is still marked usable by the provider.
-    page.unroute('**/api/limits', limits_after_partial_collection)
+    page.unroute('**/api/limits*', limits_after_partial_collection)
     page.locator('#btn-settings').click()
     dialog = page.locator('#settings-dialog')
     dialog.get_by_role('button', name='구독 · 예산 · 별칭').click()
