@@ -552,6 +552,16 @@ export interface UsageResponse {
 
 type UsageDetailKeys = 'insights' | 'sessions' | 'sessions_total' | 'sessionless_requests' | 'projects' | 'calendar';
 export type UsageCoreResponse = Omit<UsageResponse, UsageDetailKeys>;
+export interface UsageCalendarResponse {
+  period: string;
+  start: string;
+  end_exclusive: string;
+  timezone: 'Asia/Seoul';
+  granularity: string;
+  scope: string | null;
+  calendar: { day: string; tokens: number; requests: number; cost: number | null }[];
+  collected_at: number | null;
+}
 export type UsageInsightsResponse = Pick<UsageResponse, UsageDetailKeys |
   'period' | 'start' | 'end_exclusive' | 'timezone' | 'granularity' | 'scope' | 'labels' | 'series' |
   'subscriptions' | 'reconciliation' | 'sources' | 'collected_at'>;
@@ -894,11 +904,11 @@ export interface CodexActivityTask {
 }
 
 export interface CodexActivityCoverage {
-  complete?: boolean;
+  complete?: boolean | null;
   checked?: number | null;
   completed_at?: number | null;
   oldest?: number | null;
-  pages?: number;
+  pages?: number | null;
   error?: string | null;
   continuing?: boolean;
 }
