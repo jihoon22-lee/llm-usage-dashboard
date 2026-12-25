@@ -8,7 +8,7 @@ import socket
 import threading
 import time
 import traceback
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, abort, jsonify, request, send_from_directory, session
@@ -247,10 +247,12 @@ class _WebAppContext:
         return Response(fallback, mimetype='text/html; charset=utf-8')
 
     def service_worker(self) -> Response:
-        return send_from_directory(self.app.static_folder, 'sw.js', mimetype='text/javascript')
+        return send_from_directory(self.app.static_folder or self.web_root, 'sw.js', mimetype='text/javascript')
 
     def manifest(self) -> Response:
-        return send_from_directory(self.app.static_folder, 'manifest.json', mimetype='application/manifest+json')
+        return send_from_directory(
+            self.app.static_folder or self.web_root, 'manifest.json', mimetype='application/manifest+json'
+        )
 
     def bootstrap(self) -> Response:
         return jsonify(csrf=session['csrf'], refresh_seconds=self.config.get('refresh_seconds', 300))
@@ -275,7 +277,7 @@ class _WebAppContext:
             }
         )
 
-    def _refused(self, what: str, error: BaseException, description: str) -> None:
+    def _refused(self, what: str, error: BaseException, description: str) -> NoReturn:
         frame = traceback.extract_tb(error.__traceback__)[-1]
         self.app.logger.warning(
             '%s request refused: %s at %s:%d', what, type(error).__name__, Path(frame.filename).name, frame.lineno

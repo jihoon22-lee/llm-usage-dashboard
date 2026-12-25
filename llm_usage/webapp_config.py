@@ -622,7 +622,8 @@ class _ConfigRoutes:
             ),
             pricing_overrides=overrides,
         )
-        if bundle.calculate_content_length() > BUNDLE_BYTES:
+        content_length = bundle.calculate_content_length()
+        if content_length is not None and content_length > BUNDLE_BYTES:
             abort(413, description='설정 백업이 가져오기 용량 한도를 초과합니다.')
         return bundle
 

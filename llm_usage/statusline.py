@@ -125,18 +125,30 @@ def record_tokens(directory: Any, data: Any, checked: Any) -> None:
     # SQLite serializes concurrent TUI callbacks on Windows and WSL. No raw stdin.
     fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
     os.close(fd)
-    with closing(sqlite3.connect(path, timeout=3)) as c, c:
-        c.execute('PRAGMA journal_mode=WAL')
+    with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as c:
+        c.execute('PRAGMA busy_timeout=5000')
+        with suppress(sqlite3.OperationalError):
+            mode = c.execute('PRAGMA journal_mode').fetchone()
+            if not mode or str(mode[0]).lower() != 'wal':
+                c.execute('PRAGMA journal_mode=WAL')
         c.execute('PRAGMA synchronous=NORMAL')
-        c.execute(
-            'CREATE TABLE IF NOT EXISTS observations (id TEXT PRIMARY KEY, first_seen REAL, last_seen REAL, data TEXT)'
-        )
-        c.execute(
-            'INSERT INTO observations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
-            'first_seen=MIN(first_seen,excluded.first_seen),last_seen=MAX(last_seen,excluded.last_seen)',
-            (observation_key(value), checked, checked, json.dumps(value, sort_keys=True)),
-        )
-        c.execute('DELETE FROM observations WHERE last_seen<?', (checked - 30 * 86400,))
+        c.execute('BEGIN IMMEDIATE')
+        try:
+            c.execute(
+                'CREATE TABLE IF NOT EXISTS observations '
+                '(id TEXT PRIMARY KEY, first_seen REAL, last_seen REAL, data TEXT)'
+            )
+            c.execute(
+                'INSERT INTO observations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
+                'first_seen=MIN(first_seen,excluded.first_seen),last_seen=MAX(last_seen,excluded.last_seen)',
+                (observation_key(value), checked, checked, json.dumps(value, sort_keys=True)),
+            )
+            c.execute('DELETE FROM observations WHERE last_seen<?', (checked - 30 * 86400,))
+            c.execute('COMMIT')
+        except BaseException:
+            if c.in_transaction:
+                c.execute('ROLLBACK')
+            raise
 
 
 def claude_target(environ: Any = None) -> Any:
