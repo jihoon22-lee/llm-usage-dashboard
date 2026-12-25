@@ -2,6 +2,8 @@
 
 ## 미출시
 
+## 0.16.13 — 2026-12-25
+
 - DB 백업 압축을 `gzip`에서 `zstd`(레벨 3, `usage-YYYYMMDD.db.zst`)로 전환하고, `VACUUM INTO` 백업을 격리된 자식 프로세스에서 실행해 대용량 DB 백업 후 페이지 캐시 메모리를 즉시 OS에 반환합니다. 기존 `.db.gz` 백업 목록·정리·복구 호환은 유지됩니다.
 - 수집기가 실행 중일 때 `POST /api/diagnostics/backup`은 웹 워커를 점유하지 않고 수집기에 백업 요청을 등록해 `202 Accepted`로 즉시 응답합니다. 진단 화면에서 완료 시점까지 상태를 표시합니다.
 - SQLite 스키마 v8로 부분·커버링 인덱스(`usage_origins_nonlocal`, `resource_history_time`, `limit_history_covering`)와 트리거 기반 일별 세션 롤업(`session_daily`)을 추가하고, 연결별 PRAGMA(`busy_timeout`, `temp_store=MEMORY`, `cache_size`, `mmap_size`)·배치 대조·교차 요청 캐시를 적용해 사용량·개요·한도·세션·프로젝트·진단 응답 속도를 크게 높였습니다.
