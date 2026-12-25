@@ -82,6 +82,7 @@ def initialize(c: Any) -> None:
       CREATE TABLE IF NOT EXISTS resource_history (
         id TEXT, checked REAL, amount REAL, spent REAL, period_reset REAL,
         PRIMARY KEY(id,checked));
+      CREATE INDEX IF NOT EXISTS resource_history_time ON resource_history(checked);
     ''')
 
 

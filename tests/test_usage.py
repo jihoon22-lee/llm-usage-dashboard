@@ -1047,9 +1047,9 @@ class UsageCacheTests(unittest.TestCase):
         self.assertEqual(len(calls), 4)
 
     def test_lru_evicts_oldest(self):
-        for i in range(15):
+        for i in range(self.store.USAGE_CACHE_LIMIT + 5):
             self.store.usage(period='7d', scope=f'model:m{i}')
-        self.assertLessEqual(len(self.store._usage_cache), 12)
+        self.assertLessEqual(len(self.store._usage_cache), self.store.USAGE_CACHE_LIMIT)
 
 
 class BackupTests(unittest.TestCase):

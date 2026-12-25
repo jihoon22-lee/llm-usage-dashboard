@@ -75,7 +75,7 @@ def _collector_running(database: str | Path) -> bool:
 
 
 def _table_counts(store: Any, c: sqlite3.Connection) -> dict[str, int]:
-    """Return exact table row counts, reusing cached counts while DB state keys are unchanged."""
+    """Return exact table row counts, using session_daily for O(k) events count and caching limit_history."""
     last_limit = c.execute('SELECT MAX(checked) FROM limit_history').fetchone()[0]
     cache_key = (
         store.state(c, 'last_local'),
@@ -89,8 +89,12 @@ def _table_counts(store: Any, c: sqlite3.Connection) -> dict[str, int]:
         cached = _counts_cache.get(store.path)
         if cached and cached[0] == cache_key:
             return dict(cached[1])
+    if store.has_session_rollup(c):
+        events_count = c.execute('SELECT COALESCE(SUM(row_count), 0) FROM session_daily').fetchone()[0]
+    else:
+        events_count = c.execute('SELECT COUNT(*) FROM events').fetchone()[0]
     counts = {
-        'events': c.execute('SELECT COUNT(*) FROM events').fetchone()[0],
+        'events': events_count,
         'usage_hourly': cache_key[5],
         'limits': cache_key[4],
         'limit_history': c.execute('SELECT COUNT(*) FROM limit_history').fetchone()[0],

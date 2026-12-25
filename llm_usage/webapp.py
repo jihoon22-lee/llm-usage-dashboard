@@ -433,7 +433,14 @@ class _WebAppContext:
             )
 
     def limits(self) -> Response:
-        return jsonify(self.store.limits(ended=ended_routes(self.config), names=account_names(self.config)))
+        include_history = request.args.get('history') != '0'
+        return jsonify(
+            self.store.limits(
+                ended=ended_routes(self.config),
+                names=account_names(self.config),
+                include_history=include_history,
+            )
+        )
 
     def codex_activity(self) -> Response:
         from .codex_activity import activity
@@ -570,7 +577,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         config['config_file'] = str(config_path())
     if config.get('config_file') and 'pricing_file' not in config:
         config['pricing_file'] = str(Path(config['config_file']).parent / 'pricing.json')
-    store = Store(config['database'], thresholds=config.get('thresholds'))
+    store = Store(config['database'], thresholds=config.get('thresholds'), defer_heavy=True)
     app = Flask(__name__, static_folder=None)
     ctx = _WebAppContext(app, config, store)
     app.static_folder = str(ctx.web_root)

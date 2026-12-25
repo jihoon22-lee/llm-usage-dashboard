@@ -30,6 +30,8 @@ class LimitsMixin:
     if TYPE_CHECKING:
         thresholds: dict[str, Any]
         table: str
+        _usage_lock: Any
+        _limits_events_cache: Any
 
         def connect(self) -> Any: ...
         def bump_data_version(self, c: Any) -> Any: ...
@@ -216,6 +218,8 @@ class LimitsMixin:
         labels: Any,
         history: Any,
         ended: Any,
+        *,
+        include_history: bool = True,
     ) -> None:
         from ..insights import quota_decreases, quota_trends, window_seconds
         from ..resources import SKEW
@@ -283,7 +287,7 @@ class LimitsMixin:
         row['history_source'] = row_hist[-1]['source'] if row_hist else None
         row['window'] = None
         row['window_seconds'] = window_seconds(row['bucket'])
-        row['history'] = [{k: p[k] for k in HISTORY_FIELDS} for p in row_hist]
+        row['history'] = [{k: p[k] for k in HISTORY_FIELDS} for p in row_hist] if include_history else []
 
     @staticmethod
     def _limit_note(row: Any, agy: Any, other: Any) -> str | None:
@@ -329,9 +333,38 @@ class LimitsMixin:
             row['note'] = cls._limit_note(row, agy, other)
             row['baseline'] = even_use(row)
 
+    def _quota_events_cached(
+        self, c: Any, route: str, bucket: str, source: str, now: float, since: float
+    ) -> dict[str, Any]:
+        from ..signals import EVENT_DAYS, quota_events
+
+        cutoff = max(now - EVENT_DAYS * 86400, since)
+        # Served entirely by limit_history_covering(route,bucket,source,checked,remaining,resets).
+        sig = tuple(
+            c.execute(
+                'SELECT COUNT(*),MIN(checked),MAX(checked),COALESCE(SUM(remaining),0),COALESCE(SUM(resets),0) '
+                'FROM limit_history WHERE route=? AND bucket=? AND source=? AND checked>=?',
+                (route, bucket, source, cutoff),
+            ).fetchone()
+        )
+        if sig[0] == 0:
+            return dict(days=EVENT_DAYS, exhausted=0, last_exhausted=None, recent=[])
+        key = (route, bucket, source, EVENT_DAYS, sig)
+        with self._usage_lock:
+            hit = self._limits_events_cache.get(key)
+            if hit is not None:
+                self._limits_events_cache.move_to_end(key)
+                return {**hit, 'recent': [dict(e) for e in hit['recent']]}
+        result = quota_events(c, route, bucket, source, now, since=since)
+        with self._usage_lock:
+            self._limits_events_cache[key] = {**result, 'recent': [dict(e) for e in result['recent']]}
+            self._limits_events_cache.move_to_end(key)
+            while len(self._limits_events_cache) > 128:
+                self._limits_events_cache.popitem(last=False)
+        return result
+
     def _attach_window_usage(self, c: Any, rows: Any, now: Any, accounts: Any) -> None:
         from ..insights import token_total, window_seconds
-        from ..signals import quota_events
 
         for row in rows:
             span = window_seconds(row['bucket'])
@@ -348,19 +381,21 @@ class LimitsMixin:
                         tokens=token_total(r),
                     )
             row['events'] = (
-                quota_events(
+                self._quota_events_cached(
                     c,
                     row['route'],
                     row['bucket'],
                     row['history_source'] or row['source'],
                     now,
-                    since=accounts.get(row['route'], {}).get('since', 0),
+                    accounts.get(row['route'], {}).get('since', 0),
                 )
                 if row['checked']
                 else None
             )
 
-    def limits(self, now: Any = None, ended: Any = None, names: Any = None) -> dict[str, Any]:
+    def limits(
+        self, now: Any = None, ended: Any = None, names: Any = None, *, include_history: bool = True
+    ) -> dict[str, Any]:
         """Quota rows; `ended` holds the subscriptions the user marked as ended and
         `names` the user's names for Claude accounts."""
         from ..insights import attach_scopes, quota_history
@@ -411,7 +446,18 @@ class LimitsMixin:
                 if route not in present_routes
             )
             for row in rows:
-                self._enrich_limit_row(row, now, sources, accounts, contexts, snapshots, labels, history, ended)
+                self._enrich_limit_row(
+                    row,
+                    now,
+                    sources,
+                    accounts,
+                    contexts,
+                    snapshots,
+                    labels,
+                    history,
+                    ended,
+                    include_history=include_history,
+                )
             self._attach_blocking_and_notes(rows)
             self._attach_window_usage(c, rows, now, accounts)
             public_sources = live_sources(self, c, now)

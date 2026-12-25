@@ -66,7 +66,9 @@ def record(directory: Any, event: Any, session: Any, now: Any = None, environ: A
     fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
     os.close(fd)
     now = time.time() if now is None else now
-    with closing(sqlite3.connect(path, timeout=1)) as c, c:
+    with closing(sqlite3.connect(path, timeout=3)) as c, c:
+        c.execute('PRAGMA journal_mode=WAL')
+        c.execute('PRAGMA synchronous=NORMAL')
         c.execute(
             'CREATE TABLE IF NOT EXISTS markers (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, '
             'session TEXT NOT NULL, event TEXT NOT NULL, account TEXT, home TEXT NOT NULL)'

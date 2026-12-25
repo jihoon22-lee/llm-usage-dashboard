@@ -215,6 +215,22 @@ class RollupTests(unittest.TestCase):
                 self.assertEqual(a, b, (case, sections))
         with self.store.connect() as c:
             self.assertEqual(self.store.project_month(c, NOW, PRICING), direct.project_month(c, NOW, PRICING))
+            self.assertEqual(
+                self.store.project_detail('p1', NOW, PRICING),
+                direct.project_detail('p1', NOW, PRICING),
+            )
+            self.assertEqual(
+                self.store.usage(period='7d', now=NOW, pricing=PRICING, sections='calendar')['calendar'],
+                direct.usage(period='7d', now=NOW, pricing=PRICING, sections='all')['calendar'],
+            )
+            self.assertEqual(
+                c.execute('SELECT COALESCE(SUM(row_count), 0) FROM session_daily').fetchone()[0],
+                c.execute('SELECT COUNT(*) FROM events').fetchone()[0],
+            )
+            self.assertEqual(
+                self.store.session_detail('s1', PRICING),
+                direct.session_detail('s1', PRICING),
+            )
 
 
 if __name__ == '__main__':

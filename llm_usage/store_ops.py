@@ -176,10 +176,12 @@ def project_detail(
             d = daily.setdefault(row['day'], dict(day=row['day'], tokens=0, requests=0))
             d['tokens'] += tokens
             d['requests'] += row['requests']
+        sessions_table = 'session_daily' if store.has_session_rollup(c) else 'events'
+        ts_cols = 'MIN(first_ts),MAX(last_ts)' if sessions_table == 'session_daily' else 'MIN(ts),MAX(ts)'
         sessions = [
             dict(session=r[0], route=r[1], tokens=r[2], requests=r[3], first_ts=r[4], last_ts=r[5])
             for r in c.execute(
-                'SELECT session,MAX(route),SUM(uncached_input+cached_input+output+cache_creation),SUM(requests),MIN(ts),MAX(ts) FROM events'
+                f'SELECT session,MAX(route),SUM(uncached_input+cached_input+output+cache_creation),SUM(requests),{ts_cols} FROM {sessions_table}'
                 + where
                 + ' AND session IS NOT NULL GROUP BY session ORDER BY 3 DESC',
                 (*raw_names, start.timestamp()),
@@ -246,6 +248,21 @@ def _merge_group(groups: dict, key: tuple, row: Any) -> None:
             item[field] = row[field]
 
 
+def _is_kst_midnight(ts: float) -> bool:
+    return (ts + 32400) % 86400 == 0
+
+
+def _can_use_session_rollup(cls_or_store: Any, c: Any, start: float, end: float) -> bool:
+    if not (_is_kst_midnight(start) and _is_kst_midnight(end)):
+        return False
+    if not isinstance(cls_or_store, type) and hasattr(cls_or_store, 'has_session_rollup'):
+        return bool(cls_or_store.has_session_rollup(c))
+    import json
+
+    row = c.execute("SELECT data FROM state WHERE key='session_rollup_version'").fetchone()
+    return bool(row and json.loads(row[0]) == 1)
+
+
 def _session_breakdown(cls: Any, c: Any, start: float, end: float, scope: Any, aliases: Any, ids: Any = None) -> tuple:
     """Read grouped events once and keep two independent grains for pricing.
 
@@ -265,15 +282,20 @@ def _session_breakdown(cls: Any, c: Any, start: float, end: float, scope: Any, a
         where += ' AND session IN (' + ','.join('?' for _ in ids) + ')'
         args.extend(ids)
     sums = ','.join(f'SUM({k}) AS {k}' for k in METRICS)
+    use_rollup = _can_use_session_rollup(cls, c, start, end)
+    source_table = 'session_daily' if use_rollup else 'events'
+    ts_expr = (
+        'MIN(first_ts) AS first_ts,MAX(last_ts) AS last_ts' if use_rollup else 'MIN(ts) AS first_ts,MAX(ts) AS last_ts'
+    )
     sessions, projects, members = {}, {}, {}
     sessionless = 0
     for row in c.execute(
         "SELECT session,model,date(ts,'unixepoch','+9 hours') AS day,"
         + cls.ACCOUNT_SQL
-        + ''' AS account, MAX(route) AS route,project,MAX(agent_kind) AS kind,
-            MIN(ts) AS first_ts,MAX(ts) AS last_ts,SUM(requests) AS requests,'''
+        + f''' AS account, MAX(route) AS route,project,MAX(agent_kind) AS kind,
+            {ts_expr},SUM(requests) AS requests,'''
         + sums
-        + ' FROM events WHERE '
+        + f' FROM {source_table} WHERE '
         + where
         + ' GROUP BY session,model,day,4,project',
         args,
@@ -386,17 +408,16 @@ def sessions_and_projects(cls: Any, c: Any, start: float, end: float, pricing: A
     return top, len(sessions), sessionless, sorted(projects.values(), key=token_total, reverse=True)
 
 
-def _session_models(c: Any, session: Any, sums: Any, pricing: Any) -> tuple[Any, Any, Any]:
+def _build_session_models(
+    model_day: dict[tuple[str, str, str], dict[str, Any]], pricing: Any
+) -> tuple[list[dict[str, Any]], float, bool]:
     from .pricing import estimate, rate_for
     from .store import METRICS
 
-    models, by_key, cost, rated = [], {}, 0.0, False
-    for r in c.execute(
-        "SELECT route,model,date(ts,'unixepoch','+9 hours') AS day,MIN(ts) AS first_ts,MAX(ts) AS last_ts,"
-        'COALESCE(SUM(requests),0) AS requests,' + sums + ' FROM events WHERE session=? GROUP BY route,model,day',
-        (session,),
-    ):
-        row = dict(r)
+    models: list[dict[str, Any]] = []
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    cost, rated = 0.0, False
+    for row in model_day.values():
         rate = rate_for(row['model'], pricing, row['day']) if pricing else None
         part = estimate(row, rate) if rate else None
         mkey = (row['route'], row['model'])
@@ -419,26 +440,22 @@ def _session_models(c: Any, session: Any, sums: Any, pricing: Any) -> tuple[Any,
         for k in METRICS:
             entry[k] += row[k]
         if part is not None:
-            entry['cost'] = (entry['cost'] or 0) + part
+            entry['cost'] = (entry['cost'] or 0.0) + part
             cost += part
             rated = True
     return models, cost, rated
 
 
-def _session_hours_and_efforts(c: Any, session: Any, sums: Any, pricing: Any) -> tuple[Any, Any, Any]:
+def _build_session_hours_and_efforts(
+    hour_buckets: dict[int, list[int]], effort_day: dict[tuple[str, str, Any, Any, str], dict[str, Any]], pricing: Any
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     from .insights import token_total
     from .pricing import estimate, rate_for
 
     hours, cache_hours = [], []
-    for r in c.execute(
-        'SELECT CAST(ts/3600 AS INTEGER),SUM(requests),'
-        'SUM(uncached_input),SUM(cached_input),SUM(output),SUM(cache_creation) '
-        'FROM events WHERE session=? GROUP BY 1 ORDER BY 1',
-        (session,),
-    ):
-        hour_ts = r[0] * 3600
-        reqs = r[1] or 0
-        uncached, cached, output_t, cache_create = r[2] or 0, r[3] or 0, r[4] or 0, r[5] or 0
+    for hr in sorted(hour_buckets):
+        reqs, uncached, cached, output_t, cache_create = hour_buckets[hr]
+        hour_ts = hr * 3600
         tok = uncached + cached + output_t + cache_create
         inp = uncached + cached + cache_create
         hours.append(dict(hour=hour_ts, requests=reqs, tokens=tok))
@@ -455,15 +472,8 @@ def _session_hours_and_efforts(c: Any, session: Any, sums: Any, pricing: Any) ->
                 avg_context=round(inp / reqs) if reqs else None,
             )
         )
-    efforts_map = {}
-    for r in c.execute(
-        "SELECT route,model,effort,speed,date(ts,'unixepoch','+9 hours') AS day,"
-        'COALESCE(SUM(requests),0) AS requests,'
-        + sums
-        + ' FROM events WHERE session=? GROUP BY route,model,effort,speed,day',
-        (session,),
-    ):
-        row = dict(r)
+    efforts_map: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in effort_day.values():
         ekey = (row['route'], row['model'], row['effort'], row['speed'])
         entry = efforts_map.setdefault(
             ekey,
@@ -493,18 +503,10 @@ def _session_hours_and_efforts(c: Any, session: Any, sums: Any, pricing: Any) ->
     return hours, cache_hours, efforts
 
 
-def _session_call_tree(c: Any, session: Any) -> list[Any]:
-    raw_events = [
-        dict(r)
-        for r in c.execute(
-            'SELECT id,parent_id,agent_kind,route,model,requests,advisor_calls,'
-            'uncached_input,cached_input,output,cache_creation,reasoning '
-            'FROM events WHERE session=? ORDER BY ts,id',
-            (session,),
-        )
-    ]
+def _build_session_tree(raw_events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     parent_lookup = {ev['id']: (ev['agent_kind'] or 'main', ev['route'], ev['model']) for ev in raw_events}
-    roots, children_by_parent = {}, {}
+    roots: dict[tuple[Any, ...], dict[str, Any]] = {}
+    children_by_parent: dict[tuple[Any, ...], dict[tuple[Any, ...], dict[str, Any]]] = {}
     fields = ('requests', 'advisor_calls', 'uncached_input', 'cached_input', 'cache_creation', 'output', 'reasoning')
     for ev in raw_events:
         pid = ev['parent_id']
@@ -546,22 +548,110 @@ def _session_call_tree(c: Any, session: Any) -> list[Any]:
     ]
 
 
+def _build_session_views(
+    raw_events: list[dict[str, Any]], pricing: Any
+) -> tuple[
+    list[dict[str, Any]],
+    float,
+    bool,
+    Any,
+    Any,
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    """Build models, meta, hourly cache series, effort breakdown, and call tree in a single pass."""
+    from .store import KST, METRICS
+
+    model_day: dict[tuple[str, str, str], dict[str, Any]] = {}
+    hour_buckets: dict[int, list[int]] = {}
+    effort_day: dict[tuple[str, str, Any, Any, str], dict[str, Any]] = {}
+    project: Any = None
+    kind: Any = None
+
+    for ev in raw_events:
+        ts = ev['ts']
+        day = datetime.fromtimestamp(ts, KST).strftime('%Y-%m-%d')
+        reqs = ev['requests'] or 0
+        if ev['project'] is not None and (project is None or ev['project'] > project):
+            project = ev['project']
+        if ev['agent_kind'] is not None and (kind is None or ev['agent_kind'] > kind):
+            kind = ev['agent_kind']
+
+        md = model_day.setdefault(
+            (ev['route'], ev['model'], day),
+            dict(
+                route=ev['route'],
+                model=ev['model'],
+                day=day,
+                first_ts=ts,
+                last_ts=ts,
+                requests=0,
+                **dict.fromkeys(METRICS, 0),
+            ),
+        )
+        md['first_ts'] = min(md['first_ts'], ts)
+        md['last_ts'] = max(md['last_ts'], ts)
+        md['requests'] += reqs
+        for k in METRICS:
+            md[k] += ev[k] or 0
+
+        hb = hour_buckets.setdefault(int(ts / 3600), [0, 0, 0, 0, 0])
+        hb[0] += reqs
+        hb[1] += ev['uncached_input'] or 0
+        hb[2] += ev['cached_input'] or 0
+        hb[3] += ev['output'] or 0
+        hb[4] += ev['cache_creation'] or 0
+
+        ed = effort_day.setdefault(
+            (ev['route'], ev['model'], ev['effort'], ev['speed'], day),
+            dict(
+                route=ev['route'],
+                model=ev['model'],
+                effort=ev['effort'],
+                speed=ev['speed'],
+                day=day,
+                requests=0,
+                **dict.fromkeys(METRICS, 0),
+            ),
+        )
+        ed['requests'] += reqs
+        for k in METRICS:
+            ed[k] += ev[k] or 0
+
+    models, cost, rated = _build_session_models(model_day, pricing)
+    hours, cache_hours, efforts = _build_session_hours_and_efforts(hour_buckets, effort_day, pricing)
+    tree = _build_session_tree(raw_events)
+    return models, cost, rated, project, kind, hours, cache_hours, efforts, tree
+
+
 def session_detail(store: Any, session: Any, pricing: Any = None) -> Any:
     """One session's models, hourly activity and cache share; no message content exists here."""
     from .insights import token_total
     from .reconciliation import add, supplements
     from .store import METRICS
 
-    sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
+    cols = ','.join(METRICS)
     with store.connect() as c:
         c.execute('BEGIN')
-        models, cost, rated = _session_models(c, session, sums, pricing)
-        if not models:
+        raw_events = [
+            dict(r)
+            for r in c.execute(
+                f'SELECT id,parent_id,ts,route,model,project,agent_kind,effort,speed,requests,{cols} '
+                'FROM events WHERE session=? ORDER BY ts,id',
+                (session,),
+            )
+        ]
+        has_evidence = (
+            c.execute('SELECT 1 FROM usage_evidence WHERE session=? LIMIT 1', (session,)).fetchone() is not None
+        )
+        if not raw_events:
+            if not has_evidence:
+                return dict(session=session, models=[], hours=[], cache_hours=[], efforts=[], tree=[])
             evidence = c.execute(
                 'SELECT * FROM usage_evidence WHERE session=? ORDER BY end DESC LIMIT 1', (session,)
             ).fetchone()
-            if not evidence:
-                return dict(session=session, models=[], hours=[], cache_hours=[], efforts=[], tree=[])
             models = [
                 dict(
                     route=evidence['route'],
@@ -573,17 +663,20 @@ def session_detail(store: Any, session: Any, pricing: Any = None) -> Any:
                     **dict.fromkeys(METRICS, 0),
                 )
             ]
-        meta = c.execute('SELECT MAX(project),MAX(agent_kind) FROM events WHERE session=?', (session,)).fetchone()
-        hours, cache_hours, efforts = _session_hours_and_efforts(c, session, sums, pricing)
-        tree = _session_call_tree(c, session)
-        extra, _ = supplements(c)
+            cost, rated, project, kind = 0.0, False, None, None
+            hours, cache_hours, efforts, tree = [], [], [], []
+        else:
+            models, cost, rated, project, kind, hours, cache_hours, efforts, tree = _build_session_views(
+                raw_events, pricing
+            )
+        extra, _ = supplements(c) if has_evidence else ([], [])
     totals = {k: sum(m[k] for m in models) for k in METRICS}
     for m in models:
         m['cost'] = round(m['cost'], 4) if m['cost'] is not None else None
     data = dict(
         session=session,
-        project=meta[0],
-        kind=meta[1],
+        project=project,
+        kind=kind,
         first_ts=min(m['first_ts'] for m in models),
         last_ts=max(m['last_ts'] for m in models),
         requests=sum(m['requests'] for m in models),
@@ -601,9 +694,11 @@ def session_detail(store: Any, session: Any, pricing: Any = None) -> Any:
         if e['session'] != session:
             continue
         add(data['totals'], e)
-        m = next((m for m in data['models'] if m['route'] == e['route'] and m['model'] == e['model']), None)
-        if m is None:
-            m = dict(
+        model_entry: dict[str, Any] | None = next(
+            (item for item in data['models'] if item['route'] == e['route'] and item['model'] == e['model']), None
+        )
+        if model_entry is None:
+            model_entry = dict(
                 route=e['route'],
                 model=e['model'] or 'unknown',
                 requests=0,
@@ -612,15 +707,15 @@ def session_detail(store: Any, session: Any, pricing: Any = None) -> Any:
                 last_ts=e['end'],
                 **dict.fromkeys(METRICS, 0),
             )
-            data['models'].append(m)
-        add(m, e)
+            data['models'].append(model_entry)
+        add(model_entry, e)
         lo, hi = int(e['start'] // 3600) * 3600, int((e['end'] - 0.000001) // 3600) * 3600
         if lo == hi:
-            h = next((h for h in hours if h['hour'] == lo), None)
-            if h is None:
-                h = dict(hour=lo, requests=0, tokens=0)
-                hours.append(h)
-            h['tokens'] += e['tokens']
+            hour_entry: dict[str, Any] | None = next((item for item in hours if item['hour'] == lo), None)
+            if hour_entry is None:
+                hour_entry = dict(hour=lo, requests=0, tokens=0)
+                hours.append(hour_entry)
+            hour_entry['tokens'] += e['tokens']
         else:
             data['unallocated_intervals'].append(dict(start=e['start'], end=e['end'], tokens=e['tokens']))
     data['models'].sort(key=lambda m: -token_total(m))

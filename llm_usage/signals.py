@@ -16,7 +16,7 @@ SPIKE_TOKENS = 'uncached_input+cached_input+output+cache_creation'
 
 
 def quota_events(
-    c: Any, route: Any, bucket: Any, source: Any, now: Any, days: Any = EVENT_DAYS, since: int = 0
+    c: Any, route: Any, bucket: Any, source: Any, now: Any, days: Any = EVENT_DAYS, since: float = 0
 ) -> dict[str, Any]:
     """Exhaustion (remaining reaching 0 from above) and recovery (a new reset with
     more remaining) observed in one source's history of a bucket."""

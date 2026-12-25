@@ -250,6 +250,7 @@ def current_month_summary(
         now=now,
         origins=False,
         include_extras=False,
+        include_live=False,
     )
     subs = []
     for s in usage.get('subscriptions') or []:
@@ -434,9 +435,14 @@ def build(
     )
     # One reading of the server totals serves every period below.
     with held():
-        today = store.usage(period='today', granularity='hour', **span)
+        today = store.usage(period='today', granularity='hour', include_live=False, **span)
         week = store.usage(
-            period='custom', start=_day(monday), end=_day(monday + timedelta(days=6)), granularity='day', **span
+            period='custom',
+            start=_day(monday),
+            end=_day(monday + timedelta(days=6)),
+            granularity='day',
+            include_live=False,
+            **span,
         )
         last30 = store.usage(period='30d', granularity='day', **span)
         projects, project_costs = _projects(

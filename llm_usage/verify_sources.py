@@ -16,7 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .claude_accounts import transcript_sources
-from .record_files import RecordReadError, compressed, open_record, record_files, unsupported_files
+from .record_files import RecordReadError, compressed, open_record, scan_record_tree
 from .sqlite_ro import file_identity, open_readonly
 from .store import identity, stamp
 
@@ -533,9 +533,10 @@ def _aside(c, cfg, checkpoints):
         if not root.exists():
             counts['unavailable_sources'] += 1
             continue
-        counts['unsupported_files'] += unsupported_files(root)
+        scanned, scanned_unsupported = scan_record_tree(root)
+        counts['unsupported_files'] += scanned_unsupported
         # Every record file the collector reads there; a session is the folder a file sits in.
-        for path in record_files(root):
+        for path, _ in scanned:
             counts['source_files'] += 1
             checkpoint = checkpoints.get('file:' + str(path))
             if not checkpoint:
@@ -613,8 +614,9 @@ def reconcile_sources(path, cfg):
                 if not root.is_dir():
                     counts['unavailable_sources'] += 1
                     continue
-                counts['unsupported_files'] += unsupported_files(root)
-                paths = record_files(root)
+                scanned, scanned_unsupported = scan_record_tree(root)
+                counts['unsupported_files'] += scanned_unsupported
+                paths = [p for p, _ in scanned]
                 if not paths:
                     empty_roots.append(root)
                 for path in paths:

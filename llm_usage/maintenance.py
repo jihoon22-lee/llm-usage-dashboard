@@ -9,6 +9,7 @@ from typing import Any
 
 from .backup import error_text, run_backup, save_result
 from .collect_sources import prune_stale_file_state
+from .db.migrations import storage_compaction_pending
 from .reconcile_job import ReconcileFailed
 from .util import LOGGER, log_exception
 from .verify import VERIFY_FORMAT, failed
@@ -43,6 +44,7 @@ class DailyJobs:
         self.pending: dict[str, Future[dict[str, Any]]] = {}
         self.last: dict[str, dict[str, Any]] = {}
         self._backup_request_id: int = 0
+        self._compact_done: bool = False
 
     def __enter__(self) -> DailyJobs:
         return self
@@ -58,6 +60,8 @@ class DailyJobs:
         try:
             if name == 'backup':
                 return run_backup(self.settings['database'], cancel=self.cancel)
+            if name == 'compact':
+                return self.store.compact_storage()
             return _verify(self.store, self.settings, self.cancel)
         except CancelledError:
             raise
@@ -88,6 +92,10 @@ class DailyJobs:
                 except Exception as exc:
                     log_exception('daily rollup rebuild', exc)
                     outcome['error'] = error_text(exc)
+            if name == 'compact':
+                if outcome.get('ok', True):
+                    self._compact_done = True
+                continue
             with self.store.connect() as c:
                 if name == 'backup':
                     outcome = save_result(self.store, c, outcome)
@@ -106,6 +114,7 @@ class DailyJobs:
 
     def tick(self, now: float, current_settings: dict[str, Any]) -> None:
         manual_backup_id = 0
+        compact_needed = False
         with self.store.connect() as c:
             if not self.last:
                 self.last = {name: self.store.state(c, name, {}) or {} for name in ('backup', 'verify')}
@@ -115,12 +124,19 @@ class DailyJobs:
             done_id = self.store.state(c, 'backup_completed_id', 0) or 0
             if req_id > done_id:
                 manual_backup_id = req_id
+            if not self._compact_done and 'compact' not in self.pending:
+                compact_needed = storage_compaction_pending(c)
+                if not compact_needed:
+                    self._compact_done = True
         self._finish(current_settings)
         launched = []
         if manual_backup_id and 'backup' not in self.pending:
             self._backup_request_id = manual_backup_id
             self.pending['backup'] = self.pool.submit(self._run, 'backup')
             launched.append(self.pending['backup'])
+        if compact_needed and 'compact' not in self.pending:
+            self.pending['compact'] = self.pool.submit(self._run, 'compact')
+            launched.append(self.pending['compact'])
         for name, previous in self.last.items():
             if name not in self.pending and self.due(previous.get('ts', 0), previous.get('ok', True), now):
                 self.pending[name] = self.pool.submit(self._run, name)

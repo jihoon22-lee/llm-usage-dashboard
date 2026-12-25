@@ -125,7 +125,9 @@ def record_tokens(directory: Any, data: Any, checked: Any) -> None:
     # SQLite serializes concurrent TUI callbacks on Windows and WSL. No raw stdin.
     fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
     os.close(fd)
-    with closing(sqlite3.connect(path, timeout=1)) as c, c:
+    with closing(sqlite3.connect(path, timeout=3)) as c, c:
+        c.execute('PRAGMA journal_mode=WAL')
+        c.execute('PRAGMA synchronous=NORMAL')
         c.execute(
             'CREATE TABLE IF NOT EXISTS observations (id TEXT PRIMARY KEY, first_seen REAL, last_seen REAL, data TEXT)'
         )
