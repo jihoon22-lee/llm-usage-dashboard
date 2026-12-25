@@ -1,7 +1,7 @@
 import { formatHours, percent, quotaLabel, when } from '../../lib/format';
 import type { ReportQuotaUseRow } from '../../lib/types';
 
-export function QuotaUseTable({ rows, fromTs }: { rows: ReportQuotaUseRow[]; fromTs?: number | null }) {
+export function QuotaUseTable({ rows, fromTs }: { rows: ReportQuotaUseRow[]; fromTs?: number | null | undefined }) {
   if (!rows.length) return null;
   return (
     <details className="border-t border-[var(--border)] pt-2.5">

@@ -10,11 +10,15 @@ from .schema import DETAILS, METRICS, NAMED_EFFORT_ROUTES, TOKENS, clean_label, 
 class EventsMixin:
     if TYPE_CHECKING:
         INIT_TIMEOUT: float
+        table: str
 
         def connect(self, timeout: Any = None) -> Any: ...
         def state(self, c: Any, key: Any, default: Any = None) -> Any: ...
         def save_state(self, c: Any, key: Any, value: Any) -> Any: ...
         def bump_data_version(self, c: Any) -> Any: ...
+
+    SESSION_ROLLUP_VERSION = 1
+    SESSION_DAY_SQL = 'CAST((ts+32400)/86400 AS INTEGER)*86400-32400'
 
     def _ensure_rollup(self) -> None:
         """Hourly sums of events, kept by triggers so every write path (upserts, codex
@@ -87,23 +91,147 @@ class EventsMixin:
         + ',SUM(requests),account,effort FROM events GROUP BY 1,2,3,4,5,6,account,effort'
     )
     ROLLUP_INSERT = 'INSERT INTO usage_hourly ' + ROLLUP_SELECT
+    SESSION_ROLLUP_SELECT = (
+        'SELECT CAST((ts+32400)/86400 AS INTEGER)*86400-32400,provider,route,model,project,agent_kind,account,session,'
+        + ','.join(f'SUM({k})' for k in METRICS)
+        + ',SUM(requests),COUNT(*),MIN(ts),MAX(ts) FROM events GROUP BY 1,2,3,4,5,6,7,8'
+    )
+    SESSION_ROLLUP_INSERT = 'INSERT INTO session_daily ' + SESSION_ROLLUP_SELECT
+
+    def has_session_rollup(self, c: Any) -> bool:
+        """True when whole-day session/project queries can read the trigger-maintained session_daily rollup."""
+        return self.table == 'usage_hourly' and self.state(c, 'session_rollup_version') == self.SESSION_ROLLUP_VERSION
+
+    def ensure_session_rollup(self) -> None:
+        """Daily session/project rollup kept by triggers alongside usage_hourly.
+
+        Keyed on KST midnight so whole-day session and project breakdowns scan a few
+        thousand rows instead of the entire events table while preserving exact MIN/MAX
+        event timestamps and exact event counts.
+        """
+        with self.connect() as c:
+            if self.state(c, 'session_rollup_version') == self.SESSION_ROLLUP_VERSION:
+                return
+        key = ','.join(
+            [
+                'ts',
+                'provider',
+                'route',
+                'model',
+                'IFNULL(project,char(0))',
+                'IFNULL(agent_kind,char(0))',
+                'IFNULL(account,char(0))',
+                'IFNULL(session,char(0))',
+            ]
+        )
+        old_day = 'CAST((OLD.ts+32400)/86400 AS INTEGER)*86400-32400'
+        new_day = 'CAST((NEW.ts+32400)/86400 AS INTEGER)*86400-32400'
+        match = ' AND '.join(
+            [
+                f'ts={old_day}',
+                'provider=OLD.provider',
+                'route=OLD.route',
+                'model=OLD.model',
+                'project IS OLD.project',
+                'agent_kind IS OLD.agent_kind',
+                'account IS OLD.account',
+                'session IS OLD.session',
+            ]
+        )
+        ev_match = ' AND '.join(
+            [
+                'ts>=session_daily.ts',
+                'ts<session_daily.ts+86400',
+                'provider=OLD.provider',
+                'route=OLD.route',
+                'model=OLD.model',
+                'project IS OLD.project',
+                'agent_kind IS OLD.agent_kind',
+                'account IS OLD.account',
+                'session IS OLD.session',
+            ]
+        )
+        add = (
+            f'INSERT INTO session_daily VALUES ({new_day},NEW.provider,NEW.route,NEW.model,'
+            f'NEW.project,NEW.agent_kind,NEW.account,NEW.session,'
+            f"{','.join('NEW.' + k for k in METRICS)},NEW.requests,1,NEW.ts,NEW.ts) "
+            f'ON CONFLICT({key}) DO UPDATE SET '
+            f"{','.join(f'{k}={k}+excluded.{k}' for k in METRICS)},"
+            'requests=requests+excluded.requests,row_count=row_count+1,'
+            'first_ts=MIN(first_ts,excluded.first_ts),last_ts=MAX(last_ts,excluded.last_ts);'
+        )
+        remove = (
+            f"UPDATE session_daily SET {','.join(f'{k}={k}-OLD.{k}' for k in METRICS)},"
+            f'requests=requests-OLD.requests,row_count=row_count-1 WHERE {match};'
+            f'DELETE FROM session_daily WHERE {match} AND row_count<=0;'
+            f'UPDATE session_daily SET '
+            f'first_ts=COALESCE((SELECT MIN(ts) FROM events WHERE {ev_match}),first_ts),'
+            f'last_ts=COALESCE((SELECT MAX(ts) FROM events WHERE {ev_match}),last_ts) '
+            f'WHERE {match} AND (OLD.ts<=first_ts OR OLD.ts>=last_ts);'
+        )
+        with self.connect(timeout=self.INIT_TIMEOUT) as c:
+            c.execute('BEGIN IMMEDIATE')
+            if self.state(c, 'session_rollup_version') == self.SESSION_ROLLUP_VERSION:
+                return
+            for statement in [
+                'DROP TABLE IF EXISTS session_daily',
+                f'CREATE TABLE session_daily (ts INTEGER NOT NULL, provider TEXT NOT NULL, route TEXT NOT NULL, '
+                f'model TEXT NOT NULL, project TEXT, agent_kind TEXT, account TEXT, session TEXT, '
+                f"{','.join(k + ' INTEGER NOT NULL' for k in METRICS)}, requests INTEGER NOT NULL, "
+                'row_count INTEGER NOT NULL, first_ts REAL NOT NULL, last_ts REAL NOT NULL)',
+                f'CREATE UNIQUE INDEX session_daily_key ON session_daily({key})',
+                'CREATE INDEX session_daily_project_ts ON session_daily(project,ts)',
+                'DROP TRIGGER IF EXISTS events_session_daily_insert',
+                'DROP TRIGGER IF EXISTS events_session_daily_delete',
+                'DROP TRIGGER IF EXISTS events_session_daily_update',
+                f'CREATE TRIGGER events_session_daily_insert AFTER INSERT ON events BEGIN {add} END',
+                f'CREATE TRIGGER events_session_daily_delete AFTER DELETE ON events BEGIN {remove} END',
+                f'CREATE TRIGGER events_session_daily_update AFTER UPDATE ON events BEGIN {remove} {add} END',
+                self.SESSION_ROLLUP_INSERT,
+            ]:
+                c.execute(statement)
+            self.save_state(c, 'session_rollup_version', self.SESSION_ROLLUP_VERSION)
+
+    def compact_storage(self) -> dict[str, Any]:
+        """Run idempotent one-time WITHOUT ROWID table compaction and lossless limit_history dedup."""
+        from .migrations import compact_key_tables, dedup_limit_history
+
+        with self.connect(timeout=self.INIT_TIMEOUT) as c:
+            compacted = compact_key_tables(c)
+            deduped = dedup_limit_history(c)
+        return dict(compacted=compacted, deduped=deduped)
 
     def rebuild_rollup(self) -> None:
-        """Recompute usage_hourly from events in one transaction. The collector does this
-        at start: a process running older code (no recursive triggers) may have written
-        events while the triggers already existed."""
-        with self.connect() as c:
+        """Recompute usage_hourly (and session_daily when enabled) from events in one transaction.
+        The collector does this at start if an older process (without recursive triggers) drifted it."""
+        with self.connect(timeout=self.INIT_TIMEOUT) as c:
             c.execute('BEGIN IMMEDIATE')
             c.execute('DELETE FROM usage_hourly')
             c.execute(self.ROLLUP_INSERT)
+            if self.state(c, 'session_rollup_version') == self.SESSION_ROLLUP_VERSION:
+                c.execute('DELETE FROM session_daily')
+                c.execute(self.SESSION_ROLLUP_INSERT)
 
     def rollup_matches(self) -> bool:
-        """True when usage_hourly equals a fresh aggregation of events (daily self-check)."""
+        """True when usage_hourly (and session_daily when active) equals a fresh aggregation of events."""
         with self.connect() as c:
             c.execute('BEGIN')
-            fresh = set(map(tuple, c.execute(self.ROLLUP_SELECT)))
-            kept = set(map(tuple, c.execute('SELECT * FROM usage_hourly')))
-        return fresh == kept
+            diff = c.execute(
+                f'WITH fresh AS MATERIALIZED ({self.ROLLUP_SELECT}) '
+                'SELECT EXISTS(SELECT * FROM fresh EXCEPT SELECT * FROM usage_hourly) '
+                'OR EXISTS(SELECT * FROM usage_hourly EXCEPT SELECT * FROM fresh)'
+            ).fetchone()[0]
+            if diff:
+                return False
+            if self.state(c, 'session_rollup_version') == self.SESSION_ROLLUP_VERSION:
+                sdiff = c.execute(
+                    f'WITH fresh AS MATERIALIZED ({self.SESSION_ROLLUP_SELECT}) '
+                    'SELECT EXISTS(SELECT * FROM fresh EXCEPT SELECT * FROM session_daily) '
+                    'OR EXISTS(SELECT * FROM session_daily EXCEPT SELECT * FROM fresh)'
+                ).fetchone()[0]
+                if sdiff:
+                    return False
+        return True
 
     def event(
         self,

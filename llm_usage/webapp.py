@@ -8,7 +8,7 @@ import socket
 import threading
 import time
 import traceback
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, abort, jsonify, request, send_from_directory, session
@@ -118,6 +118,8 @@ class _WebAppContext:
         self.config_lock = threading.RLock()
         self.base_local = {key: config[key] for key in LOCAL_KEYS if key in config}
         self.local_sig: tuple[int, int, int] | None = None
+        self._index_sig: tuple[int, int, int] | None = None
+        self._index_html: str | None = None
         self.sync_config()
 
     def _file_sig(self, path: Path) -> tuple[int, int, int] | None:
@@ -221,12 +223,15 @@ class _WebAppContext:
     def index(self) -> Response:
         refresh_sec = int(self.config.get('refresh_seconds', 300))
         built_index = self.dist_root / 'index.html'
-        if built_index.is_file():
-            html = built_index.read_text(encoding='utf-8')
+        sig = self._file_sig(built_index)
+        if sig is not None:
+            if sig != self._index_sig or self._index_html is None:
+                self._index_html = built_index.read_text(encoding='utf-8')
+                self._index_sig = sig
             html = re.sub(
                 r'<meta\s+name="llm-refresh"\s+content="[^"]*"\s*/?>',
                 f'<meta name="llm-refresh" content="{refresh_sec}">',
-                html,
+                self._index_html,
                 count=1,
             )
             return Response(html, mimetype='text/html; charset=utf-8')
@@ -242,10 +247,12 @@ class _WebAppContext:
         return Response(fallback, mimetype='text/html; charset=utf-8')
 
     def service_worker(self) -> Response:
-        return send_from_directory(self.app.static_folder, 'sw.js', mimetype='text/javascript')
+        return send_from_directory(self.app.static_folder or self.web_root, 'sw.js', mimetype='text/javascript')
 
     def manifest(self) -> Response:
-        return send_from_directory(self.app.static_folder, 'manifest.json', mimetype='application/manifest+json')
+        return send_from_directory(
+            self.app.static_folder or self.web_root, 'manifest.json', mimetype='application/manifest+json'
+        )
 
     def bootstrap(self) -> Response:
         return jsonify(csrf=session['csrf'], refresh_seconds=self.config.get('refresh_seconds', 300))
@@ -270,7 +277,7 @@ class _WebAppContext:
             }
         )
 
-    def _refused(self, what: str, error: BaseException, description: str) -> None:
+    def _refused(self, what: str, error: BaseException, description: str) -> NoReturn:
         frame = traceback.extract_tb(error.__traceback__)[-1]
         self.app.logger.warning(
             '%s request refused: %s at %s:%d', what, type(error).__name__, Path(frame.filename).name, frame.lineno
@@ -397,6 +404,8 @@ class _WebAppContext:
         result, wait = trigger_manual_backup(self.store)
         if result is None:
             return jsonify(ok=False, error=f'백업은 {wait}초 뒤에 다시 실행할 수 있습니다.', retry_after=wait), 429
+        if result.get('accepted'):
+            return jsonify(result), 202
         if not result.get('ok'):
             return jsonify(ok=False, backup=result, error=result.get('error') or '백업 실패'), 500
         return jsonify(ok=True, backup=result)
@@ -431,7 +440,14 @@ class _WebAppContext:
             )
 
     def limits(self) -> Response:
-        return jsonify(self.store.limits(ended=ended_routes(self.config), names=account_names(self.config)))
+        include_history = request.args.get('history') != '0'
+        return jsonify(
+            self.store.limits(
+                ended=ended_routes(self.config),
+                names=account_names(self.config),
+                include_history=include_history,
+            )
+        )
 
     def codex_activity(self) -> Response:
         from .codex_activity import activity
@@ -568,7 +584,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         config['config_file'] = str(config_path())
     if config.get('config_file') and 'pricing_file' not in config:
         config['pricing_file'] = str(Path(config['config_file']).parent / 'pricing.json')
-    store = Store(config['database'], thresholds=config.get('thresholds'))
+    store = Store(config['database'], thresholds=config.get('thresholds'), defer_heavy=True)
     app = Flask(__name__, static_folder=None)
     ctx = _WebAppContext(app, config, store)
     app.static_folder = str(ctx.web_root)

@@ -186,8 +186,10 @@ class BackfillAndReconcileWorkerTests(unittest.TestCase):
         self.assertEqual((row['session'], row['project'], row['agent_kind']), ('s-c1', 'proj', 'sub'))
 
         # 3. OpenCode SQLite: with session table AND without session table
+        from contextlib import closing
+
         oc1 = self.root / 'opencode1.db'
-        with sqlite3.connect(oc1) as oc:
+        with closing(sqlite3.connect(oc1)) as oc, oc:
             oc.execute('CREATE TABLE session (id TEXT, directory TEXT, parent_id TEXT)')
             oc.execute('CREATE TABLE message (id TEXT, session_id TEXT)')
             oc.execute("INSERT INTO session VALUES ('oc-s1', '/code/alpha', 'parent-1')")
@@ -202,14 +204,14 @@ class BackfillAndReconcileWorkerTests(unittest.TestCase):
         self.assertEqual((row['session'], row['project'], row['agent_kind']), ('oc-s1', 'alpha', 'sub'))
 
         oc2 = self.root / 'opencode2.db'
-        with sqlite3.connect(oc2) as oc:
+        with closing(sqlite3.connect(oc2)) as oc, oc:
             oc.execute('CREATE TABLE message (id TEXT)')
             oc.execute("INSERT INTO message VALUES ('oc-m2')")
         collect_backfill.backfill_opencode(self.store, oc2)
 
         # 4. Devin SQLite: with sessions table + malformed/user/missing-rid rows
         devin_db = self.root / 'sessions.db'
-        with sqlite3.connect(devin_db) as dv:
+        with closing(sqlite3.connect(devin_db)) as dv, dv:
             dv.execute('CREATE TABLE sessions (id TEXT, working_directory TEXT)')
             dv.execute('CREATE TABLE message_nodes (session_id TEXT, chat_message TEXT)')
             dv.execute("INSERT INTO sessions VALUES ('dv-s1', '/repo/beta')")
@@ -822,6 +824,69 @@ class CollectorAndTelemetryCoverageTests(unittest.TestCase):
         res = telemetry.ingest(self.store, payload, now=1700000000.0)
         self.assertEqual(res['ignored'], 2)
         self.assertEqual(res['invalid'], 1)
+
+    def test_config_util_sqlite_ro_and_install_edge_branches(self):
+        import errno
+        import sys
+        import urllib.error
+        from llm_usage import config as cfg_mod, sqlite_ro, util
+
+        # config.py branches: local_problem, account_names, ended_routes, missing database
+        self.assertIsNone(cfg_mod.local_problem({}))
+        self.assertEqual(cfg_mod.account_names(None), {})
+        self.assertEqual(cfg_mod.ended_routes({'ended_subscriptions': 'invalid'}), set())
+        bad_local = self.root / 'local.json'
+        bad_local.write_text('[]')
+        self.assertEqual(cfg_mod.local_problem({'database': str(self.root / 'usage.db')}), 'NotAnObject')
+        bad_local.write_text('{broken')
+        self.assertEqual(cfg_mod.local_problem({'database': str(self.root / 'usage.db')}), 'JSONDecodeError')
+
+        # util.py branches: IPv6, IPv4-mapped IPv6, private hostnames, ports, error_kind
+        self.assertTrue(util.is_public_ip('::ffff:93.184.216.34'))
+        self.assertFalse(util.is_public_ip('::ffff:127.0.0.1'))
+        self.assertEqual(
+            util.validate_https_url('https://[2606:2800:220:1:248:1893:25c8:1946]:443/hook', reject_private=True).port,
+            443,
+        )
+        for bad_url in (
+            '',
+            'http://example.com/a',
+            'https://user@example.com/',
+            'https://example.com:99999/',
+            'https://localhost/a',
+            'https://svc.internal/a',
+            'https://10.0.0.1/a',
+            'https://[::1]/a',
+            'https://bad\\path',
+        ):
+            with self.assertRaises(ValueError, msg=bad_url):
+                util.validate_https_url(bad_url, reject_private=True)
+        with self.assertRaises(ValueError):
+            util.check_public_host('127.0.0.1')
+        self.assertEqual(util.check_public_host('93.184.216.34'), ['93.184.216.34'])
+        self.assertEqual(
+            util.error_kind(urllib.error.URLError(OSError(errno.EACCES, 'denied'))),
+            'URLError(PermissionError(EACCES))',
+        )
+
+        # sqlite_ro._closed_wal edge branches
+        self.assertFalse(sqlite_ro._closed_wal(self.root / 'missing.db'))
+        short = self.root / 'short.db'
+        short.write_bytes(b'short')
+        self.assertFalse(sqlite_ro._closed_wal(short))
+
+        # packaging/install.py unit rendering & healthy() timeout path
+        packaging_dir = str(Path(__file__).resolve().parents[1] / 'packaging')
+        if packaging_dir not in sys.path:
+            sys.path.insert(0, packaging_dir)
+        import install as install_mod
+
+        web, collector = install_mod._render_units('svc', 1000, '/home/svc', '/etc/cfg.json', '/var/lib/data')
+        self.assertIn('MemoryHigh=192M', web)
+        self.assertIn('WatchdogSec=1800', collector)
+        with patch('urllib.request.build_opener') as mock_opener:
+            mock_opener.return_value.open.side_effect = OSError('refused')
+            self.assertFalse(install_mod.healthy(seconds=0.05))
 
 
 if __name__ == '__main__':

@@ -773,11 +773,9 @@ def _agy_cli_windows_current(store, route, source, now):
     return False
 
 
-def _poll_antigravity_cli(store, settings, contexts, now):
-    from .. import limits as _limits
-    from ..antigravity_accounts import AUTH_RELATIVE, accounts as discover_accounts, identity_of, suffix
+def _find_default_agy_home(store, settings, contexts, now):
+    from ..antigravity_accounts import AUTH_RELATIVE, accounts as discover_accounts
     from ..config import ended_routes
-    from .http import account_poll
 
     if contexts is None:
         ended = ended_routes(settings)
@@ -792,6 +790,39 @@ def _poll_antigravity_cli(store, settings, contexts, now):
                 and os.path.realpath(home['auth_file']) == own_auth
             ):
                 found = ctx, home
+    return found
+
+
+def _prepare_agy_cli_binary(store, settings, source):
+    from .. import limits as _limits
+
+    binary = settings.get('antigravity_binary') or _limits.shutil.which('agy')
+    if not binary:
+        _agy_cli_waiting(store, 'agy 실행 파일을 찾지 못했습니다.', only=source)
+        return None, None
+    build = _agy_cli_binary(store, binary)
+    if build is None:
+        _agy_cli_waiting(store, 'agy 실행 파일을 읽지 못했습니다.', only=source)
+        return None, None
+    if not build.get('supported'):
+        required = '.'.join(map(str, AGY_CLI_MIN_VERSION))
+        detail = (
+            '설치된 agy가 usage 조회에 답하지 않아 실행 파일이 바뀔 때까지 대기 중'
+            if build.get('answered') is False
+            else f"agy {required} 이상에서 조회합니다 (설치된 버전 {build.get('version') or '확인 불가'})."
+        )
+        with store.connect() as c:
+            store.source_changed(c, source, 'unavailable', detail)
+        return None, None
+    return binary, build
+
+
+def _poll_antigravity_cli(store, settings, contexts, now):
+    from .. import limits as _limits
+    from ..antigravity_accounts import identity_of, suffix
+    from .http import account_poll
+
+    found = _find_default_agy_home(store, settings, contexts, now)
     if found is None or not found[1].get('has_token'):
         _agy_cli_waiting(store, '이 홈의 Antigravity CLI 로그인을 확인하지 못해 대기 중')
         return False
@@ -804,23 +835,8 @@ def _poll_antigravity_cli(store, settings, contexts, now):
         return False
     if _agy_cli_windows_current(store, route, source, now):
         return False
-    binary = settings.get('antigravity_binary') or _limits.shutil.which('agy')
-    if not binary:
-        _agy_cli_waiting(store, 'agy 실행 파일을 찾지 못했습니다.', only=source)
-        return False
-    build = _agy_cli_binary(store, binary)
-    if build is None:
-        _agy_cli_waiting(store, 'agy 실행 파일을 읽지 못했습니다.', only=source)
-        return False
-    if not build.get('supported'):
-        required = '.'.join(map(str, AGY_CLI_MIN_VERSION))
-        detail = (
-            '설치된 agy가 usage 조회에 답하지 않아 실행 파일이 바뀔 때까지 대기 중'
-            if build.get('answered') is False
-            else f"agy {required} 이상에서 조회합니다 (설치된 버전 {build.get('version') or '확인 불가'})."
-        )
-        with store.connect() as c:
-            store.source_changed(c, source, 'unavailable', detail)
+    binary, build = _prepare_agy_cli_binary(store, settings, source)
+    if binary is None:
         return False
     auth_file = Path(home['auth_file'])
     state_key = 'antigravity_cli_poll' + suffix(route)

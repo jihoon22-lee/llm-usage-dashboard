@@ -36,7 +36,7 @@ export function MonthlySettlementsSection({
         price,
         value,
         ratio: price && value != null ? value / price : null,
-        partial: m.partial,
+        partial: Boolean(m.partial),
       };
     }),
   ];

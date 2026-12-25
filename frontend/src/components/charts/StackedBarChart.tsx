@@ -1,20 +1,20 @@
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { compact, fmt, groupSlots, niceStep, seriesDisplayLabel, total, usd } from '../../lib/format';
 import { getSeriesColors } from '../../lib/theme';
 import type { TokenMetrics, UsageSeriesPoint } from '../../lib/types';
 
 export interface StackedBarChartProps {
   series: UsageSeriesPoint[];
-  compareSeries?: { time: string; compared_time: string; values: Record<string, TokenMetrics> }[] | null;
-  compareLabel?: string;
+  compareSeries?: { time: string; compared_time: string; values: Record<string, TokenMetrics> }[] | null | undefined;
+  compareLabel?: string | undefined;
   labels: string[];
   group: string;
-  granularity?: string;
+  granularity?: string | undefined;
   metric: 'tokens' | 'cost' | 'requests';
   chartType: 'bar' | 'line';
   hiddenLabels: Set<string>;
-  onToggleLabel?: (label: string) => void;
-  onSelectTime?: (isoTime: string) => void;
+  onToggleLabel?: ((label: string) => void) | undefined;
+  onSelectTime?: ((isoTime: string) => void) | undefined;
 }
 
 export function StackedBarChart({
@@ -32,39 +32,51 @@ export function StackedBarChart({
 }: StackedBarChartProps) {
   const [hovered, setHovered] = useState<number | null>(null);
   const palette = getSeriesColors();
-  const slots = groupSlots(group, labels);
-  const colorOf = (label: string, idx: number) => palette[(slots[label] ?? idx) % palette.length];
-  const visibleLabels = labels.filter((l) => !hiddenLabels.has(l));
+  const slots = useMemo(() => groupSlots(group, labels), [group, labels]);
+  const colorOf = (label: string, idx: number) => palette[(slots[label] ?? idx) % palette.length] ?? '#10b981';
+  const visibleLabels = useMemo(() => labels.filter((l) => !hiddenLabels.has(l)), [labels, hiddenLabels]);
 
-  const valOf = (entry: TokenMetrics | undefined): number | null => {
-    if (!entry) return 0;
-    if (metric === 'requests') return entry.requests ?? 0;
-    const tokens = total(entry);
-    if (metric === 'tokens') return tokens;
-    if (!tokens) return 0;
-    return (entry.unpriced ?? 0) >= tokens ? null : entry.cost ?? null;
-  };
+  const valOf = useCallback(
+    (entry: TokenMetrics | undefined): number | null => {
+      if (!entry) return 0;
+      if (metric === 'requests') return entry.requests ?? 0;
+      const tokens = total(entry);
+      if (metric === 'tokens') return tokens;
+      if (!tokens) return 0;
+      return (entry.unpriced ?? 0) >= tokens ? null : entry.cost ?? null;
+    },
+    [metric]
+  );
 
-  const sumPoint = (point: UsageSeriesPoint) => {
-    let value = 0;
-    let missing = 0;
-    let priced = false;
-    for (const label of visibleLabels) {
-      const entry = point.values[label];
-      const amount = valOf(entry);
-      value += amount ?? 0;
-      if (metric === 'cost' && entry && total(entry)) {
-        priced ||= amount != null;
-        missing += amount == null ? total(entry) : entry.unpriced ?? 0;
+  const sumPoint = useCallback(
+    (point: UsageSeriesPoint) => {
+      let value = 0;
+      let missing = 0;
+      let priced = false;
+      for (const label of visibleLabels) {
+        const entry = point.values[label];
+        const amount = valOf(entry);
+        value += amount ?? 0;
+        if (metric === 'cost' && entry && total(entry)) {
+          priced ||= amount != null;
+          missing += amount == null ? total(entry) : entry.unpriced ?? 0;
+        }
       }
-    }
-    return { value: missing && !priced ? null : value, missing };
-  };
-  const totals = series.map(sumPoint);
-  const compareTotals = compareSeries?.map(sumPoint);
-  const rawMax = Math.max(1, ...totals.map(t => t.value ?? 0), ...(compareTotals || []).map(t => t.value ?? 0));
-  const step = niceStep(rawMax);
-  const yMax = Math.ceil(rawMax / step) * step;
+      return { value: missing && !priced ? null : value, missing };
+    },
+    [visibleLabels, valOf, metric]
+  );
+
+  const totals = useMemo(() => series.map(sumPoint), [series, sumPoint]);
+  const compareTotals = useMemo(() => compareSeries?.map(sumPoint), [compareSeries, sumPoint]);
+  const { step, yMax, ticks } = useMemo(() => {
+    const rawMax = Math.max(1, ...totals.map((t) => t.value ?? 0), ...(compareTotals || []).map((t) => t.value ?? 0));
+    const s = niceStep(rawMax);
+    const maxY = Math.ceil(rawMax / s) * s;
+    const t = [0, s, s * 2, s * 3, s * 4].filter((v) => v <= maxY + 1e-6);
+    return { step: s, yMax: maxY, ticks: t };
+  }, [totals, compareTotals]);
+  void step;
 
   const W = 760;
   const H = 240;
@@ -77,13 +89,13 @@ export function StackedBarChart({
   const yOf = (v: number) => padT + plotH - (v / Math.max(yMax, 1e-9)) * plotH;
   const colW = series.length ? plotW / series.length : plotW;
   const barW = Math.max(3, Math.min(34, colW * 0.68));
-  const ticks = [0, step, step * 2, step * 3, step * 4].filter((v) => v <= yMax + 1e-6);
 
   const fmtAxis = (v: number) => (metric === 'cost' ? usd(v) : compact(v));
   const fmtX = (iso: string) => (granularity === 'hour' && iso.includes('T') ? iso.slice(11, 16) : iso.slice(5, 10));
   const labelStride = Math.max(1, Math.ceil(series.length / 8));
 
   const hoveredPoint = hovered != null ? series[hovered] : null;
+  const hoveredTotal = hovered != null ? totals[hovered] : null;
   const hoveredCompareVal = hovered != null ? compareTotals?.[hovered] : null;
   const fmtTotal = ({ value, missing }: ReturnType<typeof sumPoint>) => {
     if (value == null) return `미산정 (${fmt(missing)} 토큰)`;
@@ -233,11 +245,11 @@ export function StackedBarChart({
           </svg>
         </div>
 
-        {hoveredPoint && (
+        {hoveredPoint && hoveredTotal && (
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-[12px] tabular">
             <span className="font-medium text-[var(--text)]">{hoveredPoint.time.slice(0, 16).replace('T', ' ')}</span>
             <span className="text-[var(--text-secondary)]">
-              합계 {fmtTotal(totals[hovered!])}
+              합계 {fmtTotal(hoveredTotal)}
             </span>
             {hoveredCompareVal != null && (
               <span className="text-[var(--muted)]">

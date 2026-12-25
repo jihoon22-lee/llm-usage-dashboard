@@ -1,15 +1,14 @@
 """Only numeric usage, opaque identities and collection metadata enter SQLite."""
 
-from typing import Any
-
 from collections import OrderedDict
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import sqlite3
 import threading
 import time  # noqa: F401 — re-exported for test monkeypatching
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from .db.events import EventsMixin
 from .db.limits_query import LimitsMixin
@@ -91,37 +90,70 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
     # stops a worker that has not booted within its 120 s timeout.
     INIT_TIMEOUT = 90
 
-    def __init__(self, path: Any, thresholds: Any = None, rollup: bool = True) -> None:
+    # Large existing databases defer session_daily build / WITHOUT ROWID compaction to the
+    # collector so the web process answers /healthz well inside deploy.py's 60 s window.
+    DEFER_HEAVY_BYTES = 32 * 1024 * 1024
+
+    def __init__(
+        self,
+        path: str | Path,
+        thresholds: Mapping[str, int] | None = None,
+        rollup: bool = True,
+        *,
+        defer_heavy: bool = False,
+    ) -> None:
         self.path = str(path)
         # Whole-hour aggregations read usage_hourly; False reads events (equivalence checks).
         self.table = 'usage_hourly' if rollup else 'events'
         self.rcount = 'COALESCE(SUM(requests),0) AS requests'
         self.thresholds = {**self.DEFAULT_THRESHOLDS, **(thresholds or {})}
-        self._memo = {}
-        self._usage_cache = OrderedDict()
+        self._memo_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
+        self._usage_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
+        self._origin_cache: OrderedDict[Any, dict[str, int]] = OrderedDict()
+        self._limits_events_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
         # gunicorn serves requests on several threads that share this Store.
         self._usage_lock = threading.Lock()
         Path(path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        large = defer_heavy and self._db_size() >= self.DEFER_HEAVY_BYTES
         with self.connect(timeout=self.INIT_TIMEOUT) as c:
             c.execute('PRAGMA journal_mode=WAL')
-            migrate(c)
+            migrate(c, compact=not large)
         self._ensure_rollup()
+        if not large:
+            self.ensure_session_rollup()
         for suffix in ('', '-wal', '-shm'):
             sidecar = Path(str(path) + suffix)
             if sidecar.exists():
                 with suppress(OSError):
                     os.chmod(sidecar, 0o600)
 
+    def _db_size(self) -> int:
+        try:
+            return Path(self.path).stat().st_size
+        except OSError:
+            return 0
+
     @contextmanager
-    def connect(self, timeout: Any = 15) -> Any:
+    def connect(self, timeout: float = 15) -> Iterator[sqlite3.Connection]:
         c = sqlite3.connect(self.path, timeout=timeout)
         c.row_factory = sqlite3.Row
+        c.execute(f'PRAGMA busy_timeout={max(1000, int(timeout * 1000))}')
         c.execute('PRAGMA synchronous=NORMAL')
         # REPLACE deletes the conflicting events row; only with recursive triggers does
         # that deletion run the rollup's delete trigger (otherwise it would count twice).
         c.execute('PRAGMA recursive_triggers=ON')
+        c.execute('PRAGMA temp_store=MEMORY')
+        c.execute('PRAGMA cache_size=-32768')
+        c.execute('PRAGMA mmap_size=268435456')
         try:
             with c:
                 yield c
         finally:
             c.close()
+
+    @contextmanager
+    def write_transaction(self, timeout: float = 15) -> Iterator[sqlite3.Connection]:
+        """Open a connection and immediately acquire SQLite's RESERVED write lock to avoid TOCTOU races."""
+        with self.connect(timeout=timeout) as c:
+            c.execute('BEGIN IMMEDIATE')
+            yield c

@@ -363,6 +363,107 @@ class DatabaseDiagnostics(TypedDict):
     table_counts: dict[str, int]
 
 
+class UsageCalendarResponse(TypedDict):
+    period: str
+    start: str
+    end_exclusive: str
+    timezone: Literal['Asia/Seoul']
+    granularity: str
+    scope: str | None
+    calendar: list[dict[str, Any]]
+    collected_at: float | None
+
+
+class SessionDetailResponse(TypedDict):
+    session: str
+    project: NotRequired[str | None]
+    kind: NotRequired[str | None]
+    first_ts: NotRequired[float]
+    last_ts: NotRequired[float]
+    requests: NotRequired[int]
+    totals: NotRequired[dict[str, Any]]
+    cache_share: NotRequired[float | None]
+    cost: NotRequired[float | None]
+    models: list[dict[str, Any]]
+    hours: list[dict[str, Any]]
+    cache_hours: NotRequired[list[SessionCacheHour]]
+    efforts: NotRequired[list[SessionEffortRow]]
+    tree: NotRequired[list[SessionTreeNode]]
+    unallocated_intervals: NotRequired[list[dict[str, Any]]]
+
+
+class ProjectDetailResponse(TypedDict):
+    project: str
+    aliases: NotRequired[list[str]]
+    days: int
+    start: str
+    unallocated_intervals: NotRequired[list[dict[str, Any]]]
+    models: list[dict[str, Any]]
+    daily: list[dict[str, Any]]
+    sessions: list[dict[str, Any]]
+    month: dict[str, Any]
+
+
+class ConfigResponse(TypedDict):
+    subscription_routes: list[str]
+    subscription_prices: dict[str, float]
+    subscription_price_history: dict[str, list[dict[str, Any]]]
+    ended_subscriptions: dict[str, dict[str, Any]]
+    claude_accounts: list[dict[str, Any]]
+    claude_account_names: dict[str, str]
+    antigravity_accounts: NotRequired[list[dict[str, Any]]]
+    antigravity_account_names: NotRequired[dict[str, str]]
+    notify: dict[str, Any]
+    residual_label: str | None
+    project_budgets: dict[str, dict[str, Any]]
+    project_aliases: dict[str, str]
+    raw_projects: list[str]
+    model_usage_30d: dict[str, int]
+    thresholds: dict[str, int]
+    pricing: dict[str, Any]
+    refresh_seconds: int
+    value_alert_usd: float | None
+    upcoming: dict[str, Any]
+    today: str
+    pricing_origins: dict[str, str]
+    pricing_builtin: list[str]
+    models: list[dict[str, Any]]
+
+
+class CodexActivityResponse(TypedDict):
+    account_key: str | None
+    account_status: str
+    sources: list[SourceRow]
+    coverage: dict[str, Any]
+    now: float
+    items: list[dict[str, Any]]
+    total: int
+    pr_count: int
+    page: int
+    page_size: int
+    unknown_dates: int
+    period: str
+    start: str | None
+    end_exclusive: str | None
+    timezone: str
+
+
+class CodexConsumptionResponse(TypedDict):
+    account_key: str | None
+    account_status: str
+    sources: list[SourceRow]
+    coverage: dict[str, Any]
+    now: float
+    days: list[dict[str, Any]]
+    requested_days: int
+    units: str
+    date_basis: str
+    start: str
+    end: str
+    missing_days: int
+    plan: NotRequired[dict[str, Any]]
+
+
 class SystemDiagnosticsResponse(TypedDict):
     database: DatabaseDiagnostics
     backups: dict[str, Any]

@@ -39,8 +39,8 @@ export function UsageTrendTab({
   query: UsageQueryState;
   numText: (v: number | null | undefined) => string;
   onChangeQuery: (patch: Partial<UsageQueryState>) => void;
-  onOpenPricingSettings?: () => void;
-  onOpenDiagnostics?: () => void;
+  onOpenPricingSettings?: (() => void) | undefined;
+  onOpenDiagnostics?: (() => void) | undefined;
 }) {
   const [metric, setMetric] = useState<'tokens' | 'cost' | 'requests'>('tokens');
   const [chartType, setChartType] = useState<'bar' | 'line'>('bar');

@@ -16,7 +16,12 @@ from pathlib import Path
 from .config import local_path, with_local
 from .limits import codex_limits, poll_limits
 from .provider_status import poll as poll_provider_status
-from .record_files import RecordReadError, compressed, open_record, record_files, unsupported_files
+from .record_files import (
+    RecordReadError,
+    compressed,
+    open_record,
+    scan_record_tree,
+)
 from .store import Store, identity, project_label, stamp
 from .util import log_exception, prefix_bounds
 from .collect_backfill import (
@@ -316,7 +321,7 @@ def _finish_codex(store: Any, c: Any, state: Any) -> None:
 def collect_file(store: Any, path: Any, route: Any) -> Any:
     stat = path.stat()
     key = 'file:' + str(path)
-    with store.connect() as c:
+    with store.write_transaction() as c:
         checkpoint = store.state(c, key, {})
         replay = checkpoint.get('parser_version', 0) < file_parser_version(route)
         unchanged = (
@@ -398,7 +403,7 @@ def collect_file(store: Any, path: Any, route: Any) -> Any:
             return store.error_count(c, key)
 
 
-def changed_files(store: Any, root: Any, paths: Any, route: Any = None) -> Any:
+def changed_files(store: Any, root: Any, paths: Any, route: Any = None, *, stats: Any = None) -> Any:
     """The record files that need collect_file(): changed since their checkpoint or
     carrying recorded errors. One query replaces a connection per unchanged file,
     which mattered with thousands of finished session files."""
@@ -411,10 +416,13 @@ def changed_files(store: Any, root: Any, paths: Any, route: Any = None) -> Any:
         }
     for path in paths:
         key = 'file:' + str(path)
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
+        if stats is not None and path in stats:
+            stat = stats[path]
+        else:
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
         try:
             checkpoint = json.loads(saved[key]) if key in saved else {}
         except ValueError:
@@ -468,10 +476,14 @@ def collect_local(store: Any, settings: Any, *, include_derived: bool = True) ->
             if source['kind'] == 'opencode':
                 errors = collect_opencode(store, root)
                 count = 1
+                unsupported = 0
             else:
-                paths = record_files(root)
+                scanned, scanned_unsupported = scan_record_tree(root)
+                paths = [p for p, _ in scanned]
+                stats_map = dict(scanned)
+                unsupported = scanned_unsupported if source['kind'] == 'jsonl' else 0
                 count = len(paths)
-                for path in changed_files(store, root, paths, route):
+                for path in changed_files(store, root, paths, route, stats=stats_map):
                     try:
                         collect_file(store, path, route)
                         # The file was read: an earlier whole-file failure (a locked or
@@ -519,7 +531,6 @@ def collect_local(store: Any, settings: Any, *, include_derived: bool = True) ->
                             )
                             if src_key in current
                         )
-                unsupported = unsupported_files(root) if source['kind'] == 'jsonl' else 0
                 detail = f'{count}개 기록 파일 확인 · 해석 실패 {errors}건' + (
                     f' · 누적 영구 실패 {perm}건' if perm else ''
                 )
@@ -788,11 +799,81 @@ def _run_limits_pass(
     return fast_manual, polled_all
 
 
+def _local_file_sig(settings: Any) -> tuple[int, int, int] | None:
+    try:
+        st = local_path(settings).stat()
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
+def _collector_tick(
+    store: Any,
+    settings: Any,
+    current_settings: Any,
+    once: bool,
+    timers: dict[str, float],
+) -> None:
+    collect_status(store, current_settings)
+    if time.time() - timers['accounts'] >= 5:
+        from .claude_attribution import refresh as attribute_accounts
+
+        attribute_accounts(store, current_settings)
+        timers['accounts'] = time.time()
+    with store.connect() as c:
+        c.execute('BEGIN')
+        request = store.state(c, 'refresh_request_id', 0)
+        requested_at = store.state(c, 'refresh_requested', 0)
+        completed = store.state(c, 'refresh_completed_id', 0)
+        refresh_targets = store.state(c, 'refresh_targets')
+    now = time.time()
+    manual = request > completed
+    targeted = manual and isinstance(refresh_targets, list) and bool(refresh_targets)
+    want_local = (not targeted) or ('local' in refresh_targets)
+    provider_targets = [t for t in refresh_targets if t != 'local'] if targeted else None
+    want_limits = (not targeted) or bool(provider_targets)
+    collecting = once or (manual and want_local) or now - timers['local'] >= 300
+    if collecting:
+        timers['local'] = _run_local_pass(store, settings, current_settings, now)
+    manual_acked = False
+    full_poll_due = once or now - timers['limits'] >= 300
+    if full_poll_due:
+        provider_targets = None
+    if full_poll_due or (manual and want_limits):
+        manual_acked, polled_all = _run_limits_pass(
+            store,
+            settings,
+            current_settings,
+            once,
+            manual,
+            request,
+            requested_at,
+            refresh_targets,
+            provider_targets,
+        )
+        if polled_all:
+            timers['limits'] = time.time()
+    sd_notify('WATCHDOG=1')
+    now_after = time.time()
+    need_beat = collecting or manual or now_after - timers['beat'] >= HEARTBEAT_SECONDS
+    need_prune = once or now_after - timers['prune'] >= 3600
+    if need_beat or (manual and not manual_acked) or need_prune:
+        with store.write_transaction() as c:
+            if need_beat:
+                timers['beat'] = now_after
+                store.save_state(c, 'collector', dict(status='idle', checked=now_after))
+            if manual and not manual_acked:
+                complete_refresh(store, c, request, requested_at, refresh_targets)
+            if need_prune:
+                store.prune_history(c)
+                timers['prune'] = now_after
+
+
 def run(settings: Any, once: bool = False) -> None:
     from .maintenance import DailyJobs
 
     faulthandler.enable()
-    store = Store(settings['database'], thresholds=settings.get('thresholds'))
+    store = Store(settings['database'], thresholds=settings.get('thresholds'), defer_heavy=True)
     lock = Path(settings['database']).parent / 'collector.lock'
     lock_fd = os.open(lock, os.O_CREAT | os.O_WRONLY, 0o600)
     with os.fdopen(lock_fd, 'w') as handle, DailyJobs(store, settings, due) as daily:
@@ -810,67 +891,29 @@ def run(settings: Any, once: bool = False) -> None:
         from .notify import collector_started, record_failure as notify_failure
 
         prepare_replay(store)
+        sd_notify('READY=1')
+        sd_notify('WATCHDOG=1')
+        store.ensure_session_rollup()
+        sd_notify('WATCHDOG=1')
         if not store.rollup_matches():
             store.rebuild_rollup()
-        last_local = last_limits = last_accounts = last_beat = 0.0
-        local_seen = False
+        timers = dict(local=0.0, limits=0.0, accounts=0.0, beat=0.0, prune=0.0)
+        local_seen: Any = False
+        cached_local_sig: Any = object()
+        current_settings = with_local(settings)
         try:
-            collector_started(store, with_local(settings).get('notify'))
+            collector_started(store, current_settings.get('notify'))
         except Exception as exc:
             log_exception('collector_started', exc)
             notify_failure(store, exc)
-        sd_notify('READY=1')
         while True:
             sd_notify('WATCHDOG=1')
             local_seen = sync_thresholds(store, settings, local_seen)
-            current_settings = with_local(settings)
-            collect_status(store, current_settings)
-            if time.time() - last_accounts >= 5:
-                from .claude_attribution import refresh as attribute_accounts
-
-                attribute_accounts(store, current_settings)
-                last_accounts = time.time()
-            with store.connect() as c:
-                c.execute('BEGIN')
-                request = store.state(c, 'refresh_request_id', 0)
-                requested_at = store.state(c, 'refresh_requested', 0)
-                completed = store.state(c, 'refresh_completed_id', 0)
-                refresh_targets = store.state(c, 'refresh_targets')
-            now = time.time()
-            manual = request > completed
-            targeted = manual and isinstance(refresh_targets, list) and bool(refresh_targets)
-            want_local = (not targeted) or ('local' in refresh_targets)
-            provider_targets = [t for t in refresh_targets if t != 'local'] if targeted else None
-            want_limits = (not targeted) or bool(provider_targets)
-            collecting = once or (manual and want_local) or now - last_local >= 300
-            if collecting:
-                last_local = _run_local_pass(store, settings, current_settings, now)
-            manual_acked = False
-            full_poll_due = once or now - last_limits >= 300
-            if full_poll_due:
-                provider_targets = None
-            if full_poll_due or (manual and want_limits):
-                manual_acked, polled_all = _run_limits_pass(
-                    store,
-                    settings,
-                    current_settings,
-                    once,
-                    manual,
-                    request,
-                    requested_at,
-                    refresh_targets,
-                    provider_targets,
-                )
-                if polled_all:
-                    last_limits = time.time()
-            sd_notify('WATCHDOG=1')
-            with store.connect() as c:
-                if collecting or manual or time.time() - last_beat >= HEARTBEAT_SECONDS:
-                    last_beat = time.time()
-                    store.save_state(c, 'collector', dict(status='idle', checked=last_beat))
-                if manual and not manual_acked:
-                    complete_refresh(store, c, request, requested_at, refresh_targets)
-                store.prune_history(c)
+            sig = _local_file_sig(settings)
+            if sig != cached_local_sig:
+                current_settings = with_local(settings)
+                cached_local_sig = sig
+            _collector_tick(store, settings, current_settings, once, timers)
             if once:
                 return
             daily.tick(time.time(), current_settings)

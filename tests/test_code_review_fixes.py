@@ -1,7 +1,6 @@
 """Regression tests for code-review security, concurrency, ops, and Python/JS parity fixes."""
 
 from datetime import datetime
-import gzip
 import json
 from pathlib import Path
 import shutil
@@ -323,12 +322,11 @@ class StoreAndCollectorFixTests(unittest.TestCase):
         res = backup.backup_now(db_path)
         self.assertTrue(res['ok'], res)
         today_kst = datetime.now(KST).strftime('%Y%m%d')
-        self.assertEqual(res['file'], f'usage-{today_kst}.db.gz')
-        out_gz = folder / 'backups' / res['file']
-        self.assertTrue(out_gz.exists())
+        self.assertEqual(res['file'], f'usage-{today_kst}.db.zst')
+        out_zst = folder / 'backups' / res['file']
+        self.assertTrue(out_zst.exists())
         raw = folder / 'restored.db'
-        with gzip.open(out_gz, 'rb') as src, open(raw, 'wb') as dst:
-            shutil.copyfileobj(src, dst)
+        backup.decompress_backup(out_zst, raw)
         con = sqlite3.connect(raw)
         try:
             self.assertEqual(con.execute('PRAGMA integrity_check').fetchone()[0], 'ok')

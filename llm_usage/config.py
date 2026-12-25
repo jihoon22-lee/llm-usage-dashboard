@@ -1,3 +1,4 @@
+from collections.abc import Callable, Mapping
 from typing import Any
 import json
 import fcntl
@@ -7,7 +8,7 @@ import os
 from pathlib import Path
 
 
-def config_path() -> Any:
+def config_path() -> Path:
     return Path(os.environ.get('LLM_USAGE_CONFIG', Path.home() / '.config/llm-usage/config.json'))
 
 
@@ -29,10 +30,10 @@ LOCAL_KEYS = {
 }
 
 
-def account_names(config: Any) -> Any:
+def account_names(config: Mapping[str, Any] | None) -> dict[str, str]:
     """Combined user display names for multi-account services (Claude + Antigravity)."""
     cfg = config or {}
-    merged = {}
+    merged: dict[str, str] = {}
     for key in ('claude_account_names', 'antigravity_account_names'):
         raw = cfg.get(key)
         if isinstance(raw, dict):
@@ -40,34 +41,33 @@ def account_names(config: Any) -> Any:
     return merged
 
 
-def local_path(config: Any) -> Any:
+def local_path(config: Mapping[str, Any]) -> Path:
     return Path(config['database']).parent / 'local.json'
 
 
-def ended_routes(config: Any) -> Any:
+def ended_routes(config: Mapping[str, Any] | None) -> set[str]:
     """Subscriptions the user marked as ended: no quota polling, folded quota cards."""
     ended = (config or {}).get('ended_subscriptions')
     return {route for route in ended if isinstance(route, str)} if isinstance(ended, dict) else set()
 
 
-def _read_json(path: Any) -> Any:
+def _read_json(path: str | Path) -> dict[str, Any]:
     try:
-        return json.loads(Path(path).read_text())
+        loaded = json.loads(Path(path).read_text())
+        return loaded if isinstance(loaded, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def with_local(data: Any) -> dict[str, Any]:
+def with_local(data: Mapping[str, Any]) -> dict[str, Any]:
     """Overlay the web-edited keys stored in local.json on a config mapping."""
     if data.get('database'):
         recover_import(local_path(data))
     local = _read_json(local_path(data)) if data.get('database') else {}
-    if not isinstance(local, dict):
-        local = {}
     return {**data, **{key: local[key] for key in LOCAL_KEYS if key in local}}
 
 
-def local_problem(data: Any) -> Any:
+def local_problem(data: Mapping[str, Any]) -> str | None:
     """Why local.json cannot be used (the error's type), or None. Reading falls back to
     the base settings then, which must be said: alerts, prices and ended subscriptions
     set in the web UI stop applying. A missing file is not a problem."""
@@ -82,14 +82,19 @@ def local_problem(data: Any) -> Any:
     return None if isinstance(value, dict) else 'NotAnObject'
 
 
-def settings() -> Any:
+def settings() -> dict[str, Any]:
     return with_local(json.loads(config_path().read_text()))
 
 
 _local_lock = threading.RLock()
 
 
-def update_local(patch: Any, config: Any, *, pricing: Any = None) -> Any:
+def update_local(
+    patch: Mapping[str, Any] | Callable[[dict[str, Any]], Mapping[str, Any]],
+    config: dict[str, Any],
+    *,
+    pricing: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Commit a mapping or a current-config -> patch callable before publishing it.
 
     The stable sidecar inode serializes processes across atomic local.json replaces.

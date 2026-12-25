@@ -267,7 +267,7 @@ class CacheThreadTests(Base):
         for t in threads:
             t.join()
         self.assertEqual(errors, [])
-        self.assertLessEqual(len(self.store._usage_cache), 12)
+        self.assertLessEqual(len(self.store._usage_cache), self.store.USAGE_CACHE_LIMIT)
 
 
 class CollectionCostTests(Base):

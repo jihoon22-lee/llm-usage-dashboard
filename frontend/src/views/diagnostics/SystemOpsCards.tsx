@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Database, HardDriveDownload, RefreshCw, Terminal } from 'lucide-react';
 import { api } from '../../lib/api';
 import { fmt, fmtBytes, when } from '../../lib/format';
@@ -15,6 +15,9 @@ const TARGET_LABELS: Record<string, string> = {
   'opencode-go': 'OpenCode Go',
 };
 
+const BACKUP_POLL_MS = 1500;
+const BACKUP_WAIT_MAX_MS = 180000;
+
 export function SystemOpsCards({
   sysInfo,
   onReloadSystem,
@@ -29,16 +32,52 @@ export function SystemOpsCards({
   const [selectedTarget, setSelectedTarget] = useState('all');
   const [refreshBusy, setRefreshBusy] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const backupAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => backupAbortRef.current?.abort(), []);
 
   const handleManualBackup = async () => {
+    backupAbortRef.current?.abort();
+    const ac = new AbortController();
+    backupAbortRef.current = ac;
     setBackupBusy(true);
     setBackupMsg('');
     try {
-      const res = await api<{ ok: boolean; backup?: { file?: string; size?: number } }>(
-        '/api/diagnostics/backup',
-        {},
-        { method: 'POST' }
-      );
+      const res = await api<{
+        ok: boolean;
+        accepted?: boolean;
+        request_id?: number;
+        backup?: { file?: string; size?: number };
+      }>('/api/diagnostics/backup', {}, { method: 'POST', signal: ac.signal });
+      if (ac.signal.aborted) return;
+      if (res.accepted && res.request_id) {
+        const reqId = res.request_id;
+        setBackupMsg(`백업 요청 #${reqId} 접수 · 수집기에서 실행 중…`);
+        const deadline = Date.now() + BACKUP_WAIT_MAX_MS;
+        while (!ac.signal.aborted && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, BACKUP_POLL_MS));
+          if (ac.signal.aborted) return;
+          const status = await api<SystemDiagnosticsResponse>('/api/diagnostics/system', undefined, {
+            signal: ac.signal,
+          });
+          if (ac.signal.aborted) return;
+          if ((status.backups.completed_id ?? 0) >= reqId) {
+            const latest = status.backups.latest;
+            setBackupMsg(
+              latest?.ok
+                ? `백업 완료: ${latest.file || ''} (${fmtBytes(latest.size)})`
+                : `백업 실패${latest?.error ? `: ${latest.error}` : ''}`
+            );
+            onReloadSystem();
+            return;
+          }
+        }
+        if (!ac.signal.aborted) {
+          setBackupMsg(`백업 요청 #${reqId}이 수집기에서 계속 진행 중입니다. 잠시 후 새로고침하세요.`);
+          onReloadSystem();
+        }
+        return;
+      }
       setBackupMsg(
         res.ok
           ? `백업 완료: ${res.backup?.file || ''} (${fmtBytes(res.backup?.size)})`
@@ -46,9 +85,9 @@ export function SystemOpsCards({
       );
       onReloadSystem();
     } catch (e) {
-      setBackupMsg(String((e as Error)?.message || e));
+      if (!ac.signal.aborted) setBackupMsg(String((e as Error)?.message || e));
     } finally {
-      setBackupBusy(false);
+      if (!ac.signal.aborted) setBackupBusy(false);
     }
   };
 

@@ -31,9 +31,9 @@ describe('API client', () => {
     const { api } = await freshClient();
     await expect(api('/api/config/thresholds', { low_percent: 10 })).resolves.toEqual({ saved: true });
     expect(calls.map((c) => c.path)).toEqual(['/api/bootstrap', '/api/config/thresholds']);
-    const headers = calls[1].init.headers as Record<string, string>;
+    const headers = calls[1]!.init.headers as Record<string, string>;
     expect(headers['X-CSRF-Token']).toBe('token-1');
-    expect(calls[1].init.method).toBe('POST');
+    expect(calls[1]!.init.method).toBe('POST');
   });
 
   it('renews an expired CSRF token once and then reports a second refusal', async () => {
@@ -47,7 +47,7 @@ describe('API client', () => {
     });
     const { api } = await freshClient();
     await expect(api('/api/refresh', {})).resolves.toEqual({ saved: true });
-    const retried = calls[calls.length - 1].init.headers as Record<string, string>;
+    const retried = calls[calls.length - 1]!.init.headers as Record<string, string>;
     expect(retried['X-CSRF-Token']).toBe('token-2');
 
     vi.stubGlobal('fetch', (path: string) => (path === '/api/bootstrap' ? json(200, { csrf: 'token-3' }) : json(403, { error: '거부' })));
@@ -97,7 +97,7 @@ describe('API client', () => {
     const overview = await api<object>('/api/overview');
     const limits = await api<object>('/api/limits');
     expect(getOfflineSince(overview, null, limits)).toBe(100);
-    expect(cache.delete.mock.calls.map(([key]) => key.url)).toEqual([keys[0].url, keys[2].url]);
+    expect(cache.delete.mock.calls.map(([key]) => key.url)).toEqual([keys[0]!.url, keys[2]!.url]);
     await expect(api('/api/usage')).rejects.toThrow('네트워크');
     await expect(api('/api/collection')).rejects.toThrow('네트워크');
     await clearStatisticsCache();

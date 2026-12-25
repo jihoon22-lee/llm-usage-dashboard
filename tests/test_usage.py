@@ -1047,9 +1047,9 @@ class UsageCacheTests(unittest.TestCase):
         self.assertEqual(len(calls), 4)
 
     def test_lru_evicts_oldest(self):
-        for i in range(15):
+        for i in range(self.store.USAGE_CACHE_LIMIT + 5):
             self.store.usage(period='7d', scope=f'model:m{i}')
-        self.assertLessEqual(len(self.store._usage_cache), 12)
+        self.assertLessEqual(len(self.store._usage_cache), self.store.USAGE_CACHE_LIMIT)
 
 
 class BackupTests(unittest.TestCase):
@@ -1078,10 +1078,12 @@ class BackupTests(unittest.TestCase):
                     self.assertTrue(result['ok'], result)
             copy = root / 'backups' / result['file']
             self.assertTrue(copy.exists())
-            import gzip, sqlite3
+            self.assertTrue(copy.name.endswith('.db.zst'))
+            import sqlite3
+            from llm_usage.backup import decompress_backup
 
             plain = root / 'restored.db'
-            plain.write_bytes(gzip.decompress(copy.read_bytes()))
+            decompress_backup(copy, plain)
             with closing(sqlite3.connect(plain)) as c, c:
                 self.assertEqual(c.execute('PRAGMA quick_check').fetchone()[0], 'ok')
                 self.assertEqual(c.execute('SELECT COUNT(*) FROM events').fetchone()[0], 1)
@@ -1094,10 +1096,10 @@ class BackupTests(unittest.TestCase):
             store = Store(str(db))
             with store.connect() as c:
                 store.event(c, 'k1', time.time(), 'OpenAI', 'codex', 'gpt-6-sol', dict(uncached_input=1))
-            with patch('llm_usage.backup.gzip.open', side_effect=OSError('disk full')):
+            with patch('llm_usage.backup._compress_file', side_effect=OSError('disk full')):
                 result = backup_now(str(db))
             self.assertFalse(result['ok'])
-            self.assertEqual(list((root / 'backups').glob('*gz*')), [])
+            self.assertEqual(list((root / 'backups').glob('*zst*')), [])
             self.assertEqual(list((root / 'backups').glob('*.tmp')), [])
 
     def test_prune_keeps_recent_and_mondays(self):
@@ -1108,11 +1110,12 @@ class BackupTests(unittest.TestCase):
             now = time.time()
             for age in (1, 10, 40, 80):
                 day = datetime.fromtimestamp(now - age * 86400, KST).strftime('%Y%m%d')
-                (backups / f'usage-{day}.db.gz').write_bytes(b'x')
+                suffix = '.db.zst' if age in (1, 40) else '.db.gz'
+                (backups / f'usage-{day}{suffix}').write_bytes(b'x')
             _prune(backups)
-            kept = [p.name for p in backups.glob('usage-*.db.gz')]
+            kept = [p.name for p in backups.glob('usage-*.db.*')]
             yesterday = datetime.fromtimestamp(now - 86400, KST).strftime('%Y%m%d')
-            self.assertTrue(any(n.endswith(yesterday + '.db.gz') for n in kept))
+            self.assertTrue(any(n.endswith(yesterday + '.db.zst') for n in kept))
             # 10일 전만 주간 보존 구간(28일) 안 — 월요일이면 유지.
             self.assertEqual(len(kept), 1 + (datetime.fromtimestamp(now - 10 * 86400, KST).weekday() == 0))
 

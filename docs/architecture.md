@@ -19,8 +19,8 @@ flowchart LR
 
 - **수집** — 로컬 기록과 계정 한도는 기본 5분마다, 상태줄 수신함은 2초마다 확인합니다. 첫 수집은 더 오래 걸릴 수 있습니다. 수집기는 작업 완료 시점과 대기 중 30초마다 heartbeat를 남깁니다.
 - **수동 갱신** — 웹이 요청 ID를 기록합니다. 수집기는 기본 처리가 끝나면 완료 ID와 후속 조회 상태를 함께 저장합니다. 상태줄은 도구가 보낸 값만 받을 수 있습니다.
-- **저장** — SQLite 스키마는 `PRAGMA user_version` 순서로 갱신합니다. 스키마 7은 프로젝트별 기간 조회에 `events(project, ts)` 인덱스를 사용합니다.
-- **화면** — Flask가 React 빌드 결과를 제공합니다. 해시가 붙은 정적 파일은 브라우저에 1년간 캐시하고 API 응답은 `no-store`로 보냅니다. 응답 압축은 클라이언트 지원에 따라 zstd, gzip 순으로 선택합니다.
+- **저장** — SQLite 스키마는 `PRAGMA user_version` 순서로 갱신합니다. 스키마 8은 프로젝트별 조회(`events(project, ts)`), 비로컬 출처 부분 인덱스(`usage_origins_nonlocal`), 자원 이력 시각 인덱스(`resource_history_time`), 한도 이력 커버링 인덱스(`limit_history_covering`)와 트리거 기반 일별 세션 롤업(`session_daily`)을 사용합니다. 대용량 기존 DB는 웹 기동을 막지 않도록 수집기가 첫 기동에서 `session_daily`를 만들고 백그라운드에서 `usage_links`·`usage_origins`의 `WITHOUT ROWID` 압축 및 24시간 지난 동일 5분 구간 `limit_history` 중복 정리를 1회 수행합니다.
+- **화면** — Flask가 React 빌드 결과를 제공합니다. 해시가 붙은 정적 파일은 브라우저에 1년간 캐시하고 서버 메모리에 압축본을 재사용하며 API 응답은 `no-store`로 보냅니다. 응답 압축은 클라이언트 지원에 따라 zstd, gzip 순으로 선택합니다.
 
 사용량의 [데이터 근거 확인](usage.md#데이터-근거-확인)은 같은 API 응답의 `evidence`, `totals`, `series`, `reconciliation`, `sources`를 사용합니다. 추가 제공사 조회 없이 상세 기록과 보완량, 차트와 기간 총계, 미산정 사유별 합계를 대조합니다. 마지막 원본 대조 상태와 시각은 해당 응답을 만들 때의 전체 이력 진단 결과입니다.
 
@@ -32,7 +32,7 @@ flowchart LR
 
 모델 제작사(`provider`), 구독 경로(`route`), 모델(`model`)을 구분하고 요청/세션 식별자로 스트리밍·재수집·사본·부모 상속 중복을 제거합니다.
 Codex 누적 카운터의 초기화·부분 시작·동일 시각 모호성은 별도 표시합니다. Antigravity의 상충 요청 수치는 한 관측을 유지하고 경고합니다.
-events와 usage_hourly는 같은 트랜잭션의 트리거로 유지합니다. 정확한 시각 경계·세션은 이벤트를 사용합니다. [날짜 경계와 누계 보완 규칙](collection-reconciliation.md#한국시간과-합계)을 따릅니다.
+events와 usage_hourly, session_daily는 같은 트랜잭션의 트리거로 유지합니다. 정확한 시각 경계(최근 1시간 등)와 개별 세션 상세는 이벤트를, 일 경계에 맞는 세션·프로젝트 집계는 `session_daily`를 사용합니다. [날짜 경계와 누계 보완 규칙](collection-reconciliation.md#한국시간과-합계)을 따릅니다.
 
 프로젝트별·세션별 통계는 이벤트를 한 번 읽어 계정·프로젝트·세션·모델·날짜 조합별로 집계한 뒤 계산합니다. 세션이 없는 요청도 프로젝트 합계에 포함하고, 별칭을 합친 한 프로젝트 안에서는 같은 세션을 한 번만 셉니다. 출처가 겹치는 요청은 클라우드, telemetry, Aside, 로컬 순으로 한 곳에만 배정합니다. 요청 수가 많은 조회에서는 보완 전 총계에서 앞의 세 출처를 차감해 로컬 합계를 구합니다.
 
@@ -204,7 +204,7 @@ Paseo zerosub 등으로 여러 Google/Antigravity 계정을 함께 쓰면 각 �
 | GET /api/limits, /api/collection | 한도·자원 관측 / 수집 상태와 저장된 제공사 공개 서비스 상태(`provider_status`: `enabled`·`now`·`stale_after`·제공사별 `state`·구성요소·공지, GET은 조회를 일으키지 않으며 오프라인 사본에 저장하지 않음) |
 | GET /api/session, /api/project | 세션 심층 분석(호출 트리·추론 강도/속도·시간대 캐시/컨텍스트)·프로젝트 상세(병합 별칭 포함) |
 | POST /api/simulate | 모델 A→B 부분 대체 및 월 구독료 대비 API 종량제 손익 시뮬레이션 |
-| GET /api/diagnostics/system, POST /api/diagnostics/backup | DB/WAL 크기·스키마 버전·백업 목록·훅 점검 / 30초 쿨다운 수동 온라인 백업 |
+| GET /api/diagnostics/system, POST /api/diagnostics/backup | DB/WAL 크기·스키마 버전·백업 목록·훅 점검 / 30초 쿨다운 수동 온라인 백업(수집기 실행 시 202 비동기 큐 등록, 단독 실행 시 200 동기 실행) |
 | GET /api/reports, /api/notify/log | 저장된 주간 리포트(주마다 그 주의 관측 사실 `facts` 포함)·월간 구독 결산과 이번 주 현황·비밀 제외 알림 결과 |
 | GET /api/bootstrap, /api/config | CSRF 초기화·마스킹 설정(`project_aliases`·`raw_projects` 포함) |
 | GET /api/config/export, POST /api/config/import | 비밀키·알림 토큰을 제외한 설정·사용자 단가 JSON 내보내기/불러오기 |
@@ -221,7 +221,7 @@ Serve는 0700 폴더의 socket으로 연결하며 Funnel을 거부합니다. 공
 
 설정 API `GET /api/config`의 `subscription_routes`는 지원 서비스·관측 route·등록된 Claude 및 Antigravity 계정·구독료 설정 route를 중복 없이 합친 문자열 배열입니다. 기본 홈 없이 식별된 별도 계정 하나도 포함합니다. 구독료 미설정과 편집 가능한 서비스 목록을 분리하며 기존 저장 API는 유지합니다.
 
-`GET /api/limits`는 한도·resources·quota_policies와 관측 이력을 제공합니다. 한도 행의 `baseline`은 균등 사용 비교이며 없으면 `null`입니다. 0.4.0부터 planning 응답을 제공하지 않으며 이전 route/model/hours/pace/today_hours/week_hours 쿼리는 무시합니다. GET은 제공사 수집을 강제로 실행하지 않습니다.
+`GET /api/limits`는 한도·resources·quota_policies와 관측 이력을 제공합니다(`?history=0`을 넘기면 `trends`·`decreases`·`events`는 유지하고 `history` 배열만 비워 비한도 탭 전송량을 줄입니다). 한도 행의 `baseline`은 균등 사용 비교이며 없으면 `null`입니다. 0.4.0부터 planning 응답을 제공하지 않으며 이전 route/model/hours/pace/today_hours/week_hours 쿼리는 무시합니다. GET은 제공사 수집을 강제로 실행하지 않습니다.
 
 `GET /api/usage?period=1h`는 서버 기준 최근 60분을 원본 events에서 집계합니다. 응답의 period, start, end_exclusive로 범위를 확인할 수 있습니다. 선택적인 as_of(Unix 초)는 이 기간에서만 허용하며 과거의 동일 종료 시각으로 상세를 조회하는 데 사용합니다. 미래·비유한 값은 400입니다. 브라우저는 사용량 응답의 종료 시각을 1시간 시뮬레이션의 `as_of`로 전달합니다. 초 단위 종료 시각이 캐시 키에 포함돼 수집이 없더라도 구간이 이동합니다. 다른 기간은 기존 달력 경계와 롤업을 유지합니다.
 

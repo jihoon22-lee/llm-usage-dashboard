@@ -210,3 +210,51 @@ class MaintenanceTests(unittest.TestCase):
             self.assertTrue(started.wait(3))
         with self.store.connect() as c:
             self.assertEqual(self.store.state(c, 'verify'), old)
+
+    def test_manual_backup_queues_async_202_when_collector_holds_lock_and_daily_jobs_completes_it(self):
+        import fcntl
+        import os
+
+        from llm_usage.diagnostics import system_diagnostics, trigger_manual_backup
+
+        lock_path = Path(self.store.path).parent / 'collector.lock'
+        # Hold collector.lock from a child process so flock reports another process owns it.
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                '-c',
+                'import fcntl, sys, time; f=open(sys.argv[1],"a+b"); fcntl.flock(f, fcntl.LOCK_EX); '
+                'print("ready", flush=True); sys.stdin.read()',
+                str(lock_path),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), 'ready')
+            res, wait_s = trigger_manual_backup(self.store)
+            self.assertEqual(wait_s, 0)
+            self.assertTrue(res['accepted'])
+            req_id = res['request_id']
+            self.assertEqual(req_id, 1)
+            # Duplicate call while pending coalesces onto the same request ID.
+            res2, wait_s2 = trigger_manual_backup(self.store)
+            self.assertEqual((wait_s2, res2['request_id']), (0, req_id))
+            # DailyJobs picks up the manual backup request and runs it in an isolated child process.
+            with DailyJobs(self.store, self.cfg, lambda *_: False) as jobs:
+                jobs.tick(200000, self.cfg)
+                self.assertIn('backup', jobs.pending)
+                jobs.pending['backup'].result(timeout=30)
+                jobs.tick(200001, self.cfg)
+            diag = system_diagnostics(self.store)
+            self.assertEqual(diag['backups']['completed_id'], req_id)
+            self.assertTrue(diag['backups']['latest']['ok'])
+            self.assertTrue(diag['backups']['latest']['file'].endswith('.db.zst'))
+        finally:
+            holder.stdin.close()
+            holder.terminate()
+            holder.wait(timeout=5)
+            holder.stdout.close()
+            os.unlink(lock_path)
+            _ = fcntl

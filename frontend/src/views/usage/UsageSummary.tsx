@@ -11,7 +11,7 @@ const titles = {
   requests: '요청 수',
 };
 type Topic = keyof typeof titles;
-type Actions = { onOpenPricingSettings?: () => void; onOpenDiagnostics?: () => void };
+type Actions = { onOpenPricingSettings?: (() => void) | undefined; onOpenDiagnostics?: (() => void) | undefined };
 
 const checkLabels: Record<string, string> = {
   ok: '확인 가능한 원본과 일치',

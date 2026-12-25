@@ -116,13 +116,7 @@ def _codex_point_expectations(rows, observations):
     return expected_by_id, groups, reset, partial, invalid, has_baseline
 
 
-def _verify_codex_session(c, session, native, counts, failures):
-    rows = c.execute('SELECT * FROM codex_points WHERE session=? ORDER BY ts,input,output,id', (session,)).fetchall()
-    responses = c.execute('SELECT * FROM codex_responses WHERE session=?', (session,)).fetchall() if native else []
-    columns = ('input', 'cached', 'output', 'creation', 'reasoning')
-    observations = [
-        (row['ts'], tuple(row[k] for k in columns), tuple(row['last_' + k] for k in columns)) for row in rows
-    ]
+def _check_codex_native_responses(c, responses, counts):
     native_bad = False
     for row in responses:
         counts['native_requests'] += 1
@@ -136,27 +130,20 @@ def _verify_codex_session(c, session, native, counts, failures):
             native_bad = native_bad or actual is None or tuple(actual) != tuple(json.loads(row['usage']))
         elif actual is not None:
             native_bad = True
-    if any(a[0] == b[0] and a[1] != b[1] for a, b in pairwise(observations)):
-        counts['ambiguous_timestamp_sessions'] += 1
-        if native_bad:
-            failures.append({'session': session[:8], 'native_mismatch': True})
-        return
-    expected_by_id, groups, reset, partial, invalid, has_baseline = _codex_point_expectations(rows, observations)
-    if invalid:
-        counts['inconsistent_component_sessions'] += 1
-        return
-    if has_baseline:
-        counts['zero_request_baseline_sessions'] += 1
+    return native_bad
+
+
+def _apply_native_response_links(c, session, rows, responses, groups, expected_by_id):
     times = {r['id']: r['ts'] for r in rows}
     links = {r['id']: set() for r in responses}
-    if responses:
-        for rid, pid in c.execute(
-            'SELECT l.response_id,l.point_id FROM codex_response_links l '
-            'JOIN codex_responses r ON r.id=l.response_id WHERE r.session=?',
-            (session,),
-        ):
-            if pid in groups:
-                links[rid].add(pid)
+    for rid, pid in c.execute(
+        'SELECT l.response_id,l.point_id FROM codex_response_links l '
+        'JOIN codex_responses r ON r.id=l.response_id WHERE r.session=?',
+        (session,),
+    ):
+        if pid in groups:
+            links[rid].add(pid)
+    native_bad = False
     for response in responses:
         linked = links[response['id']]
         overlap = not linked and rows and rows[0]['ts'] - 2 <= response['ts'] <= rows[-1]['ts'] + 2
@@ -170,6 +157,30 @@ def _verify_codex_session(c, session, native, counts, failures):
             if parent and (parent == pid or response['ts'] <= times[parent]):
                 expected_by_id.pop(parent, None)
         expected_by_id[response['id']] = tuple(json.loads(response['usage']))
+    return native_bad
+
+
+def _verify_codex_session(c, session, native, counts, failures):
+    rows = c.execute('SELECT * FROM codex_points WHERE session=? ORDER BY ts,input,output,id', (session,)).fetchall()
+    responses = c.execute('SELECT * FROM codex_responses WHERE session=?', (session,)).fetchall() if native else []
+    columns = ('input', 'cached', 'output', 'creation', 'reasoning')
+    observations = [
+        (row['ts'], tuple(row[k] for k in columns), tuple(row['last_' + k] for k in columns)) for row in rows
+    ]
+    native_bad = _check_codex_native_responses(c, responses, counts)
+    if any(a[0] == b[0] and a[1] != b[1] for a, b in pairwise(observations)):
+        counts['ambiguous_timestamp_sessions'] += 1
+        if native_bad:
+            failures.append({'session': session[:8], 'native_mismatch': True})
+        return
+    expected_by_id, groups, reset, partial, invalid, has_baseline = _codex_point_expectations(rows, observations)
+    if invalid:
+        counts['inconsistent_component_sessions'] += 1
+        return
+    if has_baseline:
+        counts['zero_request_baseline_sessions'] += 1
+    if responses:
+        native_bad = _apply_native_response_links(c, session, rows, responses, groups, expected_by_id) or native_bad
     expected = tuple(sum(v[i] for v in expected_by_id.values()) for i in range(5))
     actual = tuple(
         c.execute(
@@ -415,6 +426,63 @@ def _antigravity(path, settings):
     )
 
 
+def _parse_devin_message(raw, expected, unreadable):
+    rid = None
+    try:
+        message = json.loads(raw)
+        if message.get('role') != 'assistant':
+            return
+        m = message.get('metadata')
+        if not isinstance(m, dict) or not isinstance(m.get('metrics'), dict):
+            return
+        rid, t = m.get('request_id'), m['metrics']
+        if not isinstance(rid, str) or not rid:
+            raise ValueError('missing request ID')
+        vals = tuple(
+            int(t.get(k) or 0) for k in ('input_tokens', 'cache_read_tokens', 'output_tokens', 'cache_creation_tokens')
+        )
+        if any(vals):
+            expected.setdefault(rid, (_model_name(m.get('generation_model')) or 'unknown', *vals))
+    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+        unreadable.append(rid)
+
+
+def _read_devin_db(dbfile, checkpoints, expected, unreadable, counts):
+    key = 'devin:' + str(dbfile)
+    saved = _checkpoint_of(checkpoints.get(key, 0))
+    checkpoint = saved['row_id']
+    try:
+        inode = dbfile.stat().st_ino
+        src, tmp = _devin_db(dbfile)
+    except (OSError, sqlite3.Error):
+        if counts is None:
+            raise
+        counts['source_errors'] += 1
+        return
+    try:
+        src.execute('BEGIN')
+        top = src.execute('SELECT COALESCE(MAX(row_id),0) FROM message_nodes').fetchone()[0]
+        if counts is not None:
+            counts['source_files'] += 1
+            if key not in checkpoints or top < checkpoint or saved.get('inode') not in (None, inode):
+                counts['pending_files'] += 1
+                checkpoint = 0
+        for row_id, raw in src.execute('SELECT row_id,chat_message FROM message_nodes ORDER BY row_id'):
+            if row_id > checkpoint:
+                if counts is not None:
+                    counts['pending_records'] += 1
+                continue
+            _parse_devin_message(raw, expected, unreadable)
+    except sqlite3.Error:
+        if counts is None:
+            raise
+        counts['source_errors'] += 1
+    finally:
+        src.close()
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _devin_expected(cfg, checkpoints, unreadable=None, counts=None):
     unreadable = [] if unreadable is None else unreadable
     found = {Path(s['path']) for s in cfg.get('sources', []) if s.get('kind') == 'devin'}
@@ -429,57 +497,7 @@ def _devin_expected(cfg, checkpoints, unreadable=None, counts=None):
             if counts is not None:
                 counts['unavailable_sources'] += 1
             continue
-        key = 'devin:' + str(dbfile)
-        saved = _checkpoint_of(checkpoints.get(key, 0))
-        checkpoint = saved['row_id']
-        try:
-            inode = dbfile.stat().st_ino
-            src, tmp = _devin_db(dbfile)
-        except (OSError, sqlite3.Error):
-            if counts is None:
-                raise
-            counts['source_errors'] += 1
-            continue
-        try:
-            src.execute('BEGIN')
-            top = src.execute('SELECT COALESCE(MAX(row_id),0) FROM message_nodes').fetchone()[0]
-            if counts is not None:
-                counts['source_files'] += 1
-                if key not in checkpoints or top < checkpoint or saved.get('inode') not in (None, inode):
-                    counts['pending_files'] += 1
-                    checkpoint = 0
-            for row_id, raw in src.execute('SELECT row_id,chat_message FROM message_nodes ORDER BY row_id'):
-                if row_id > checkpoint:
-                    if counts is not None:
-                        counts['pending_records'] += 1
-                    continue
-                rid = None
-                try:
-                    message = json.loads(raw)
-                    if message.get('role') != 'assistant':
-                        continue
-                    m = message.get('metadata')
-                    if not isinstance(m, dict) or not isinstance(m.get('metrics'), dict):
-                        continue
-                    rid, t = m.get('request_id'), m['metrics']
-                    if not isinstance(rid, str) or not rid:
-                        raise ValueError('missing request ID')
-                    vals = tuple(
-                        int(t.get(k) or 0)
-                        for k in ('input_tokens', 'cache_read_tokens', 'output_tokens', 'cache_creation_tokens')
-                    )
-                    if any(vals):
-                        expected.setdefault(rid, (_model_name(m.get('generation_model')) or 'unknown', *vals))
-                except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
-                    unreadable.append(rid)
-        except sqlite3.Error:
-            if counts is None:
-                raise
-            counts['source_errors'] += 1
-        finally:
-            src.close()
-            if tmp:
-                shutil.rmtree(tmp, ignore_errors=True)
+        _read_devin_db(dbfile, checkpoints, expected, unreadable, counts)
     return expected
 
 

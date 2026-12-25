@@ -29,9 +29,10 @@ class UsageMixin:
     if TYPE_CHECKING:
         table: str
         rcount: str
-        _memo: Any
+        _memo_cache: Any
         _usage_lock: Any
         _usage_cache: Any
+        _origin_cache: Any
 
         def connect(self) -> Any: ...
         def state(self, c: Any, key: Any, default: Any = None) -> Any: ...
@@ -80,8 +81,11 @@ class UsageMixin:
             scope_sql + repr(scope_args),
             self.state(c, 'data_version') or 0,
         )
-        memo = self._memo  # one read: another thread may replace it meanwhile
-        if memo.get('key') != key:
+        with self._usage_lock:
+            memo = self._memo_cache.get(key)
+            if memo is not None:
+                self._memo_cache.move_to_end(key)
+        if memo is None:
             from ..insights import token_total
             from ..pricing import estimate, rate_for
 
@@ -146,7 +150,8 @@ class UsageMixin:
                 )
                 for _, e in sorted(cal.items())
             ]
-            cost = priced = 0
+            cost: float = 0.0
+            priced = 0
             if pricing:
                 for r in c.execute(
                     "SELECT model,date(ts,'unixepoch','+9 hours') AS day,"
@@ -162,8 +167,12 @@ class UsageMixin:
                     if rate:
                         cost += estimate(dict(r), rate)
                         priced += token_total(dict(r))
-            memo = dict(key=key, calendar=calendar, cost=cost, priced=priced, month=month)
-            self._memo = memo
+            memo = dict(calendar=calendar, cost=cost, priced=priced, month=month)
+            with self._usage_lock:
+                self._memo_cache[key] = memo
+                self._memo_cache.move_to_end(key)
+                while len(self._memo_cache) > 8:
+                    self._memo_cache.popitem(last=False)
         return (
             [dict(day) for day in memo['calendar']],
             memo['cost'],
@@ -257,12 +266,33 @@ class UsageMixin:
                 cache.move_to_end(key)
             return cache.get(key)
 
+    USAGE_CACHE_LIMIT: ClassVar[int] = 24
+
     def _usage_put(self, key: Any, body: Any) -> None:
         with self._usage_lock:
             cache = self._usage_cache
             cache[key] = body
-            while len(cache) > 12:
+            while len(cache) > self.USAGE_CACHE_LIMIT:
                 cache.popitem(last=False)
+
+    def _origin_tokens_cached(
+        self, c: Any, a: float, b: float, scope: Any, aliases: Any, recorded: Any, sig: tuple[Any, ...]
+    ) -> dict[str, int]:
+        from ..reconciliation import _query_origin_tokens
+
+        key = (a, b, scope, json.dumps(aliases, sort_keys=True) if aliases else None, *sig)
+        with self._usage_lock:
+            hit = self._origin_cache.get(key)
+            if hit is not None:
+                self._origin_cache.move_to_end(key)
+                return dict(hit)
+        result = _query_origin_tokens(c, a, b, scope, aliases, recorded)
+        with self._usage_lock:
+            self._origin_cache[key] = dict(result)
+            self._origin_cache.move_to_end(key)
+            while len(self._origin_cache) > 32:
+                self._origin_cache.popitem(last=False)
+        return result
 
     @classmethod
     def _parse_scope(cls, scope: Any, aliases: Any) -> tuple[Any, Any]:
@@ -363,15 +393,20 @@ class UsageMixin:
         project_aliases: Any = None,
         *,
         include_extras: bool = True,
+        include_live: bool = True,
     ) -> Any:
         from ..aliases import safe_aliases
         from ..antigravity_accounts import describe as describe_antigravity
         from ..claude_accounts import describe
-        from ..reconciliation import apply as reconcile_usage, held
+        from ..reconciliation import apply as reconcile_usage, held, matches, supplements
         from ..signals import usage_spike
 
         aliases = safe_aliases(project_aliases)
-        if granularity not in BUCKET_SQL or group not in self.GROUPS or sections not in ('all', 'core', 'insights'):
+        if (
+            granularity not in BUCKET_SQL
+            or group not in self.GROUPS
+            or sections not in ('all', 'core', 'insights', 'calendar')
+        ):
             raise ValueError('집계 단위가 올바르지 않습니다.')
         scope_sql, scope_args = self._parse_scope(scope, aliases)
         now = datetime.fromtimestamp(now or time.time(), KST)
@@ -379,6 +414,44 @@ class UsageMixin:
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
         sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
         count = 'COALESCE(SUM(requests),0) AS requests'
+        if sections == 'calendar':
+            with held(), self.connect() as c:
+                c.execute('BEGIN')
+                lifetime = dict(
+                    c.execute(
+                        'SELECT ' + sums + ',' + self.rcount + ' FROM ' + self.table + ' WHERE 1=1' + scope_sql,
+                        scope_args,
+                    ).fetchone()
+                )
+                collected_at = self.state(c, 'last_local')
+                calendar, _, _, _ = self._period_free(c, lifetime, midnight, pricing, sums, scope_sql, scope_args)
+                cal_start = (midnight - timedelta(days=181)).date().isoformat()
+                cal_map = {x['day']: x for x in calendar}
+                entries, _ = supplements(c)
+                for e in entries:
+                    if not matches(e, scope, aliases):
+                        continue
+                    begin = datetime.fromtimestamp(e['start'], KST)
+                    finish = datetime.fromtimestamp(e['end'] - 0.000001, KST)
+                    if begin.date() == finish.date() and begin.date().isoformat() >= cal_start:
+                        day = begin.date().isoformat()
+                        cell = cal_map.get(day)
+                        if cell is None:
+                            cell = dict(day=day, tokens=0, requests=0, cost=None)
+                            calendar.append(cell)
+                            cal_map[day] = cell
+                        cell['tokens'] += e['tokens']
+                calendar.sort(key=lambda x: x['day'])
+            return dict(
+                period=period,
+                start=(midnight - timedelta(days=181)).isoformat(),
+                end_exclusive=(midnight + timedelta(days=1)).isoformat(),
+                timezone='Asia/Seoul',
+                granularity='day',
+                scope=scope,
+                calendar=calendar,
+                collected_at=collected_at,
+            )
         opts = dict(
             period=period,
             start=start,
@@ -437,6 +510,12 @@ class UsageMixin:
                 body['subscriptions'] = self._subscription_terms(
                     c, body['subscriptions'], a, b, now, pricing, price_history, scope_sql, scope_args
                 )
+            origin_sig = (tuple(lifetime.values()), collected_at, self.state(c, 'data_version') or 0)
+            origin_lookup = (
+                (lambda conn, lo, hi, sc, al, rec: self._origin_tokens_cached(conn, lo, hi, sc, al, rec, origin_sig))
+                if origins and period != '1h'
+                else None
+            )
             body = reconcile_usage(
                 c,
                 body,
@@ -447,8 +526,9 @@ class UsageMixin:
                 calendar_start=(midnight - timedelta(days=181)).date().isoformat(),
                 origins=origins,
                 project_aliases=aliases,
+                origin_lookup=origin_lookup,
             )
-            sources, unavailable_routes = self._usage_live(c, body['rows'], now)
+            sources, unavailable_routes = self._usage_live(c, body['rows'], now) if include_live else ([], [])
             data = {**body, 'sources': sources, 'unavailable_routes': unavailable_routes, 'collected_at': collected_at}
             # Only the interactive usage view needs these live fields. Summary
             # callers still use unavailable_routes to distinguish missing data.

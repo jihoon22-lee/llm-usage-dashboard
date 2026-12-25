@@ -2,7 +2,6 @@
 
 from contextlib import closing
 from datetime import datetime
-import gzip
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -10,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from llm_usage.backup import backup_now
+from llm_usage.backup import backup_now, decompress_backup
 from llm_usage.db.migrations import SCHEMA_VERSION, current_version
 from llm_usage.reconciliation import _unhex, aliases, find_alias
 from llm_usage.store import KST, Store, identity
@@ -202,7 +201,7 @@ class AliasAccessTests(Base):
 class CompactBackupTests(Base):
     def restore(self, result):
         plain = self.root / 'restored.db'
-        plain.write_bytes(gzip.decompress((self.root / 'backups' / result['file']).read_bytes()))
+        decompress_backup(self.root / 'backups' / result['file'], plain)
         return plain
 
     def test_the_backup_leaves_free_pages_out_and_restores_every_row(self):

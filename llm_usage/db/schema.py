@@ -113,11 +113,11 @@ def route_events(route: Any) -> tuple[Any, Any]:
 
 def time_segments(lo: float, hi: float, table: str = 'usage_hourly') -> list[tuple[str, float, float]]:
     """Whole hours use the rollup. Half-open edge intervals keep event precision."""
-    start = math.ceil(lo / 3600) * 3600
-    end = math.floor(hi / 3600) * 3600
+    start = float(math.ceil(lo / 3600) * 3600)
+    end = float(math.floor(hi / 3600) * 3600)
     if table != 'usage_hourly' or end <= start:
         return [('events', lo, hi)]
-    result = [('usage_hourly', start, end)]
+    result: list[tuple[str, float, float]] = [('usage_hourly', start, end)]
     if lo < start:
         result.append(('events', lo, start))
     if end < hi:

@@ -82,6 +82,7 @@ def initialize(c: Any) -> None:
       CREATE TABLE IF NOT EXISTS resource_history (
         id TEXT, checked REAL, amount REAL, spent REAL, period_reset REAL,
         PRIMARY KEY(id,checked));
+      CREATE INDEX IF NOT EXISTS resource_history_time ON resource_history(checked);
     ''')
 
 
@@ -248,7 +249,7 @@ def codex_resources(c: Any, data: Any, checked: Any) -> Any:
         grants = []
         entries = reset.get('credits')
         details_known = isinstance(entries, list)
-        for row in entries if details_known else []:
+        for row in entries if isinstance(entries, list) else []:
             if not isinstance(row, dict):
                 details_known = False
                 continue
@@ -535,6 +536,29 @@ class Conflict(ValueError):
     pass
 
 
+def _validate_manual_options(body: dict[str, Any], scope: str) -> tuple[str, dict[str, Any], float | None, str | None]:
+    model = body.get('model') or ''
+    if not isinstance(model, str) or len(model) > 100 or (model and not re.fullmatch('[A-Za-z0-9._/() -]+', model)):
+        raise ValueError('모델 이름을 확인하세요.')
+    if scope == 'model' and not model:
+        raise ValueError('적용 모델을 입력하세요.')
+    booleans = {}
+    for field in ('enabled', 'spend_unlimited', 'auto_reload'):
+        value_bool = body.get(field)
+        if value_bool is not None and not isinstance(value_bool, bool):
+            raise ValueError('사용 조건은 확인됨·아님·미확인 중 선택하세요.')
+        booleans[field] = value_bool
+    cap = amount(body.get('spend_remaining'))
+    if body.get('spend_remaining') is not None and cap is None:
+        raise ValueError('남은 지출 한도를 확인하세요.')
+    if cap is not None and booleans['spend_unlimited'] is True:
+        raise ValueError('지출 한도와 제한 없음은 동시에 설정할 수 없습니다.')
+    linked = body.get('linked_id')
+    if linked is not None and (not isinstance(linked, str) or not re.fullmatch('[0-9a-f]{64}', linked)):
+        raise ValueError('연결할 자동 자원을 확인하세요.')
+    return model, booleans, cap, linked
+
+
 def manual_data(body: Any, now: Any) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise ValueError('자원 내용을 확인하세요.')
@@ -577,35 +601,17 @@ def manual_data(body: Any, now: Any) -> dict[str, Any]:
         raise ValueError('초기화권은 정수 횟수로 입력하세요.')
     if kind != 'reset' and unit == 'count':
         raise ValueError('크레딧의 단위를 확인하세요.')
-    if kind == 'api_credit' and scope != 'api':
-        raise ValueError('API 크레딧은 API 경로로 기록하세요.')
-    if kind == 'reset' and scope == 'api':
-        raise ValueError('초기화권 적용 범위를 확인하세요.')
+    if (kind == 'api_credit' and scope != 'api') or (kind == 'reset' and scope == 'api'):
+        raise ValueError(
+            'API 크레딧은 API 경로로 기록하세요.' if kind == 'api_credit' else '초기화권 적용 범위를 확인하세요.'
+        )
     checked = timestamp(body.get('checked'))
     if checked is None or checked > now + SKEW:
         raise ValueError('마지막 확인 시각은 현재 이전으로 입력하세요.')
     expires = timestamp(body.get('expires'))
     if body.get('expires') is not None and expires is None:
         raise ValueError('만료 시각에 시간대를 포함하세요.')
-    model = body.get('model') or ''
-    if not isinstance(model, str) or len(model) > 100 or (model and not re.fullmatch('[A-Za-z0-9._/() -]+', model)):
-        raise ValueError('모델 이름을 확인하세요.')
-    if scope == 'model' and not model:
-        raise ValueError('적용 모델을 입력하세요.')
-    booleans = {}
-    for field in ('enabled', 'spend_unlimited', 'auto_reload'):
-        value_bool = body.get(field)
-        if value_bool is not None and not isinstance(value_bool, bool):
-            raise ValueError('사용 조건은 확인됨·아님·미확인 중 선택하세요.')
-        booleans[field] = value_bool
-    cap = amount(body.get('spend_remaining'))
-    if body.get('spend_remaining') is not None and cap is None:
-        raise ValueError('남은 지출 한도를 확인하세요.')
-    if cap is not None and booleans['spend_unlimited'] is True:
-        raise ValueError('지출 한도와 제한 없음은 동시에 설정할 수 없습니다.')
-    linked = body.get('linked_id')
-    if linked is not None and (not isinstance(linked, str) or not re.fullmatch('[0-9a-f]{64}', linked)):
-        raise ValueError('연결할 자동 자원을 확인하세요.')
+    model, booleans, cap, linked = _validate_manual_options(body, scope)
     return dict(
         route=route,
         kind=kind,

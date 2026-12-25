@@ -7,16 +7,18 @@ enters a chart bucket only when the whole interval fits there as well.
 from typing import Any
 
 from bisect import bisect_left
+from collections import OrderedDict
 from contextlib import contextmanager
 import copy
 import json
 import math
+import os
 import re
 import sqlite3
 import threading
 from datetime import datetime, UTC
 
-from .db.schema import is_account_route, window_sums
+from .db.schema import is_account_route, time_segments, window_sums
 from .store import TOKENS, KST, identity, stamp
 from .util import is_nonnegative_int as number
 
@@ -48,10 +50,12 @@ def initialize(c: Any) -> None:
         CREATE INDEX IF NOT EXISTS usage_evidence_scope ON usage_evidence(source,scope_id,model,end);
         CREATE TABLE IF NOT EXISTS usage_links (
           scope_id TEXT NOT NULL, event_id TEXT NOT NULL,
-          PRIMARY KEY(scope_id,event_id));
+          PRIMARY KEY(scope_id,event_id)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS usage_origins (
           event_id TEXT NOT NULL, source TEXT NOT NULL, quality TEXT NOT NULL,
-          PRIMARY KEY(event_id,source));
+          PRIMARY KEY(event_id,source)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS usage_origins_nonlocal
+          ON usage_origins(event_id,source) WHERE source!='local';
         CREATE TABLE IF NOT EXISTS claude_cache_replay (
           id TEXT PRIMARY KEY, five INTEGER NOT NULL, hour INTEGER NOT NULL, verified TEXT NOT NULL DEFAULT '[]');
         CREATE TABLE IF NOT EXISTS usage_aliases {ALIAS_TABLE};
@@ -208,6 +212,76 @@ def _raw(c: Any, row: Any, begin: Any, end: Any) -> dict[str, Any]:
     return {k: sums[k] for k in TOKENS}
 
 
+def _linked_batch(c: Any, scope_ids: Any) -> dict[str, tuple[list[Any], list[Any]]]:
+    """Batch-read linked local records in time order for all needed scopes in ~1 query."""
+    result: dict[str, tuple[list[Any], list[Any]]] = {sid: ([], []) for sid in scope_ids}
+    sids = list(result)
+    cols = ','.join(TOKENS)
+    for offset in range(0, len(sids), 500):
+        chunk = sids[offset : offset + 500]
+        marks = ','.join('?' for _ in chunk)
+        for row in c.execute(
+            f'SELECT l.scope_id,e.ts,e.model,{cols} FROM usage_links l '
+            f'JOIN events e ON e.id=l.event_id WHERE l.scope_id IN ({marks}) ORDER BY l.scope_id,e.ts',
+            chunk,
+        ):
+            times, rows = result[row[0]]
+            times.append(row[1])
+            rows.append(row[1:])
+    return result
+
+
+def _codex_hourly_index(
+    c: Any, route: str, account_key: Any, lo: float, hi: float
+) -> tuple[list[float], list[tuple[int, ...]]]:
+    """Fetch whole-hour token sums from usage_hourly once for a batch of Codex account days."""
+    from .codex_usage import account_filter
+
+    account_sql, account_args = account_filter(account_key)
+    fields = ','.join(f'COALESCE(SUM({k}),0)' for k in TOKENS)
+    rows = c.execute(
+        f'SELECT ts,{fields} FROM usage_hourly WHERE route=? AND ts>=? AND ts<? AND {account_sql} GROUP BY ts ORDER BY ts',
+        (route, lo, hi, *account_args),
+    ).fetchall()
+    return [float(r[0]) for r in rows], [tuple(int(r[i]) for i in range(1, len(TOKENS) + 1)) for r in rows]
+
+
+def _raw_with_hourly(
+    c: Any,
+    row: Any,
+    begin: Any,
+    end: Any,
+    hourly_cache: dict[tuple[str, Any], tuple[list[float], list[tuple[int, ...]]]],
+) -> dict[str, Any]:
+    """Local records under a Codex account day using the pre-fetched usage_hourly index."""
+    if row['model']:
+        return _raw(c, row, begin, end)
+    key = (row['route'], row.get('account_key'))
+    cached = hourly_cache.get(key)
+    if cached is None:
+        return _raw(c, row, begin, end)
+    times, sums_list = cached
+    out = dict.fromkeys(TOKENS, 0)
+    from .codex_usage import account_filter
+
+    account_sql, account_args = account_filter(row.get('account_key'))
+    where = 'route=? AND ' + account_sql
+    args = (row['route'], *account_args)
+    for source, seg_lo, seg_hi in time_segments(begin, end, 'usage_hourly'):
+        if source == 'usage_hourly':
+            i = bisect_left(times, seg_lo)
+            j = bisect_left(times, seg_hi)
+            for idx in range(i, j):
+                vals = sums_list[idx]
+                for ti, k in enumerate(TOKENS):
+                    out[k] += vals[ti]
+        else:
+            edge = window_sums(c, seg_lo, seg_hi, where, args, 'events')
+            for k in TOKENS:
+                out[k] += edge[k]
+    return out
+
+
 def _linked(c: Any, scope_id: Any) -> tuple[Any, Any]:
     """A scope's linked local records in time order (times, rows), read once for all of
     the scope's snapshots."""
@@ -285,6 +359,70 @@ def account_days(c: Any) -> list[Any]:
 
 
 _held = threading.local()
+_supplements_lock = threading.Lock()
+_supplements_cache: OrderedDict[
+    tuple[Any, ...], tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]
+] = OrderedDict()
+
+
+def _clone_entries(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{**e, 'parts': dict(e['parts'])} if isinstance(e.get('parts'), dict) else dict(e) for e in items]
+
+
+def _clone_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [dict(r) for r in items]
+
+
+def _file_sig(path: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
+def _supplements_cache_key(c: Any) -> tuple[Any, ...] | None:
+    if c.total_changes > 0:
+        return None
+    db_row = c.execute('PRAGMA database_list').fetchone()
+    db_path = db_row[2] if db_row else ''
+    if not db_path:
+        return None
+    ev_sig = tuple(
+        c.execute('SELECT COUNT(*),COALESCE(SUM(tokens),0),COALESCE(MAX(checked),0) FROM usage_evidence').fetchone()
+    )
+    bkt_sig = tuple(
+        c.execute(
+            'SELECT COUNT(*),COALESCE(SUM(tokens),0),COALESCE(MAX(checked),0) FROM account_token_buckets'
+        ).fetchone()
+    )
+    hourly_sig = tuple(
+        c.execute(
+            'SELECT COALESCE(SUM(uncached_input+cached_input+output+cache_creation),0),'
+            'COALESCE(SUM(reasoning),0),COALESCE(SUM(requests),0) FROM usage_hourly'
+        ).fetchone()
+    )
+    state_sig = tuple(
+        c.execute(
+            "SELECT key,data FROM state WHERE key IN ('last_local','data_version','usage_evidence_version') "
+            "OR key LIKE 'claude_cloud_account:%' ORDER BY key"
+        ).fetchall()
+    )
+    from .store import Store
+
+    namespace = Store.account_namespace(c, 'codex')
+    creator_sig = tuple(c.execute('SELECT COUNT(*),COALESCE(MAX(checked),0) FROM codex_creator_accounts').fetchone())
+    return (
+        db_path,
+        _file_sig(db_path),
+        _file_sig(db_path + '-wal'),
+        ev_sig,
+        bkt_sig,
+        hourly_sig,
+        tuple((r[0], r[1]) for r in state_sig),
+        namespace,
+        creator_sig,
+    )
 
 
 @contextmanager
@@ -309,15 +447,17 @@ def supplements(c: Any, received: Any = None) -> Any:
         return _supplements(c, received)
     database = c.execute('PRAGMA database_list').fetchone()[2]
     if database not in memo:
-        seen = []
+        seen: list[dict[str, Any]] = []
         memo[database] = (*_supplements(c, seen), seen)
     entries, conflicts, seen = memo[database]
     if received is not None:
-        received.extend(copy.deepcopy(seen))
-    return copy.deepcopy(entries), copy.deepcopy(conflicts)
+        received.extend(_clone_rows(seen))
+    return _clone_entries(entries), _clone_rows(conflicts)
 
 
-def _conflict_row(c: Any, r: Any, begin: Any, reason: Any, **extra: Any) -> dict[str, Any]:
+def _conflict_row(
+    c: Any, r: Any, begin: Any, reason: Any, account_map: dict[str, Any] | None = None, **extra: Any
+) -> dict[str, Any]:
     return dict(
         source=r['source'],
         scope_id=r['scope_id'],
@@ -325,7 +465,7 @@ def _conflict_row(c: Any, r: Any, begin: Any, reason: Any, **extra: Any) -> dict
         provider=r['provider'],
         model=r['model'],
         project=r['project'],
-        account=_account(c, r),
+        account=_account(c, r, account_map),
         start=begin,
         end=r['end'],
         reason=reason,
@@ -334,7 +474,16 @@ def _conflict_row(c: Any, r: Any, begin: Any, reason: Any, **extra: Any) -> dict
     )
 
 
-def _eval_snapshot_group(c: Any, group: Any, linked: Any, out: Any, conflicts: Any) -> None:
+def _eval_snapshot_group(
+    c: Any,
+    group: Any,
+    linked: Any,
+    out: Any,
+    conflicts: Any,
+    *,
+    account_map: dict[str, Any] | None = None,
+    hourly_cache: dict[tuple[str, Any], tuple[list[float], list[tuple[int, ...]]]] | None = None,
+) -> None:
     previous = None
     for r in sorted(group, key=lambda x: x['end']):
         whole = r['end']
@@ -348,11 +497,15 @@ def _eval_snapshot_group(c: Any, group: Any, linked: Any, out: Any, conflicts: A
         old = json.loads(previous['parts']) if previous and previous['parts'] else None
         delta = {k: parts[k] - (old[k] if old else 0) for k in PARTS} if parts else None
         if amount < 0 or (delta and any(v < 0 for v in delta.values())):
-            conflicts.append(_conflict_row(c, r, begin, 'counter_decreased'))
+            conflicts.append(_conflict_row(c, r, begin, 'counter_decreased', account_map))
             previous = r
             continue
         if r['source'] == 'codex-account':
-            raw = _raw(c, r, begin, r['end'])
+            raw = (
+                _raw_with_hourly(c, r, begin, r['end'], hourly_cache)
+                if hourly_cache is not None
+                else _raw(c, r, begin, r['end'])
+            )
         else:
             if r['scope_id'] not in linked:
                 linked[r['scope_id']] = _linked(c, r['scope_id'])
@@ -360,7 +513,9 @@ def _eval_snapshot_group(c: Any, group: Any, linked: Any, out: Any, conflicts: A
         missing = amount - sum(raw[k] for k in PARTS)
         detail = {k: delta[k] - raw[k] for k in PARTS} if delta else None
         if missing < 0 or (detail and any(v < 0 for v in detail.values())):
-            conflicts.append(_conflict_row(c, r, begin, 'records_exceed_aggregate', excess=max(0, -missing)))
+            conflicts.append(
+                _conflict_row(c, r, begin, 'records_exceed_aggregate', account_map, excess=max(0, -missing))
+            )
             previous = r
             continue
         if detail is not None and parts is not None and 'reasoning' in parts:
@@ -383,59 +538,111 @@ def _eval_snapshot_group(c: Any, group: Any, linked: Any, out: Any, conflicts: A
                     parts=detail,
                     checked=r['checked'],
                     account_verified=bool(r['account_key']) and not r['account_key'].startswith('epoch:'),
-                    account=_account(c, r),
+                    account=_account(c, r, account_map),
                     whole_end=whole,
                 )
             )
         previous = r
 
 
-def _supplements(c: Any, received: Any = None) -> tuple[Any, Any]:
+def _compute_supplements(c: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     rows = _evidence(c)
-    if received is not None:
-        received.extend(
-            dict(
-                source=r['source'],
-                start=r['start'],
-                route=r['route'],
-                provider=r['provider'],
-                model=r['model'],
-                project=r['project'],
-                account=_account(c, r),
-            )
-            for r in rows
+    account_map = {
+        k.removeprefix('claude_cloud_account:'): json.loads(v)
+        for k, v in c.execute("SELECT key,data FROM state WHERE key LIKE 'claude_cloud_account:%'")
+    }
+    seen = [
+        dict(
+            source=r['source'],
+            start=r['start'],
+            route=r['route'],
+            provider=r['provider'],
+            model=r['model'],
+            project=r['project'],
+            account=_account(c, r, account_map),
         )
-    groups = {}
+        for r in rows
+    ]
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    linked_scopes: set[str] = set()
+    codex_ranges: dict[tuple[str, Any], list[float]] = {}
     for r in rows:
         groups.setdefault((r['source'], r['scope_id'], r['model'], r['account_key']), []).append(r)
-    out = []
-    conflicts = []
-    linked = {}
+        if r['source'] == 'codex-account':
+            if not r['model']:
+                end = min(r['end'], r['checked'])
+                if end > r['start']:
+                    ckey = (r['route'], r.get('account_key'))
+                    bounds = codex_ranges.get(ckey)
+                    if bounds is None:
+                        codex_ranges[ckey] = [float(r['start']), float(end)]
+                    else:
+                        if r['start'] < bounds[0]:
+                            bounds[0] = float(r['start'])
+                        if end > bounds[1]:
+                            bounds[1] = float(end)
+        else:
+            linked_scopes.add(r['scope_id'])
+    linked = _linked_batch(c, linked_scopes) if linked_scopes else {}
+    hourly_cache = {
+        ckey: _codex_hourly_index(c, ckey[0], ckey[1], math.floor(lo / 3600) * 3600, math.ceil(hi / 3600) * 3600)
+        for ckey, (lo, hi) in codex_ranges.items()
+    }
+    out: list[dict[str, Any]] = []
+    conflicts: list[dict[str, Any]] = []
     for group in groups.values():
-        _eval_snapshot_group(c, group, linked, out, conflicts)
-    account_days = [x for x in out if x['source'] == 'codex-account']
+        _eval_snapshot_group(c, group, linked, out, conflicts, account_map=account_map, hourly_cache=hourly_cache)
+    account_days_list = [x for x in out if x['source'] == 'codex-account']
     out = [
         x
         for x in out
         if x['route'] != 'codex'
         or x['source'] == 'codex-account'
-        or not any(a['start'] < x['end'] and x['start'] < a['end'] for a in account_days)
+        or not any(a['start'] < x['end'] and x['start'] < a['end'] for a in account_days_list)
     ]
-    return out, conflicts
+    return out, conflicts, seen
 
 
-def _account(c: Any, row: Any) -> Any:
+def _supplements(c: Any, received: Any = None) -> tuple[Any, Any]:
+    cache_key = _supplements_cache_key(c)
+    if cache_key is not None:
+        with _supplements_lock:
+            hit = _supplements_cache.get(cache_key)
+            if hit is not None:
+                _supplements_cache.move_to_end(cache_key)
+                entries, conflicts, seen = hit
+                if received is not None:
+                    received.extend(_clone_rows(seen))
+                return _clone_entries(entries), _clone_rows(conflicts)
+    entries, conflicts, seen = _compute_supplements(c)
+    if cache_key is not None:
+        with _supplements_lock:
+            _supplements_cache[cache_key] = (entries, conflicts, seen)
+            _supplements_cache.move_to_end(cache_key)
+            while len(_supplements_cache) > 8:
+                _supplements_cache.popitem(last=False)
+        if received is not None:
+            received.extend(_clone_rows(seen))
+        return _clone_entries(entries), _clone_rows(conflicts)
+    if received is not None:
+        received.extend(seen)
+    return entries, conflicts
+
+
+def _account(c: Any, row: Any, account_map: dict[str, Any] | None = None) -> Any:
     """Subscription account of an aggregate: the Claude or Antigravity account that owns it."""
     if row['route'] == 'antigravity':
         key = row['account_key']
         return str(key) if key and str(key).startswith('antigravity') else 'antigravity'
     if row['route'] != 'claude-code':
         return row['route']
-    found = (
-        c.execute('SELECT data FROM state WHERE key=?', ('claude_cloud_account:' + str(row['account_key']),)).fetchone()
-        if row['account_key']
-        else None
-    )
+    if not row['account_key']:
+        return 'claude-code'
+    if account_map is not None:
+        return account_map.get(str(row['account_key']), 'claude-code')
+    found = c.execute(
+        'SELECT data FROM state WHERE key=?', ('claude_cloud_account:' + str(row['account_key']),)
+    ).fetchone()
     return json.loads(found[0]) if found else 'claude-code'
 
 
@@ -796,6 +1003,7 @@ def apply(
     pricing: Any = None,
     origins: bool = True,
     project_aliases: Any = None,
+    origin_lookup: Any = None,
 ) -> Any:
     """Overlay a COPY of the cached request-only response; never mutate the cache."""
     from .aliases import safe_aliases
@@ -846,7 +1054,11 @@ def apply(
         sources=sorted({e['source'] for e in accepted}),
     )
     if origins:
-        data['reconciliation']['origin_tokens'] = _query_origin_tokens(c, a, b, scope, aliases, body['totals'])
+        data['reconciliation']['origin_tokens'] = (
+            origin_lookup(c, a, b, scope, aliases, body['totals'])
+            if origin_lookup is not None
+            else _query_origin_tokens(c, a, b, scope, aliases, body['totals'])
+        )
     _apply_compare_entries(data, entries, group, aliases, a, series_bounds, cumulative)
     for key, which in [('coverage', 'totals'), ('lifetime_coverage', 'lifetime')]:
         if data.get('cost', {}).get(key) is not None:

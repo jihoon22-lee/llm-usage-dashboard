@@ -15,7 +15,7 @@ export function UsageEfficiencyTab({
   usage: UsageResponse;
   reports: ReportsResponse | null;
   query: UsageQueryState;
-  initialSubMonth?: string;
+  initialSubMonth?: string | undefined;
 }) {
   const [subMonth, setSubMonth] = useState<string>(initialSubMonth || 'current');
 

@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { compact, fmt } from '../lib/format';
 import type { ReportsResponse, UsageResponse } from '../lib/types';
 import { exportUsageCsv, type UsageQueryState, type UsageSubTab } from './usage/types';
-import { UsageCodexTab } from './usage/UsageCodexTab';
-import { UsageEfficiencyTab } from './usage/UsageEfficiencyTab';
-import { UsageProjectsTab } from './usage/UsageProjectsTab';
 import { UsageToolbar } from './usage/UsageToolbar';
 import { UsageTrendTab } from './usage/UsageTrendTab';
+
+const UsageProjectsTab = lazy(() => import('./usage/UsageProjectsTab').then((m) => ({ default: m.UsageProjectsTab })));
+const UsageEfficiencyTab = lazy(() => import('./usage/UsageEfficiencyTab').then((m) => ({ default: m.UsageEfficiencyTab })));
+const UsageCodexTab = lazy(() => import('./usage/UsageCodexTab').then((m) => ({ default: m.UsageCodexTab })));
 
 export type { UsageQueryState, UsageSubTab } from './usage/types';
 
@@ -174,18 +175,22 @@ export function UsageView({
               onOpenDiagnostics={onOpenDiagnostics}
             />
           )}
-          {subTab === 'projects' && (
-            <UsageProjectsTab
-              usage={usage}
-              numText={numText}
-              onOpenProject={onOpenProject}
-              onOpenSession={onOpenSession}
-            />
+          {subTab !== 'trend' && (
+            <Suspense fallback={<div className="card h-48 animate-pulse bg-[var(--surface-2)]" />}>
+              {subTab === 'projects' && (
+                <UsageProjectsTab
+                  usage={usage}
+                  numText={numText}
+                  onOpenProject={onOpenProject}
+                  onOpenSession={onOpenSession}
+                />
+              )}
+              {subTab === 'efficiency' && (
+                <UsageEfficiencyTab usage={usage} reports={reports} query={query} initialSubMonth={initialSubMonth} />
+              )}
+              {subTab === 'codex' && hasCodex && <UsageCodexTab onOpenCodexTask={onOpenCodexTask} />}
+            </Suspense>
           )}
-          {subTab === 'efficiency' && (
-            <UsageEfficiencyTab usage={usage} reports={reports} query={query} initialSubMonth={initialSubMonth} />
-          )}
-          {subTab === 'codex' && hasCodex && <UsageCodexTab onOpenCodexTask={onOpenCodexTask} />}
         </>
       )}
     </section>

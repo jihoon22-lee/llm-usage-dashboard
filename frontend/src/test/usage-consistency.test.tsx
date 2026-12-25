@@ -33,7 +33,7 @@ describe('Usage queries', () => {
     let overviewCalls = 0;
     vi.mocked(api).mockImplementation(async path => {
       if (path === '/api/overview') return overviewCalls++ ? nextOverview : firstOverview.promise;
-      if (path === '/api/limits') return limitsCalls++ ? nextLimits : firstLimits.promise;
+      if (path.startsWith('/api/limits')) return limitsCalls++ ? nextLimits : firstLimits.promise;
       if (path === '/api/reports') return oldReports.promise;
       if (path === '/api/collection') return firstStatus.promise;
       return oldCalendar.promise;
@@ -64,7 +64,7 @@ describe('Usage queries', () => {
     const query = defaultUsageQuery();
     let attempt = 0;
     vi.mocked(api).mockImplementation(async path => {
-      if (path === '/api/limits') return makeLimits();
+      if (path.startsWith('/api/limits')) return makeLimits();
       if (path === '/api/bootstrap') return { refresh_seconds: 1 };
       if (++attempt === 1) return { provider_status: makeProviderStatus() };
       if (attempt === 2) throw new Error('status unavailable');
@@ -86,7 +86,7 @@ describe('Usage queries', () => {
     const previous = deferred<unknown>();
     const refresh = deferred<unknown>();
     vi.mocked(api).mockImplementation(async path => {
-      if (path === '/api/limits') return makeLimits();
+      if (path.startsWith('/api/limits')) return makeLimits();
       if (path === '/api/overview' || path === '/api/collection') return previous.promise;
       if (path === '/api/reports') return makeReports();
       if (path.startsWith('/api/usage')) return makeUsage();
@@ -113,7 +113,7 @@ describe('Usage queries', () => {
     const third = deferred<unknown>();
     const pending = [first, second, third];
     vi.mocked(api).mockImplementation(async path => {
-      if (path === '/api/limits') return makeLimits();
+      if (path.startsWith('/api/limits')) return makeLimits();
       if (path === '/api/reports') return makeReports();
       return pending.shift()!.promise;
     });
@@ -135,7 +135,7 @@ describe('Usage queries', () => {
   it('keeps a usage error independent from missing reports and invalidates stale rows until retry', async () => {
     let attempt = 0;
     vi.mocked(api).mockImplementation(async path => {
-      if (path === '/api/limits') return makeLimits();
+      if (path.startsWith('/api/limits')) return makeLimits();
       if (path === '/api/reports') throw new Error('리포트 오류');
       if (++attempt === 2) throw new Error('기간 오류');
       return { ...makeUsage(), period: attempt > 3 ? '30d' : '7d' };

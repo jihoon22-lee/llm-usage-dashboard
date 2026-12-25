@@ -16,7 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .claude_accounts import transcript_sources
-from .record_files import RecordReadError, compressed, open_record, record_files, unsupported_files
+from .record_files import RecordReadError, compressed, open_record, scan_record_tree
 from .sqlite_ro import file_identity, open_readonly
 from .store import identity, stamp
 
@@ -142,6 +142,56 @@ def _committed_lines(path, checkpoint, counts):
             counts['read_retries'] += 1
 
 
+def _codex_usage_record(payload, ts, state, expected, conflicts):
+    if not state.get('session') or not ts:
+        return
+    if state.get('fork') and (ts < state['fork'] or not state.get('own_turn')):
+        return
+    rid = payload.get('response_id')
+    usage = payload.get('usage')
+    if not isinstance(rid, str) or not re.fullmatch(r'[A-Za-z0-9._:/-]{1,200}', rid):
+        raise ValueError('invalid identity')
+    if not isinstance(usage, dict) or not {'input_tokens', 'output_tokens'} <= usage.keys():
+        raise ValueError('missing usage')
+    numbers = tuple(
+        _number(usage.get(k))
+        for k in (
+            'input_tokens',
+            'cached_input_tokens',
+            'output_tokens',
+            'cache_write_input_tokens',
+            'reasoning_output_tokens',
+        )
+    )
+    inp, cached, out, creation, reasoning = numbers
+    if inp < cached + creation or out < reasoning:
+        raise ValueError('inconsistent components')
+    route = 'codex' if state['provider'] == 'openai' else 'codex:' + state['provider']
+    key = identity('codex-response', route, rid)
+    if 'session_key' not in state:
+        state['session_key'] = identity(state['session'])
+    session = state['session_key']
+    observed = int(usage.get('reasoning_output_tokens') is not None)
+    old = expected.get(key)
+    if old is not None:
+        if old.session != session or old.numbers != numbers:
+            conflicts.add(key)
+        else:
+            old.observed = max(old.observed, observed)
+            if state.get('model'):
+                old.models = _with(old.models, state['model'])
+            if state.get('account'):
+                old.accounts = _with(old.accounts, state['account'])
+    else:
+        expected[key] = _CodexWant(
+            session,
+            numbers,
+            observed,
+            _one(state.get('model') or 'unknown'),
+            _one(state['account']) if state.get('account') else (),
+        )
+
+
 def _codex(data, state, expected, conflicts):
     kind = data.get('type')
     payload = data.get('payload') or {}
@@ -161,54 +211,7 @@ def _codex(data, state, expected, conflicts):
             if payload.get('model'):
                 state['model'] = _shared(payload['model'])
     elif kind == 'token_usage_record':
-        if not state.get('session') or not ts:
-            return
-        if state.get('fork') and (ts < state['fork'] or not state.get('own_turn')):
-            return
-        rid = payload.get('response_id')
-        usage = payload.get('usage')
-        if not isinstance(rid, str) or not re.fullmatch(r'[A-Za-z0-9._:/-]{1,200}', rid):
-            raise ValueError('invalid identity')
-        if not isinstance(usage, dict) or not {'input_tokens', 'output_tokens'} <= usage.keys():
-            raise ValueError('missing usage')
-        numbers = tuple(
-            _number(usage.get(k))
-            for k in (
-                'input_tokens',
-                'cached_input_tokens',
-                'output_tokens',
-                'cache_write_input_tokens',
-                'reasoning_output_tokens',
-            )
-        )
-        inp, cached, out, creation, reasoning = numbers
-        if inp < cached + creation or out < reasoning:
-            raise ValueError('inconsistent components')
-        route = 'codex' if state['provider'] == 'openai' else 'codex:' + state['provider']
-        key = identity('codex-response', route, rid)
-        # The session of a file never changes once set: hash it once, share the string.
-        if 'session_key' not in state:
-            state['session_key'] = identity(state['session'])
-        session = state['session_key']
-        observed = int(usage.get('reasoning_output_tokens') is not None)
-        old = expected.get(key)
-        if old is not None:
-            if old.session != session or old.numbers != numbers:
-                conflicts.add(key)
-            else:
-                old.observed = max(old.observed, observed)
-                if state.get('model'):
-                    old.models = _with(old.models, state['model'])
-                if state.get('account'):
-                    old.accounts = _with(old.accounts, state['account'])
-        else:
-            expected[key] = _CodexWant(
-                session,
-                numbers,
-                observed,
-                _one(state.get('model') or 'unknown'),
-                _one(state['account']) if state.get('account') else (),
-            )
+        _codex_usage_record(payload, ts, state, expected, conflicts)
 
 
 def _claude_component(usage):
@@ -396,6 +399,42 @@ def _compare_claude(c, expected, counts):
         counts['mismatched_events' if wrong else 'matched_requests'] += 1
 
 
+def _parse_opencode_message(mid, raw, expected, counts):
+    data = json.loads(raw)
+    usage = data.get('tokens')
+    if data.get('role') != 'assistant' or not usage:
+        return
+    cache = usage.get('cache') or {}
+    reason = _number(usage.get('reasoning'))
+    numbers = (
+        _number(usage.get('input')),
+        _number(cache.get('read')),
+        _number(usage.get('output')) + reason,
+        _number(cache.get('write')),
+        reason,
+    )
+    if not any(numbers):
+        return
+    if usage.get('total') is not None and _number(usage['total']) != sum(numbers[:4]):
+        counts['detail_inconsistent_records'] += 1
+    key = identity('opencode', mid)
+    item = dict(
+        numbers=numbers,
+        models={data.get('modelID') or 'unknown'},
+        observed=int(usage.get('reasoning') is not None),
+    )
+    if key in expected:
+        old = expected[key]
+        old['models'].update(item['models'])
+        if numbers[2] > old['numbers'][2]:
+            old['observed'] = item['observed']
+        elif numbers[2] == old['numbers'][2]:
+            old['observed'] = max(old['observed'], item['observed'])
+        old['numbers'] = tuple(max(a, b) for a, b in zip(old['numbers'], numbers))
+    else:
+        expected[key] = item
+
+
 def _opencode(c, sources, checkpoints):
     counts = _counts()
     expected = {}
@@ -421,39 +460,7 @@ def _opencode(c, sources, checkpoints):
                         counts['pending_records'] += 1
                         continue
                     try:
-                        data = json.loads(raw)
-                        usage = data.get('tokens')
-                        if data.get('role') != 'assistant' or not usage:
-                            continue
-                        cache = usage.get('cache') or {}
-                        reason = _number(usage.get('reasoning'))
-                        numbers = (
-                            _number(usage.get('input')),
-                            _number(cache.get('read')),
-                            _number(usage.get('output')) + reason,
-                            _number(cache.get('write')),
-                            reason,
-                        )
-                        if not any(numbers):
-                            continue
-                        if usage.get('total') is not None and _number(usage['total']) != sum(numbers[:4]):
-                            counts['detail_inconsistent_records'] += 1
-                        key = identity('opencode', mid)
-                        item = dict(
-                            numbers=numbers,
-                            models={data.get('modelID') or 'unknown'},
-                            observed=int(usage.get('reasoning') is not None),
-                        )
-                        if key in expected:
-                            old = expected[key]
-                            old['models'].update(item['models'])
-                            if numbers[2] > old['numbers'][2]:
-                                old['observed'] = item['observed']
-                            elif numbers[2] == old['numbers'][2]:
-                                old['observed'] = max(old['observed'], item['observed'])
-                            old['numbers'] = tuple(max(a, b) for a, b in zip(old['numbers'], numbers))
-                        else:
-                            expected[key] = item
+                        _parse_opencode_message(mid, raw, expected, counts)
                     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                         counts['unreadable_records'] += 1
         except (OSError, sqlite3.Error):
@@ -533,9 +540,10 @@ def _aside(c, cfg, checkpoints):
         if not root.exists():
             counts['unavailable_sources'] += 1
             continue
-        counts['unsupported_files'] += unsupported_files(root)
+        scanned, scanned_unsupported = scan_record_tree(root)
+        counts['unsupported_files'] += scanned_unsupported
         # Every record file the collector reads there; a session is the folder a file sits in.
-        for path in record_files(root):
+        for path, _ in scanned:
             counts['source_files'] += 1
             checkpoint = checkpoints.get('file:' + str(path))
             if not checkpoint:
@@ -586,6 +594,67 @@ def _aside(c, cfg, checkpoints):
     return counts
 
 
+def _reconcile_route_sources(c, route, sources, checkpoints, visited, counts):
+    expected = {}
+    empty_roots = []
+    flagged = set()  # Codex: conflicting copies; Claude: inconsistent details
+    for source in sources:
+        if source.get('kind') != 'jsonl' or source.get('route') != route:
+            continue
+        root = Path(source['path'])
+        if not root.is_dir():
+            counts['unavailable_sources'] += 1
+            continue
+        scanned, scanned_unsupported = scan_record_tree(root)
+        counts['unsupported_files'] += scanned_unsupported
+        paths = [p for p, _ in scanned]
+        if not paths:
+            empty_roots.append(root)
+        for path in paths:
+            resolved = path.resolve()
+            if resolved in visited:
+                continue
+            visited.add(resolved)
+            counts['source_files'] += 1
+            checkpoint = checkpoints.get('file:' + str(path))
+            if not checkpoint:
+                counts['pending_files'] += 1
+                continue
+            state = {}
+            try:
+                for raw in _committed_lines(path, checkpoint, counts):
+                    try:
+                        data = json.loads(raw)
+                        if route == 'codex':
+                            _codex(data, state, expected, flagged)
+                        else:
+                            _claude(data, route, expected, flagged)
+                    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+                        counts['unreadable_records'] += 1
+            except (OSError, EOFError, ValueError, RecordReadError):
+                counts['source_errors'] += 1
+    if route == 'codex':
+        counts['source_conflicts'] = len(flagged)
+        _compare_codex(c, expected, counts)
+        keys = (
+            c.execute('SELECT id FROM codex_responses')
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='codex_responses'").fetchone()
+            else ()
+        )
+    else:
+        counts['detail_inconsistent_records'] = len(flagged)
+        _compare_claude(c, expected, counts)
+        keys = c.execute(
+            "SELECT o.event_id FROM usage_origins o JOIN events e ON e.id=o.event_id "
+            "WHERE o.source='local' AND e.route='claude-code'"
+        )
+    retained = sum(key not in expected for (key,) in keys)
+    counts['retained_without_current_source'] = retained
+    for root in empty_roots:
+        if (retained and not counts['source_files']) or any(k.startswith(f'file:{root}/') for k in checkpoints):
+            counts['unavailable_sources'] += 1
+
+
 def reconcile_sources(path, cfg):
     result = {k: _counts() for k in ('codex_original', 'claude')}
     visited = set()
@@ -599,72 +668,9 @@ def reconcile_sources(path, cfg):
             )
         }
         sources = transcript_sources(cfg, checkpoints.get('claude_homes_observed', []))
-        # One service at a time: its requests are compared and released before the next
-        # service's files are read, so the two never sit in memory together.
         for route in ('codex', 'claude-code'):
             counts = result['codex_original' if route == 'codex' else 'claude']
-            expected = {}
-            empty_roots = []
-            flagged = set()  # Codex: conflicting copies; Claude: inconsistent details
-            for source in sources:
-                if source.get('kind') != 'jsonl' or source.get('route') != route:
-                    continue
-                root = Path(source['path'])
-                if not root.is_dir():
-                    counts['unavailable_sources'] += 1
-                    continue
-                counts['unsupported_files'] += unsupported_files(root)
-                paths = record_files(root)
-                if not paths:
-                    empty_roots.append(root)
-                for path in paths:
-                    resolved = path.resolve()
-                    if resolved in visited:
-                        continue
-                    visited.add(resolved)
-                    counts['source_files'] += 1
-                    checkpoint = checkpoints.get('file:' + str(path))
-                    if not checkpoint:
-                        counts['pending_files'] += 1
-                        continue
-                    state = {}
-                    try:
-                        for raw in _committed_lines(path, checkpoint, counts):
-                            try:
-                                data = json.loads(raw)
-                                if route == 'codex':
-                                    _codex(data, state, expected, flagged)
-                                else:
-                                    _claude(data, route, expected, flagged)
-                            except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
-                                counts['unreadable_records'] += 1
-                    except (OSError, EOFError, ValueError, RecordReadError):
-                        counts['source_errors'] += 1
-            if route == 'codex':
-                counts['source_conflicts'] = len(flagged)
-                _compare_codex(c, expected, counts)
-            else:
-                counts['detail_inconsistent_records'] = len(flagged)
-                _compare_claude(c, expected, counts)
-            # Checkpoints can disappear when the collector prunes deleted files.
-            # Count only requests that actually came from these transcript sources.
-            if route == 'codex':
-                keys = (
-                    c.execute('SELECT id FROM codex_responses')
-                    if c.execute("SELECT 1 FROM sqlite_master WHERE name='codex_responses'").fetchone()
-                    else ()
-                )
-            else:
-                keys = c.execute(
-                    "SELECT o.event_id FROM usage_origins o JOIN events e ON e.id=o.event_id "
-                    "WHERE o.source='local' AND e.route='claude-code'"
-                )
-            retained = sum(key not in expected for (key,) in keys)
-            counts['retained_without_current_source'] = retained
-            for root in empty_roots:
-                if (retained and not counts['source_files']) or any(k.startswith(f'file:{root}/') for k in checkpoints):
-                    counts['unavailable_sources'] += 1
-            del expected, flagged
+            _reconcile_route_sources(c, route, sources, checkpoints, visited, counts)
         result['opencode'] = _opencode(c, sources, checkpoints)
         result['aside'] = _aside(c, cfg, checkpoints)
     return result

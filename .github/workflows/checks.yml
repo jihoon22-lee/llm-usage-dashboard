@@ -31,7 +31,7 @@ jobs:
       - name: Exercise the minimum supported Gunicorn
         if: matrix.dependencies == 'minimum'
         run: uv pip install --python .venv/bin/python gunicorn==25.1.0
-      - run: uv run --no-sync python -m unittest discover -s tests -q
+      - run: uv run --no-sync python -W error::ResourceWarning -m unittest discover -s tests -q
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -51,6 +51,8 @@ jobs:
         run: uv run --no-sync ruff check --no-cache .
       - name: One layout for every Python file
         run: uv run --no-sync ruff format --no-cache --check .
+      - name: Static type check for Python modules
+        run: uv run --no-sync mypy llm_usage packaging
   javascript:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -62,10 +64,11 @@ jobs:
         with:
           node-version: '24'
       - run: node --check llm_usage/web/sw.js
-      - name: Install, typecheck, test, and build React frontend
+      - name: Install, audit, typecheck, test, and build React frontend
         working-directory: frontend
         run: |
           npm ci --no-audit --no-fund
+          npm audit --audit-level=high
           npm run lint
           npm run typecheck
           npm test

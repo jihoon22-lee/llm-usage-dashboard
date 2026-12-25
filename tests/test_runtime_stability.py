@@ -36,7 +36,9 @@ class StartTests(unittest.TestCase):
         writer.rollback()
 
     def test_an_old_rollup_version_is_rebuilt_at_start(self):
-        with sqlite3.connect(self.path) as c:
+        from contextlib import closing
+
+        with closing(sqlite3.connect(self.path)) as c, c:
             c.execute("UPDATE state SET data='3' WHERE key='rollup_version'")
         store = Store(self.path)
         with store.connect() as c:

@@ -152,7 +152,7 @@ describe('UsageView — Toolbar, Trend, Projects, Efficiency, Simulator, Codex',
     fireEvent.click(costHeaders[costHeaders.length - 1]);
   });
 
-  it('renders UsageProjectsTab with search filter, budget bars, project click, and session click', () => {
+  it('renders UsageProjectsTab with search filter, budget bars, project click, and session click', async () => {
     const onOpenProject = vi.fn();
     const onOpenSession = vi.fn();
     render(
@@ -172,8 +172,8 @@ describe('UsageView — Toolbar, Trend, Projects, Efficiency, Simulator, Codex',
       />
     );
 
+    const searchInputs = await screen.findAllByPlaceholderText(/검색/);
     expect(screen.getAllByText(/프로젝트/).length).toBeGreaterThan(0);
-    const searchInputs = screen.getAllByPlaceholderText(/검색/);
     fireEvent.change(searchInputs[0], { target: { value: 'llm-usage' } });
     expect(screen.getAllByText(/llm-usage-dashboard/).length).toBeGreaterThan(0);
 
@@ -206,7 +206,7 @@ describe('UsageView — Toolbar, Trend, Projects, Efficiency, Simulator, Codex',
       />
     );
 
-    expect(screen.getByText(/캐시 적중률 추이/)).toBeInTheDocument();
+    expect(await screen.findByText(/캐시 적중률 추이/)).toBeInTheDocument();
     expect(screen.getAllByText(/추론 강도/).length).toBeGreaterThan(0);
     expect(screen.getByText(/비용 · 구독 시뮬레이터/)).toBeInTheDocument();
 

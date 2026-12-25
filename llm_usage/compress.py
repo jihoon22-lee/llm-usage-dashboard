@@ -2,8 +2,10 @@
 
 from typing import Any
 
+from collections import OrderedDict
 import gzip
 import hashlib
+import threading
 
 try:
     from compression import zstd as _zstd
@@ -11,6 +13,9 @@ except ImportError:
     from backports import zstd as _zstd
 
 MIN_COMPRESS_BYTES = 1024
+STATIC_COMPRESS_CACHE_LIMIT = 128
+_static_lock = threading.Lock()
+_static_cache: OrderedDict[tuple[str, str], bytes] = OrderedDict()
 COMPRESSIBLE_TYPES = frozenset(
     {
         'application/json',
@@ -25,9 +30,9 @@ COMPRESSIBLE_TYPES = frozenset(
 )
 
 
-def parse_accept_encoding(header: Any) -> Any:
+def parse_accept_encoding(header: str | None) -> dict[str, float]:
     """Return {encoding: q_value} for an Accept-Encoding header."""
-    prefs = {}
+    prefs: dict[str, float] = {}
     if not header:
         return prefs
     for raw in header.split(','):
@@ -46,7 +51,7 @@ def parse_accept_encoding(header: Any) -> Any:
     return prefs
 
 
-def choose_encoding(header: Any) -> Any:
+def choose_encoding(header: str | None) -> str | None:
     """Choose 'zstd' or 'gzip' according to Accept-Encoding, preferring zstd on ties."""
     prefs = parse_accept_encoding(header)
     if not prefs:
@@ -66,7 +71,7 @@ def choose_encoding(header: Any) -> Any:
     return candidates[0][2]
 
 
-def compress_bytes(data: Any, encoding: Any) -> Any:
+def compress_bytes(data: bytes, encoding: str) -> bytes:
     if encoding == 'zstd':
         return _zstd.compress(data, level=3)
     if encoding == 'gzip':
@@ -74,7 +79,7 @@ def compress_bytes(data: Any, encoding: Any) -> Any:
     raise ValueError(f'unsupported encoding: {encoding}')
 
 
-def _append_vary(response: Any, value: Any) -> None:
+def _append_vary(response: Any, value: str) -> None:
     existing = [v.strip() for v in (response.headers.get('Vary') or '').split(',') if v.strip()]
     if not any(v.lower() == value.lower() for v in existing):
         existing.append(value)
@@ -97,6 +102,7 @@ def apply_etag_and_compression(request: Any, response: Any, *, cacheable: bool =
     else:
         data = response.get_data()
 
+    etag: str | None = None
     if cacheable and request.method in ('GET', 'HEAD'):
         etag = 'W/"' + hashlib.sha256(data).hexdigest()[:16] + '"'
         response.headers['ETag'] = etag
@@ -116,7 +122,22 @@ def apply_etag_and_compression(request: Any, response: Any, *, cacheable: bool =
     if not encoding:
         return response
 
-    compressed = compress_bytes(data, encoding)
+    if etag is not None:
+        ckey = (etag, encoding)
+        with _static_lock:
+            cached = _static_cache.get(ckey)
+            if cached is not None:
+                _static_cache.move_to_end(ckey)
+        if cached is None:
+            cached = compress_bytes(data, encoding)
+            with _static_lock:
+                _static_cache[ckey] = cached
+                _static_cache.move_to_end(ckey)
+                while len(_static_cache) > STATIC_COMPRESS_CACHE_LIMIT:
+                    _static_cache.popitem(last=False)
+        compressed = cached
+    else:
+        compressed = compress_bytes(data, encoding)
     if len(compressed) >= len(data):
         return response
 

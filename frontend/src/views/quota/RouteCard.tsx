@@ -29,10 +29,10 @@ export function RouteCard({
   rows: LimitRow[];
   low: number;
   now: number;
-  sources?: SourceRow[];
-  subtitle?: string;
-  extraNote?: string;
-  providerNotice?: string | null;
+  sources?: SourceRow[] | undefined;
+  subtitle?: string | undefined;
+  extraNote?: string | undefined;
+  providerNotice?: string | null | undefined;
 }) {
   const activeRows = rows.filter((r) => !isArchivedRow(r));
   const archivedRows = rows.filter((r) => isArchivedRow(r));

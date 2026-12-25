@@ -4,9 +4,9 @@ import type { OverviewFact } from '../../lib/types';
 export function factText(f: OverviewFact): string {
   switch (f.kind) {
     case 'exhausted':
-      return `${weekName(f.week || '')} ${quotaLabel({ route: f.route || '', bucket: f.bucket || '', display_name: f.display_name, account_label: f.account_label })} ${f.count}회 소진${f.streak && f.streak >= 2 ? ` (연속 ${f.streak}주)` : ''}`;
+      return `${weekName(f.week || '')} ${quotaLabel({ route: f.route || '', bucket: f.bucket || '', display_name: f.display_name ?? null, account_label: f.account_label ?? null })} ${f.count}회 소진${f.streak && f.streak >= 2 ? ` (연속 ${f.streak}주)` : ''}`;
     case 'zero_hours':
-      return `${weekName(f.week || '')} ${quotaLabel({ route: f.route || '', bucket: f.bucket || '', display_name: f.display_name, account_label: f.account_label })} 0% 유지 ${Number(f.hours || 0).toFixed(1)}시간`;
+      return `${weekName(f.week || '')} ${quotaLabel({ route: f.route || '', bucket: f.bucket || '', display_name: f.display_name ?? null, account_label: f.account_label ?? null })} 0% 유지 ${Number(f.hours || 0).toFixed(1)}시간`;
     case 'service_change':
       return `${weekName(f.week || '')} ${ROUTE_NAMES[f.route || ''] || f.route} 사용량 ${pctChange(f.change_pct)} (${compact(f.tokens)})`;
     case 'cost_share':

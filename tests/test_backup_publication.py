@@ -28,7 +28,7 @@ class PublicationTests(unittest.TestCase):
         self.store = Store(self.db)
         self.stamp = datetime.now(KST).strftime('%Y%m%d')
         self.directory = self.root / 'backups'
-        self.database = self.directory / f'usage-{self.stamp}.db.gz'
+        self.database = self.directory / f'usage-{self.stamp}.db.zst'
         self.settings = self.directory / f'local.json-{self.stamp}'
         self.prices = self.directory / f'pricing.json-{self.stamp}'
         self.files = (self.database, self.settings, self.prices)
@@ -50,7 +50,7 @@ class PublicationTests(unittest.TestCase):
 
     def assert_snapshot(self, version, *, pricing=True, local=True):
         plain = self.root / 'restore.db'
-        plain.write_bytes(gzip.decompress(self.database.read_bytes()))
+        backup.decompress_backup(self.database, plain)
         with closing(sqlite3.connect(plain)) as con:
             self.assertEqual(con.execute('PRAGMA quick_check').fetchone()[0], 'ok')
             self.assertEqual(self.store.state(con, 'version'), version)
@@ -149,3 +149,13 @@ backup.backup_now(sys.argv[1])
         row = next(s for s in self.store.usage(period='all')['sources'] if s['name'] == '일일 백업')
         self.assertEqual(row['status'], 'partial')
         self.assertIn('정리 확인', row['detail'])
+
+    def test_same_day_legacy_gz_is_replaced_cleanly_by_zst(self):
+        legacy = self.directory / f'usage-{self.stamp}.db.gz'
+        legacy.write_bytes(gzip.compress(b'legacy'))
+        self.prepare(2)
+        self.save()
+        self.assert_snapshot(2)
+        self.assertFalse(legacy.exists() or legacy.is_symlink())
+        listed = [f['name'] for f in system_diagnostics(self.store)['backups']['files']]
+        self.assertEqual(listed, [self.database.name])

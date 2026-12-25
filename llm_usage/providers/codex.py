@@ -135,15 +135,36 @@ def codex_limits(store, c, data, checked, source='codex', account_profile=None):
     return count + resource_count
 
 
+def _handle_codex_reply(reply, send, ids, extra, extra_params, extra_grace, state):
+    rid = reply.get('id')
+    if rid == 1:
+        if 'error' in reply:
+            raise RuntimeError('app-server 초기화 실패')
+        send(dict(method='initialized'))
+        send(dict(id=2, method='account/rateLimits/read'))
+        for req_id, method in ids.items():
+            msg = dict(id=req_id, method=method)
+            if extra_params and method in extra_params:
+                msg['params'] = extra_params[method]
+            send(msg)
+    elif rid == 2:
+        state['limits_done'] = True
+        if 'error' in reply:
+            state['limits_error'] = RuntimeError('Codex 한도 조회 실패')
+        else:
+            state['limits'] = reply.get('result')
+        state['deadline'] = min(state['deadline'], time.monotonic() + extra_grace)
+    elif rid in ids:
+        extra[ids.pop(rid)] = reply.get('result') if 'error' not in reply else None
+
+
 def read_codex(binary, timeout=35, extra=None, extra_grace=10, extra_params=None):
     """account/rateLimits/read through a short-lived app-server. `extra` maps further
     read methods to None; their results (or None on error/silence) are filled in from
     the same process, waiting at most `extra_grace` seconds past the rate limits."""
     extra = extra if extra is not None else {}
     ids = {3 + i: method for i, method in enumerate(extra)}
-    limits = None
-    limits_done = False
-    limits_error = None
+    state = dict(limits=None, limits_done=False, limits_error=None, deadline=time.monotonic() + timeout)
     p = subprocess.Popen(
         [binary, 'app-server', '--stdio'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
     )
@@ -157,12 +178,9 @@ def read_codex(binary, timeout=35, extra=None, extra_grace=10, extra_params=None
 
     try:
         send(dict(id=1, method='initialize', params=dict(clientInfo=dict(name='llm_usage', version='0.1.0'))))
-        deadline = time.monotonic() + timeout
-        while (remaining := deadline - time.monotonic()) > 0:
+        while (remaining := state['deadline'] - time.monotonic()) > 0:
             if not selector.select(timeout=min(1.0, remaining)):
                 continue
-            # Raw reads: a buffered readline() can keep complete lines in Python's
-            # buffer, where select() never reports them again.
             chunk = os.read(p.stdout.fileno(), 65536)
             if not chunk:
                 raise RuntimeError('app-server 종료')
@@ -171,34 +189,15 @@ def read_codex(binary, timeout=35, extra=None, extra_grace=10, extra_params=None
                 line, pending = pending.split(b'\n', 1)
                 if not line.strip():
                     continue
-                reply = json.loads(line)
-                if reply.get('id') == 1:
-                    if 'error' in reply:
-                        raise RuntimeError('app-server 초기화 실패')
-                    send(dict(method='initialized'))
-                    send(dict(id=2, method='account/rateLimits/read'))
-                    for rid, method in ids.items():
-                        msg = dict(id=rid, method=method)
-                        if extra_params and method in extra_params:
-                            msg['params'] = extra_params[method]
-                        send(msg)
-                elif reply.get('id') == 2:
-                    limits_done = True
-                    if 'error' in reply:
-                        limits_error = RuntimeError('Codex 한도 조회 실패')
-                    else:
-                        limits = reply.get('result')
-                    deadline = min(deadline, time.monotonic() + extra_grace)
-                elif reply.get('id') in ids:
-                    extra[ids.pop(reply['id'])] = reply.get('result') if 'error' not in reply else None
-                if limits_done and not ids:
-                    if limits_error:
-                        raise limits_error
-                    return limits
-        if limits_error:
-            raise limits_error
-        if limits is not None:
-            return limits
+                _handle_codex_reply(json.loads(line), send, ids, extra, extra_params, extra_grace, state)
+                if state['limits_done'] and not ids:
+                    if state['limits_error']:
+                        raise state['limits_error']
+                    return state['limits']
+        if state['limits_error']:
+            raise state['limits_error']
+        if state['limits'] is not None:
+            return state['limits']
         raise TimeoutError('Codex 한도 응답 시간 초과')
     finally:
         selector.close()

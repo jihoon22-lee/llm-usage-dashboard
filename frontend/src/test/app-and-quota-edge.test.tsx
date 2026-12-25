@@ -203,7 +203,7 @@ describe('App end-to-end navigation, drawers & error handling', () => {
     await waitFor(() => {
       expect(document.getElementById('view-usage')).not.toBeNull();
     });
-    const searchInput = screen.getAllByPlaceholderText(/검색/)[0];
+    const searchInput = (await screen.findAllByPlaceholderText(/검색/))[0];
     fireEvent.keyDown(searchInput, { key: '1' });
     expect(document.getElementById('view-usage')).not.toBeNull();
   });

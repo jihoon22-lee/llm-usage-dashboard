@@ -12,7 +12,7 @@ context) and always exits 0, so a failure here can never block or change a turn.
 from typing import Any
 
 import argparse
-from contextlib import closing
+from contextlib import closing, suppress
 import hashlib
 import json
 import os
@@ -66,18 +66,31 @@ def record(directory: Any, event: Any, session: Any, now: Any = None, environ: A
     fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
     os.close(fd)
     now = time.time() if now is None else now
-    with closing(sqlite3.connect(path, timeout=1)) as c, c:
-        c.execute(
-            'CREATE TABLE IF NOT EXISTS markers (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, '
-            'session TEXT NOT NULL, event TEXT NOT NULL, account TEXT, home TEXT NOT NULL)'
-        )
-        c.execute(
-            'INSERT INTO markers (ts,session,event,account,home) VALUES (?,?,?,?,?)',
-            (now, session, event, native_account(account_file), str(home)[:300]),
-        )
-        # The collector keeps its own copy; the inbox only bridges a few days.
-        if int(now) % 50 == 0:
-            c.execute('DELETE FROM markers WHERE ts<?', (now - 14 * 86400,))
+    with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as c:
+        c.execute('PRAGMA busy_timeout=5000')
+        with suppress(sqlite3.OperationalError):
+            mode = c.execute('PRAGMA journal_mode').fetchone()
+            if not mode or str(mode[0]).lower() != 'wal':
+                c.execute('PRAGMA journal_mode=WAL')
+        c.execute('PRAGMA synchronous=NORMAL')
+        c.execute('BEGIN IMMEDIATE')
+        try:
+            c.execute(
+                'CREATE TABLE IF NOT EXISTS markers (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, '
+                'session TEXT NOT NULL, event TEXT NOT NULL, account TEXT, home TEXT NOT NULL)'
+            )
+            c.execute(
+                'INSERT INTO markers (ts,session,event,account,home) VALUES (?,?,?,?,?)',
+                (now, session, event, native_account(account_file), str(home)[:300]),
+            )
+            # The collector keeps its own copy; the inbox only bridges a few days.
+            if int(now) % 50 == 0:
+                c.execute('DELETE FROM markers WHERE ts<?', (now - 14 * 86400,))
+            c.execute('COMMIT')
+        except BaseException:
+            if c.in_transaction:
+                c.execute('ROLLBACK')
+            raise
     return True
 
 

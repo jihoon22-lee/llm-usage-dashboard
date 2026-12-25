@@ -221,7 +221,8 @@ def _apply_pricing_mutation(
             target.pop(model, None)
         return
     table = load_pricing(config)
-    base_entry = table.get(entry_key(model, table))
+    resolved_key = entry_key(model, table)
+    base_entry = table.get(resolved_key) if resolved_key else None
     entry = edited_rates(base_entry, rates, _today(), remove=cleared)
     if not all(_valid(e) for e in (entry if isinstance(entry, list) else [entry])):
         abort(400, description='입력·출력 단가를 함께 입력하세요.')
@@ -278,39 +279,20 @@ def _parse_import_notify_prefs(raw: Any) -> dict[str, Any]:
     return prefs
 
 
-def _parse_import_settings(raw_settings: dict[str, Any], route_re: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def _parse_import_misc(raw_settings: dict[str, Any], patch: dict[str, Any]) -> None:
     from .aliases import validate_aliases
     from .subscriptions import clean_history
 
-    patch: dict[str, Any] = {}
-    if 'subscription_prices' in raw_settings:
-        patch['subscription_prices'] = _validate_prices(raw_settings['subscription_prices'], route_re)
     if 'subscription_price_history' in raw_settings:
         raw_hist = raw_settings['subscription_price_history']
         if not isinstance(raw_hist, dict) or len(raw_hist) > 64:
             abort(400, description='구독료 변경 이력을 확인하세요.')
         patch['subscription_price_history'] = clean_history(raw_hist)
-    if 'ended_subscriptions' in raw_settings:
-        patch['ended_subscriptions'] = _validate_ended_map(raw_settings['ended_subscriptions'], route_re)
-    if 'claude_account_names' in raw_settings:
-        patch['claude_account_names'] = _validate_account_names(
-            raw_settings['claude_account_names'], 'claude-code', route_re
-        )
-    if 'antigravity_account_names' in raw_settings:
-        patch['antigravity_account_names'] = _validate_account_names(
-            raw_settings['antigravity_account_names'], 'antigravity', route_re
-        )
-    if 'residual_label' in raw_settings:
-        patch['residual_label'] = _validate_residual_label(raw_settings['residual_label'], allow_none=True)
-    if 'project_budgets' in raw_settings:
-        patch['project_budgets'] = _validate_budgets(raw_settings['project_budgets'])
     if 'project_aliases' in raw_settings:
         try:
             patch['project_aliases'] = validate_aliases(raw_settings['project_aliases'])
         except ValueError as error:
             abort(400, description=str(error))
-    if 'thresholds' in raw_settings:
-        patch['thresholds'] = {**Store.DEFAULT_THRESHOLDS, **_validate_thresholds(raw_settings['thresholds'])}
     if 'refresh_seconds' in raw_settings:
         rs = raw_settings['refresh_seconds']
         if not _number(rs, 30, 3600):
@@ -321,6 +303,23 @@ def _parse_import_settings(raw_settings: dict[str, Any], route_re: Any) -> tuple
         if va is not None and not _number(va, 0, 1000000):
             abort(400, description='월 환산 알림 값을 확인하세요.')
         patch['value_alert_usd'] = va
+
+
+def _parse_import_settings(raw_settings: dict[str, Any], route_re: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    patch: dict[str, Any] = {}
+    validators: tuple[tuple[str, Any], ...] = (
+        ('subscription_prices', lambda v: _validate_prices(v, route_re)),
+        ('ended_subscriptions', lambda v: _validate_ended_map(v, route_re)),
+        ('claude_account_names', lambda v: _validate_account_names(v, 'claude-code', route_re)),
+        ('antigravity_account_names', lambda v: _validate_account_names(v, 'antigravity', route_re)),
+        ('residual_label', lambda v: _validate_residual_label(v, allow_none=True)),
+        ('project_budgets', _validate_budgets),
+        ('thresholds', lambda v: {**Store.DEFAULT_THRESHOLDS, **_validate_thresholds(v)}),
+    )
+    for key, validator in validators:
+        if key in raw_settings:
+            patch[key] = validator(raw_settings[key])
+    _parse_import_misc(raw_settings, patch)
     notify_prefs = (
         _parse_import_notify_prefs(raw_settings['notify_preferences']) if 'notify_preferences' in raw_settings else None
     )
@@ -623,7 +622,8 @@ class _ConfigRoutes:
             ),
             pricing_overrides=overrides,
         )
-        if bundle.calculate_content_length() > BUNDLE_BYTES:
+        content_length = bundle.calculate_content_length()
+        if content_length is not None and content_length > BUNDLE_BYTES:
             abort(413, description='설정 백업이 가져오기 용량 한도를 초과합니다.')
         return bundle
 
