@@ -61,8 +61,8 @@ system_update.py는 릴리스와 환경 파일이 있는지만 확인하며 릴�
 ```bash
 git fetch origin --tags &&
   git switch main &&
-  git merge --ff-only v0.16.12 &&
-  test "$(git rev-parse HEAD)" = "$(git rev-parse v0.16.12^{commit})" &&
+  git merge --ff-only v0.16.13 &&
+  test "$(git rev-parse HEAD)" = "$(git rev-parse v0.16.13^{commit})" &&
   .venv/bin/python packaging/deploy.py
 ```
 
@@ -86,6 +86,10 @@ rollback은 릴리스 환경에서 이전 릴리스를 그 환경과 함께 다�
 
 브라우저 smoke는 배포 이후 별도 검사이므로 실패가 자동 rollback으로 연결되지 않습니다. 배포 확인에 실패해 이전 릴리스로 복귀할 때는 배포기가 복귀 재시작도 같은 health·heartbeat로 확인하고, 확인되지 않으면 그 사실을 알리고 끝납니다. 그 경우 서비스 상태를 직접 확인해야 합니다.
 공개 CI/릴리스는 운영 자동 배포가 아닙니다. [기여 안내](../CONTRIBUTING.md)의 합성 검사와 실제 사설 인증을 구분합니다.
+
+## 0.16.13 업데이트
+
+0.16.12에서 업데이트하면 첫 기동 때 DB 스키마가 7에서 8로 자동 올라가며 부분·커버링 인덱스(`usage_origins_nonlocal`, `resource_history_time`, `limit_history_covering`)를 생성합니다. 대용량 DB에서는 웹 프로세스가 무거운 집계 작업을 미루고 바로 기동하며, 수집기가 기동 직후 `session_daily` 롤업을 채우고 백그라운드 유지보수에서 `usage_links`·`usage_origins`의 `WITHOUT ROWID` 압축과 24시간 지난 동일 5분 구간 `limit_history` 중복 정리를 1회 수행합니다. DB 백업은 격리된 자식 프로세스의 zstd 압축(`usage-YYYYMMDD.db.zst`)으로 전환되며 기존 `.db.gz` 백업 목록·정리·복구와 호환됩니다. 런타임 의존성은 Python 3.14 기준 변동이 없으며(3.11–3.13은 기존 `backports.zstd` 사용), `packaging/deploy.py`가 새 프런트엔드 번들을 자동 빌드합니다. 롤백 시에도 기존 테이블 컬럼 구조가 유지되므로 0.16.12 코드로 DB를 그대로 읽을 수 있으나 스키마 버전 차이가 `doctor` 경고로 표시될 수 있으니 업데이트 전 기존 백업 시점을 확인하세요.
 
 ## 0.16.12 업데이트
 
