@@ -632,8 +632,9 @@ def session_detail(store: Any, session: Any, pricing: Any = None) -> Any:
 
 def storage_row(store: Any, checked: Any = None) -> dict[str, Any]:
     """Database, WAL and backup sizes, so growth is visible before it is a problem."""
+    from .backup import list_backups
 
-    def size(path: Any) -> Any:
+    def size(path: Any) -> int:
         try:
             return Path(path).stat().st_size
         except OSError:
@@ -641,7 +642,7 @@ def storage_row(store: Any, checked: Any = None) -> dict[str, Any]:
 
     database = size(store.path)
     wal = size(store.path + '-wal')
-    backups = [p for p in Path(store.path).parent.glob('backups/usage-*.db.gz') if p.is_file()]
+    backups = list_backups(Path(store.path).parent / 'backups')
     kept = sum(size(p) for p in backups)
     return dict(
         name='데이터베이스',
@@ -746,19 +747,18 @@ def live_sources(store: Any, c: Any, now_ts: Any) -> Any:
     sources.append(store.storage_row(store.state(c, 'last_local')))
     ops_rows = {'수집기', '일일 백업', '원본 대조', '데이터베이스'}
     for source in sources:
-        if source['name'] in ops_rows or source['name'] in ONE_TIME_SOURCES:
+        name = source.get('name') or ''
+        if name in ops_rows or name in ONE_TIME_SOURCES:
             continue
-        source_stale = (
-            max(1800, stale) if source['name'].split(':')[0] in ('claude-credits', 'claude-resets') else stale
-        )
-        if source['name'] == 'codex-consumption-daily':
+        source_stale = max(1800, stale) if name.split(':')[0] in ('claude-credits', 'claude-resets') else stale
+        if name == 'codex-consumption-daily':
             source_stale = max(source_stale, 7200)
-        elif source['name'] in ('codex-activity', 'codex-consumption-threads'):
+        elif name in ('codex-activity', 'codex-consumption-threads'):
             source_stale = max(source_stale, 1800)
         if source['status'] == 'ok' and now_ts - source['checked'] > source_stale:
             source['status'] = 'stale'
         if (
-            (source['name'] in STATUS_LINE_SOURCES or source['name'].startswith(('claude-code:', 'antigravity:')))
+            (name in STATUS_LINE_SOURCES or name.startswith(('claude-code:', 'antigravity:')))
             and source['status'] == 'stale'
             and source.get('checked')
             and now_ts - source['checked'] > 86400

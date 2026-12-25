@@ -248,7 +248,7 @@ def codex_resources(c: Any, data: Any, checked: Any) -> Any:
         grants = []
         entries = reset.get('credits')
         details_known = isinstance(entries, list)
-        for row in entries if details_known else []:
+        for row in entries if isinstance(entries, list) else []:
             if not isinstance(row, dict):
                 details_known = False
                 continue

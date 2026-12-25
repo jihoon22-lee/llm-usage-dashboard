@@ -397,6 +397,8 @@ class _WebAppContext:
         result, wait = trigger_manual_backup(self.store)
         if result is None:
             return jsonify(ok=False, error=f'백업은 {wait}초 뒤에 다시 실행할 수 있습니다.', retry_after=wait), 429
+        if result.get('accepted'):
+            return jsonify(result), 202
         if not result.get('ok'):
             return jsonify(ok=False, backup=result, error=result.get('error') or '백업 실패'), 500
         return jsonify(ok=True, backup=result)

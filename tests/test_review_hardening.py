@@ -142,8 +142,8 @@ class StatusTextTests(Base):
         self.assertEqual(error_text(BackupCheckFailed('quick_check failed')), 'BackupCheckFailed')
         self.assertEqual(error_text(ValueError('/data/private')), 'ValueError')
         with patch(
-            'llm_usage.backup.gzip.open',
-            side_effect=OSError(28, 'No space left on device', str(self.root / 'backups' / 'x.gz')),
+            'llm_usage.backup._compress_file',
+            side_effect=OSError(28, 'No space left on device', str(self.root / 'backups' / 'x.zst')),
         ):
             result = backup_now(self.store.path)
         self.assertEqual((result['ok'], result['error']), (False, 'OSError: No space left on device'))

@@ -766,6 +766,8 @@ export interface SystemDiagnosticsResponse {
     latest: { ts?: number; ok?: boolean; file?: string; size?: number; error?: string };
     files: { name: string; bytes: number; mtime: number }[];
     manual_backup_at: number;
+    request_id?: number;
+    completed_id?: number;
   };
   hooks: {
     status: string;
