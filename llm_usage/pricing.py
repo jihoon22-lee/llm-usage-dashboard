@@ -5,6 +5,7 @@ unpriced models report no estimate instead of guessing. Users extend or
 override rates in ~/.config/llm-usage/pricing.json or the 'pricing' config map.
 """
 
+from collections.abc import Mapping
 import importlib.resources
 import json
 from pathlib import Path
@@ -14,6 +15,9 @@ import threading
 
 from .util import is_finite_number
 
+PricingEntry = dict[str, Any] | list[dict[str, Any]] | None
+PricingTable = dict[str, PricingEntry]
+
 # USD per 1M tokens. cache_write=None falls back to the input rate.
 # Provider-internal or unidentified models with no public token price: costs stay
 # unestimated by design, so they are not reported as missing a rate.
@@ -21,7 +25,7 @@ from .util import is_finite_number
 NO_PUBLIC_PRICE = frozenset({'big-pickle', 'compactor', 'codex-auto-review', 'gpt-reserve', 'unknown'})
 
 
-def _load_builtin() -> Any:
+def _load_builtin() -> dict[str, Any]:
     """Load the builtin public pricing table from llm_usage/data/builtin_pricing.json."""
     try:
         text = importlib.resources.files('llm_usage').joinpath('data/builtin_pricing.json').read_text(encoding='utf-8')
@@ -36,14 +40,14 @@ def _load_builtin() -> Any:
 BUILTIN = _load_builtin()
 
 
-def _layer_paths(settings: Any) -> Any:
+def _layer_paths(settings: Mapping[str, Any]) -> list[Path]:
     paths = [Path(settings.get('pricing_file') or Path.home() / '.config/llm-usage/pricing.json')]
     if settings.get('database'):
         paths.append(Path(settings['database']).parent / 'pricing.json')
     return paths
 
 
-def _mtime(path: Any) -> Any:
+def _mtime(path: Path) -> int | None:
     try:
         return path.stat().st_mtime_ns
     except OSError:
@@ -55,7 +59,7 @@ _cache_lock = threading.RLock()
 _table_cache: dict[str, Any] = {}
 
 
-def pricing_layers(settings: Any) -> Any:
+def pricing_layers(settings: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Pricing sources in override order: builtin table first, then the
     settings map, the read-only config dir file, and the web-edited data dir
     file last."""
@@ -70,7 +74,7 @@ def pricing_layers(settings: Any) -> Any:
     return layers
 
 
-def load_pricing(settings: Any) -> Any:
+def load_pricing(settings: Mapping[str, Any]) -> PricingTable:
     """The merged rate table. The same object is returned until a layer changes, so
     callers must treat it as read-only. None entries explicitly block inheritance;
     they also participate in usage caches and saved-report revision checks."""
@@ -87,7 +91,7 @@ def load_pricing(settings: Any) -> Any:
         return table
 
 
-def _merge(settings: Any) -> Any:
+def _merge(settings: Mapping[str, Any]) -> PricingTable:
     table = {}
     for source in pricing_layers(settings):
         for model, rates in source.items():
@@ -108,7 +112,7 @@ def _merge(settings: Any) -> Any:
     return table
 
 
-def pricing_origins(settings: Any) -> Any:
+def pricing_origins(settings: Mapping[str, Any]) -> dict[str, str]:
     """Classify every decided model for the settings UI.
 
     Values: 'builtin' (effective entry comes from the builtin table),
@@ -136,11 +140,11 @@ def pricing_origins(settings: Any) -> Any:
 RATE_KEYS = ('input', 'cached', 'output', 'cache_write', 'cache_write_5m', 'cache_write_1h')
 
 
-def _number(value: Any) -> Any:
+def _number(value: Any) -> bool:
     return is_finite_number(value) and value >= 0
 
 
-def _valid(rates: Any) -> Any:
+def _valid(rates: Any) -> bool:
     """Numeric input and output rates, and a number for every other rate that is set. A
     hand-written null ('cache_write': null) means unset; text or a negative makes the entry unusable."""
     return (
@@ -153,14 +157,14 @@ def _valid(rates: Any) -> Any:
     )
 
 
-def _plain(rates: Any) -> Any:
+def _plain(rates: dict[str, Any]) -> dict[str, Any]:
     """The entry without unset (null) rates, so every rate left in it can be multiplied."""
     if all(rates.get(key) is not None for key in RATE_KEYS if key in rates):
         return rates
     return {key: value for key, value in rates.items() if key not in RATE_KEYS or value is not None}
 
 
-def _read_json(path: Any) -> Any:
+def _read_json(path: str | Path) -> dict[str, Any]:
     try:
         data = json.loads(Path(path).read_text())
     except (OSError, ValueError):
@@ -204,7 +208,7 @@ TIER_WORDS = frozenset(
 )
 
 
-def _snapshot_of(name: Any, key: Any) -> Any:
+def _snapshot_of(name: str, key: str) -> bool:
     if not name.startswith(key + '-'):
         return False
     suffix = name[len(key) + 1 :]
@@ -213,16 +217,16 @@ def _snapshot_of(name: Any, key: Any) -> Any:
     return not VERSION_SUFFIX.match(suffix) and not any(part.lower() in TIER_WORDS for part in suffix.split('-'))
 
 
-def _entry_for(model: Any, pricing: Any) -> Any:
+def _entry_for(model: str | None, pricing: Mapping[str, Any] | None) -> PricingEntry:
     key = entry_key(model, pricing)
-    return pricing.get(key) if key else None
+    return pricing.get(key) if key and pricing else None
 
 
 # Resolved keys for the most recent table object: rate_for() runs per (model, day) row.
 _key_cache: dict[str, Any] = {'table': None, 'keys': {}}
 
 
-def entry_key(model: Any, pricing: Any) -> Any:
+def entry_key(model: str | None, pricing: Mapping[str, Any] | None) -> str | None:
     """Pricing-table key a stored model resolves to, or None."""
     if not model or not pricing:
         return None
@@ -238,7 +242,7 @@ def entry_key(model: Any, pricing: Any) -> Any:
         return key
 
 
-def _resolve(model: Any, pricing: Any) -> Any:
+def _resolve(model: str, pricing: Mapping[str, Any]) -> str | None:
     if model in pricing:
         return model
     base = model.split(' (', 1)[0]  # 'swe-2 (max)' prices as 'swe-2'
@@ -248,7 +252,7 @@ def _resolve(model: Any, pricing: Any) -> Any:
     return max(matches, key=len) if matches else None
 
 
-def _at(entry: Any, day: Any) -> Any:
+def _at(entry: PricingEntry, day: str | None) -> dict[str, Any] | None:
     # entry is a rate dict or a dated list sorted by 'since' (YYYY-MM-DD).
     if not isinstance(entry, list):
         return entry
@@ -263,18 +267,18 @@ def _at(entry: Any, day: Any) -> Any:
     return chosen
 
 
-def rate_for(model: Any, pricing: Any, day: Any = None) -> Any:
+def rate_for(model: str | None, pricing: Mapping[str, Any] | None, day: str | None = None) -> dict[str, Any] | None:
     """day: 'YYYY-MM-DD' (KST). None resolves to the latest known rate."""
     return _at(_entry_for(model, pricing), day)
 
 
-def hidden(model: Any, pricing: Any) -> Any:
+def hidden(model: str | None, pricing: Mapping[str, Any] | None) -> bool:
     """The exact model or the parent it would inherit was deliberately suppressed."""
     key = entry_key(model, pricing)
-    return key is not None and pricing[key] is None
+    return key is not None and pricing is not None and pricing[key] is None
 
 
-def upcoming_for(model: Any, pricing: Any, today: Any) -> Any:
+def upcoming_for(model: str | None, pricing: Mapping[str, Any] | None, today: str) -> dict[str, Any] | None:
     """First dated rate entry taking effect after today, if any."""
     entry = _entry_for(model, pricing)
     if not isinstance(entry, list):
@@ -285,7 +289,7 @@ def upcoming_for(model: Any, pricing: Any, today: Any) -> Any:
     return None
 
 
-def edited_rates(entry: Any, rates: Any, today: Any, remove: Any = ()) -> Any:
+def edited_rates(entry: PricingEntry, rates: Mapping[str, Any], today: str, remove: Any = ()) -> PricingEntry:
     """Merge a web edit into the effective entry for one model.
 
     A dated series gains an entry taking effect today (KST); earlier days keep
@@ -299,29 +303,32 @@ def edited_rates(entry: Any, rates: Any, today: Any, remove: Any = ()) -> Any:
     return {**{k: v for k, v in (entry if isinstance(entry, dict) else {}).items() if k not in remove}, **rates}
 
 
-def estimate(values: Any, rates: Any) -> Any:
+def estimate(values: Mapping[str, Any], rates: Mapping[str, Any]) -> float:
     default = rates.get('cache_write', rates['input'])
     five = values.get('cache_creation_5m', 0)
     hour = values.get('cache_creation_1h', 0)
     unspecified = max(0, values.get('cache_creation', 0) - five - hour)
     return (
-        values.get('uncached_input', 0) * rates['input']
-        + values.get('cached_input', 0) * rates.get('cached', rates['input'])
-        + values.get('output', 0) * rates['output']
-        + unspecified * default
-        + five * rates.get('cache_write_5m', default)
-        + hour * rates.get('cache_write_1h', default)
-    ) / 1e6
+        float(
+            values.get('uncached_input', 0) * rates['input']
+            + values.get('cached_input', 0) * rates.get('cached', rates['input'])
+            + values.get('output', 0) * rates['output']
+            + unspecified * default
+            + five * rates.get('cache_write_5m', default)
+            + hour * rates.get('cache_write_1h', default)
+        )
+        / 1e6
+    )
 
 
 COST_PARTS = ('uncached_input', 'cached_input', 'output', 'cache_creation')
 
 
-def estimate_parts(values: Any, rates: Any) -> dict[str, Any]:
+def estimate_parts(values: Mapping[str, Any], rates: Mapping[str, Any]) -> dict[str, float]:
     """estimate() split by token type; the parts add up to the estimate."""
-    read = values.get('uncached_input', 0) * rates['input'] / 1e6
-    cached = values.get('cached_input', 0) * rates.get('cached', rates['input']) / 1e6
-    output = values.get('output', 0) * rates['output'] / 1e6
+    read = float(values.get('uncached_input', 0) * rates['input']) / 1e6
+    cached = float(values.get('cached_input', 0) * rates.get('cached', rates['input'])) / 1e6
+    output = float(values.get('output', 0) * rates['output']) / 1e6
     return dict(
         uncached_input=read,
         cached_input=cached,
@@ -330,7 +337,7 @@ def estimate_parts(values: Any, rates: Any) -> dict[str, Any]:
     )
 
 
-def cache_estimated_tokens(values: Any, rates: Any) -> Any:
+def cache_estimated_tokens(values: Mapping[str, Any], rates: Mapping[str, Any]) -> int:
     """Claude writes priced by a fallback because their TTL or hourly rate is unknown."""
     return values.get('cache_creation_unknown', 0) + (
         values.get('cache_creation_1h', 0) if 'cache_write_1h' not in rates else 0

@@ -150,7 +150,8 @@ class UsageMixin:
                 )
                 for _, e in sorted(cal.items())
             ]
-            cost = priced = 0
+            cost: float = 0.0
+            priced = 0
             if pricing:
                 for r in c.execute(
                     "SELECT model,date(ts,'unixepoch','+9 hours') AS day,"

@@ -2,6 +2,14 @@
 
 ## 미출시
 
+- DB 백업 압축을 `gzip`에서 `zstd`(레벨 3, `usage-YYYYMMDD.db.zst`)로 전환하고, `VACUUM INTO` 백업을 격리된 자식 프로세스에서 실행해 대용량 DB 백업 후 페이지 캐시 메모리를 즉시 OS에 반환합니다. 기존 `.db.gz` 백업 목록·정리·복구 호환은 유지됩니다.
+- 수집기가 실행 중일 때 `POST /api/diagnostics/backup`은 웹 워커를 점유하지 않고 수집기에 백업 요청을 등록해 `202 Accepted`로 즉시 응답합니다. 진단 화면에서 완료 시점까지 상태를 표시합니다.
+- SQLite 스키마 v8로 부분·커버링 인덱스(`usage_origins_nonlocal`, `resource_history_time`, `limit_history_covering`)와 트리거 기반 일별 세션 롤업(`session_daily`)을 추가하고, 연결별 PRAGMA(`busy_timeout`, `temp_store=MEMORY`, `cache_size`, `mmap_size`)·배치 대조·교차 요청 캐시를 적용해 사용량·개요·한도·세션·프로젝트·진단 응답 속도를 크게 높였습니다.
+- 수집기의 `WITHOUT ROWID` 테이블 압축(`usage_links`, `usage_origins`)과 24시간 지난 `limit_history`의 동일 5분 구간 중복 행 무손실 정리를 백그라운드 유지보수로 수행하며, 로컬 기록 탐색을 단일 패스 `os.scandir`로 전환했습니다.
+- 상태줄·훅 보조 DB에 WAL 모드와 3초 잠금 대기를 적용하고, 정적 자산 zstd/gzip 메모리 캐시와 `index.html` 캐시를 추가했습니다.
+- 프런트엔드에서 미사용 `latin-ext` 폰트를 제거하고 `UsageView` 하위 탭을 지연 분할했으며, 리포트 캘린더 경량 조회(`sections=calendar`)·비한도 탭 경량 한도 조회(`history=0`)·차트 메모이제이션·테마 색상 캐싱·탭 복귀 시 자동 갱신을 적용했습니다.
+- 정적 품질 게이트를 강화했습니다: `mypy` 타입 검사와 `npm audit --audit-level=high`, `ResourceWarning` 오류 승격을 CI에 추가하고, Python 복잡도 상한을 `C901 <= 15`로 낮췄으며, 프런트엔드 앱 코드에 `noUncheckedIndexedAccess`·`exactOptionalPropertyTypes`를 적용하고 `jsdom`을 `31.3.0`으로 올려 보안 취약점을 해소했습니다.
+
 ## 0.16.12 — 2026-12-22
 
 - Claude Opus 5.6과 Sonnet 5.6의 [환산 단가](docs/architecture.md#모델-단가)를 추가했습니다. 단가가 없어 미산정이던 두 모델의 기존 수집분에도 적용됩니다. 구독 한도와 크레딧 계산은 그대로입니다.

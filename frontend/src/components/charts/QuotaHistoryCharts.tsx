@@ -13,9 +13,9 @@ export function QuotaHistoryCharts({
   const maxDec = Math.max(1, ...validDec.map((d) => d.decrease_pp || 0));
 
   let lineSvg = <p className="text-[12px] text-[var(--muted)]">표시할 한도 관측이 없습니다.</p>;
-  if (points.length > 0) {
-    const first = points[0];
-    const last = points[points.length - 1];
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (first && last) {
     const single = first.checked === last.checked;
     const span = single ? 1 : last.checked - first.checked;
     const low = Math.max(0, Math.floor(Math.min(...points.map((p) => p.remaining!)) - 5));

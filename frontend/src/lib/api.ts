@@ -105,9 +105,9 @@ if (typeof caches !== 'undefined') {
 
 export interface ApiOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
-  signal?: AbortSignal;
-  timeout?: number;
-  deadline?: number;
+  signal?: AbortSignal | undefined;
+  timeout?: number | undefined;
+  deadline?: number | undefined;
 }
 
 export interface ApiError extends Error {

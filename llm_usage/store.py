@@ -1,15 +1,14 @@
 """Only numeric usage, opaque identities and collection metadata enter SQLite."""
 
-from typing import Any
-
 from collections import OrderedDict
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import sqlite3
 import threading
 import time  # noqa: F401 — re-exported for test monkeypatching
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from .db.events import EventsMixin
 from .db.limits_query import LimitsMixin
@@ -95,7 +94,14 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
     # collector so the web process answers /healthz well inside deploy.py's 60 s window.
     DEFER_HEAVY_BYTES = 32 * 1024 * 1024
 
-    def __init__(self, path: Any, thresholds: Any = None, rollup: bool = True, *, defer_heavy: bool = False) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        thresholds: Mapping[str, int] | None = None,
+        rollup: bool = True,
+        *,
+        defer_heavy: bool = False,
+    ) -> None:
         self.path = str(path)
         # Whole-hour aggregations read usage_hourly; False reads events (equivalence checks).
         self.table = 'usage_hourly' if rollup else 'events'
@@ -128,7 +134,7 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
             return 0
 
     @contextmanager
-    def connect(self, timeout: float = 15) -> Any:
+    def connect(self, timeout: float = 15) -> Iterator[sqlite3.Connection]:
         c = sqlite3.connect(self.path, timeout=timeout)
         c.row_factory = sqlite3.Row
         c.execute(f'PRAGMA busy_timeout={max(1000, int(timeout * 1000))}')
@@ -146,7 +152,7 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
             c.close()
 
     @contextmanager
-    def write_transaction(self, timeout: float = 15) -> Any:
+    def write_transaction(self, timeout: float = 15) -> Iterator[sqlite3.Connection]:
         """Open a connection and immediately acquire SQLite's RESERVED write lock to avoid TOCTOU races."""
         with self.connect(timeout=timeout) as c:
             c.execute('BEGIN IMMEDIATE')

@@ -356,6 +356,43 @@ describe('DiagnosticsView', () => {
     });
   });
 
+  it('handles async 202 manual backup polling until collector completes it', async () => {
+    let diagCalls = 0;
+    vi.mocked(apiMod.api).mockImplementation(async (path: string) => {
+      if (path === '/api/diagnostics/system') {
+        diagCalls++;
+        const base = makeSystemDiagnostics();
+        if (diagCalls >= 2) {
+          return {
+            ...base,
+            backups: {
+              ...base.backups,
+              request_id: 2,
+              completed_id: 2,
+              latest: { ts: NOW_SEC, ok: true, file: 'usage-20261225.db.zst', size: 12000 },
+            },
+          };
+        }
+        return base;
+      }
+      if (path === '/api/notify/log') return { log: [] };
+      if (path === '/api/diagnostics/backup') return { ok: true, accepted: true, request_id: 2, status: 'pending' };
+      return {};
+    });
+
+    render(<DiagnosticsView sources={[]} onTriggerRefresh={vi.fn().mockResolvedValue(undefined)} />);
+    await waitFor(() => {
+      expect(screen.getByText(/스키마 v7/)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '지금 백업' }));
+    await waitFor(
+      () => {
+        expect(screen.getByText(/백업 완료: usage-20261225\.db\.zst/)).toBeInTheDocument();
+      },
+      { timeout: 4000 }
+    );
+  });
+
   it('renders disabled provider status banner cleanly', async () => {
     mockDiagApi();
     const ps = makeProviderStatus();

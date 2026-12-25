@@ -9,12 +9,12 @@ import time
 SCHEMA_VERSION = 8
 
 
-def current_version(c: Any) -> Any:
+def current_version(c: sqlite3.Connection) -> int:
     row = c.execute('PRAGMA user_version').fetchone()
     return int(row[0]) if row else 0
 
 
-def _v1_base_tables(c: Any) -> None:
+def _v1_base_tables(c: sqlite3.Connection) -> None:
     c.executescript(
         '''
         CREATE TABLE IF NOT EXISTS events (
@@ -294,7 +294,7 @@ MIGRATIONS = (
 )
 
 
-def migrate(c: Any, *, compact: bool = True) -> Any:
+def migrate(c: sqlite3.Connection, *, compact: bool = True) -> int:
     """Apply pending schema migrations sequentially and stamp PRAGMA user_version.
 
     Legacy databases (user_version == 0) run migrations 1..N idempotently and are

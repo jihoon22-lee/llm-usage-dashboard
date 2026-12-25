@@ -465,6 +465,56 @@ def smoke_origin(value: Any) -> Any:
         ) from None
 
 
+def _deploy_release_mode(args: Any, python: str, database: Path) -> None:
+    tree_checks()
+    head = run('git', 'rev-parse', 'HEAD', capture=True).stdout.strip()
+    moved = release_environment_mode()
+    target = build_release(head, frontend=True)
+    if moved or args.prepare:
+        environment(target)
+        code_checks(str(target / '.venv/bin/python'))
+    else:
+        code_checks(python)
+    current = current_release()
+    if args.prepare:
+        switch(target)
+        print(f'릴리스 준비: {head[:12]} → {RELEASE_ROOT / "current"}')
+        if current is not None and current != target and release_mode():
+            print(
+                '경고: 실행 중인 릴리스와 다른 커밋입니다. 서비스는 다음 재시작부터 이 코드를 실행합니다. '
+                '릴리스로 실행 중인 설치는 이 커밋을 먼저 일반 배포한 뒤 --prepare 하세요.'
+            )
+        return
+    if moved and current is not None:
+        environment(current)
+    deploy_release(target, current, head[:7], database)
+    if not moved:
+        print(
+            '두 유닛은 아직 이 checkout의 .venv로 실행되어 코드만 바뀌었습니다. 릴리스마다의 환경으로 옮기려면 한 번만: '
+            '.venv/bin/python packaging/deploy.py --prepare 다음 '
+            'sudo .venv/bin/python packaging/system_update.py --owner $USER --release'
+        )
+
+
+def _deploy_checkout_mode(database: Path) -> None:
+    checks()
+    head = run('git', 'rev-parse', 'HEAD', capture=True).stdout.strip()
+    before_web, before_collector = started('llm-usage.service'), started('llm-usage-collector.service')
+    problem = restart(before_web, before_collector, database)
+    if problem == 'denied':
+        pid = unit('llm-usage.service', 'MainPID')
+        if not pid.isdigit() or int(pid) <= 0:
+            sys.exit('웹 서비스의 유효한 PID가 없어 다시 읽지 않았습니다. 서비스 상태와 재시작 권한을 확인하세요.')
+        os.kill(int(pid), signal.SIGHUP)
+        print('재시작 권한이 없어 웹 worker만 다시 읽었습니다. 수집기는 이전 코드로 실행 중입니다.')
+        print('한 번만 실행: sudo .venv/bin/python packaging/system_update.py')
+        if not wait(healthy, 60):
+            sys.exit('실패: 웹 healthz 확인 시간 초과')
+    elif problem:
+        sys.exit(f'실패: {problem}')
+    print(f'배포 완료: {head[:7]} (체크아웃 실행 · 릴리스 모드 아님)' + ('' if problem else ' (웹·수집기 재시작)'))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -492,63 +542,16 @@ def main() -> None:
         previous = previous_release()
         if previous is None:
             sys.exit('이전 릴리스가 없습니다.')
-        # Units started from current/.venv need one in the release they return to; a release
-        # from before release environments gets it from its own lock.
         if release_environment_mode():
             environment(previous)
         deploy_release(previous, current_release(), '롤백', database)
         return
     if args.prepare or release_mode():
-        tree_checks()
-        head = run('git', 'rev-parse', 'HEAD', capture=True).stdout.strip()
-        # Units started from current/.venv run each release in its own environment, and
-        # --prepare readies one for system_update.py --release. Release-mode units still
-        # started from this checkout's .venv are checked with it and switch only the code.
-        moved = release_environment_mode()
-        target = build_release(head, frontend=True)
-        if moved or args.prepare:
-            environment(target)
-            code_checks(str(target / '.venv/bin/python'))
-        else:
-            code_checks(python)
-        current = current_release()
+        _deploy_release_mode(args, python, database)
         if args.prepare:
-            switch(target)
-            print(f'릴리스 준비: {head[:12]} → {RELEASE_ROOT / "current"}')
-            # Running release-mode units would pick up other code at their next restart, without
-            # the deployer's checks: such an install deploys the commit first (docs/operations.md).
-            if current is not None and current != target and release_mode():
-                print(
-                    '경고: 실행 중인 릴리스와 다른 커밋입니다. 서비스는 다음 재시작부터 이 코드를 실행합니다. '
-                    '릴리스로 실행 중인 설치는 이 커밋을 먼저 일반 배포한 뒤 --prepare 하세요.'
-                )
             return
-        if moved and current is not None:
-            environment(current)
-        deploy_release(target, current, head[:7], database)
-        if not moved:
-            print(
-                '두 유닛은 아직 이 checkout의 .venv로 실행되어 코드만 바뀌었습니다. 릴리스마다의 환경으로 옮기려면 한 번만: '
-                '.venv/bin/python packaging/deploy.py --prepare 다음 '
-                'sudo .venv/bin/python packaging/system_update.py --owner $USER --release'
-            )
     else:
-        checks()
-        head = run('git', 'rev-parse', 'HEAD', capture=True).stdout.strip()
-        before_web, before_collector = started('llm-usage.service'), started('llm-usage-collector.service')
-        problem = restart(before_web, before_collector, database)
-        if problem == 'denied':
-            pid = unit('llm-usage.service', 'MainPID')
-            if not pid.isdigit() or int(pid) <= 0:
-                sys.exit('웹 서비스의 유효한 PID가 없어 다시 읽지 않았습니다. 서비스 상태와 재시작 권한을 확인하세요.')
-            os.kill(int(pid), signal.SIGHUP)
-            print('재시작 권한이 없어 웹 worker만 다시 읽었습니다. 수집기는 이전 코드로 실행 중입니다.')
-            print('한 번만 실행: sudo .venv/bin/python packaging/system_update.py')
-            if not wait(healthy, 60):
-                sys.exit('실패: 웹 healthz 확인 시간 초과')
-        elif problem:
-            sys.exit(f'실패: {problem}')
-        print(f'배포 완료: {head[:7]} (체크아웃 실행 · 릴리스 모드 아님)' + ('' if problem else ' (웹·수집기 재시작)'))
+        _deploy_checkout_mode(database)
     if args.smoke:
         run(python, 'tests/browser_smoke.py', '--origin', args.smoke_origin)
 

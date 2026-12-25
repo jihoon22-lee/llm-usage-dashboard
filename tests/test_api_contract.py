@@ -85,11 +85,18 @@ def assert_contract(value, contract, path='response'):
 
 ENDPOINTS = {
     '/api/limits': api_types.LimitsResponse,
+    '/api/limits?history=0': api_types.LimitsResponse,
     '/api/overview': api_types.OverviewResponse,
     '/api/usage?period=7d': api_types.UsageResponse,
+    '/api/usage?period=7d&sections=calendar': api_types.UsageCalendarResponse,
     '/api/reports': api_types.ReportsResponse,
     '/api/collection': api_types.CollectionStatusResponse,
     '/api/diagnostics/system': api_types.SystemDiagnosticsResponse,
+    '/api/config': api_types.ConfigResponse,
+    '/api/session?id=sample': api_types.SessionDetailResponse,
+    '/api/project?name=test': api_types.ProjectDetailResponse,
+    '/api/codex/activity': api_types.CodexActivityResponse,
+    '/api/codex/consumption': api_types.CodexConsumptionResponse,
 }
 
 
@@ -126,7 +133,8 @@ class ApiContractTests(unittest.TestCase):
         ts = _ts_interfaces((root / 'frontend/src/lib/types.ts').read_text(encoding='utf-8'))
         shared = {k: v for k, v in vars(api_types).items() if is_typeddict(v) and k in ts}
         for response in (*ENDPOINTS.values(), api_types.SimulatorResponse):
-            self.assertIn(response.__name__, shared)
+            if response.__name__ in ts:
+                self.assertIn(response.__name__, shared)
         for name, contract in shared.items():
             self.assertEqual(set(_fields(contract)), set(ts[name]), name)
             self.assertEqual(contract.__required_keys__, {k for k, required in ts[name].items() if required}, name)

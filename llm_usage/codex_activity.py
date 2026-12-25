@@ -395,6 +395,64 @@ def _sum(rows):
     return format(sum(values, Decimal(0)), 'f') if values else None
 
 
+def _parse_daily_item(item):
+    if not isinstance(item, dict):
+        raise ValueError('invalid day')
+    day = item.get('date')
+    if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+        raise ValueError('invalid day')
+    date.fromisoformat(day)
+    for key in ('attribution', 'models'):
+        if key in item and not isinstance(item[key], list):
+            raise ValueError('invalid breakdown')
+    attribution, models, surfaces, bad = [], [], [], 0
+    for a in item.get('attribution', []):
+        value = decimal(a.get('value')) if isinstance(a, dict) else None
+        if value is None:
+            bad += 1
+            continue
+        attribution.append(
+            {
+                **{
+                    k: text(a.get(k), MODEL if k == 'model' else ENUM) or 'unknown'
+                    for k in ('thread_source', 'turn_trigger', 'model', 'surface')
+                },
+                'value': value,
+            }
+        )
+    for m in item.get('models', []):
+        value = decimal(m.get('credits')) if isinstance(m, dict) else None  # The envelope defines the unit.
+        if value is None:
+            bad += 1
+            continue
+        models.append(
+            dict(model=text(m.get('model'), MODEL) or 'unknown', speed=text(m.get('speed')) or 'unknown', value=value)
+        )
+    surface = item.get('product_surface_usage_values', {})
+    if not isinstance(surface, dict):
+        raise ValueError('invalid surfaces')
+    for name, v in surface.items():
+        value = decimal(v)
+        if value is None or not text(name):
+            bad += 1
+            continue
+        surfaces.append(dict(surface=name, value=value))
+    totals = {k: _sum(v) for k, v in (('attribution', attribution), ('models', models), ('surfaces', surfaces))}
+    values = [Decimal(v) for v in totals.values() if v is not None]
+    mismatch = len(values) > 1 and max(values) - min(values) > max(
+        Decimal('0.000001'), max(values) * Decimal('0.000001')
+    )
+    payload = dict(
+        day=day,
+        units='percent',
+        attribution=attribution,
+        models=models,
+        surfaces=surfaces,
+        totals=totals,
+    )
+    return day, payload, int(mismatch), bad
+
+
 def record_daily(c, account, raw, checked):
     if not isinstance(raw, dict) or raw.get('units') != 'percent' or raw.get('group_by') != 'day':
         raise ValueError('unsupported consumption units')
@@ -404,75 +462,14 @@ def record_daily(c, account, raw, checked):
     gaps = 0
     invalid = 0
     for item in raw['data']:
-        if not isinstance(item, dict):
-            raise ValueError('invalid day')
-        day = item.get('date')
-        if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
-            raise ValueError('invalid day')
-        date.fromisoformat(day)
+        day, base_payload, mismatch, bad = _parse_daily_item(item)
         if day in seen:
             raise ValueError('duplicate day')
         seen.add(day)
-        attribution = []
-        models = []
-        surfaces = []
-        bad = 0
-        for key in ('attribution', 'models'):
-            if key in item and not isinstance(item[key], list):
-                raise ValueError('invalid breakdown')
-        for a in item.get('attribution', []):
-            if not isinstance(a, dict):
-                bad += 1
-                continue
-            value = decimal(a.get('value'))
-            if value is None:
-                bad += 1
-                continue
-            attribution.append(
-                {
-                    **{
-                        k: text(a.get(k), MODEL if k == 'model' else ENUM) or 'unknown'
-                        for k in ('thread_source', 'turn_trigger', 'model', 'surface')
-                    },
-                    'value': value,
-                }
-            )
-        for m in item.get('models', []):
-            if not isinstance(m, dict):
-                bad += 1
-                continue
-            value = decimal(m.get('credits'))  # The envelope, not this field name, defines the unit.
-            if value is None:
-                bad += 1
-                continue
-            models.append(
-                dict(
-                    model=text(m.get('model'), MODEL) or 'unknown', speed=text(m.get('speed')) or 'unknown', value=value
-                )
-            )
-        surface = item.get('product_surface_usage_values', {})
-        if not isinstance(surface, dict):
-            raise ValueError('invalid surfaces')
-        for name, v in surface.items():
-            value = decimal(v)
-            if value is None or not text(name):
-                bad += 1
-                continue
-            surfaces.append(dict(surface=name, value=value))
-        totals = {k: _sum(v) for k, v in (('attribution', attribution), ('models', models), ('surfaces', surfaces))}
-        values = [Decimal(v) for v in totals.values() if v is not None]
-        mismatch = len(values) > 1 and max(values) - min(values) > max(
-            Decimal('0.000001'), max(values) * Decimal('0.000001')
-        )
-        gaps += int(mismatch)
+        gaps += mismatch
         invalid += bad
         payload = dict(
-            day=day,
-            units='percent',
-            attribution=attribution,
-            models=models,
-            surfaces=surfaces,
-            totals=totals,
+            **base_payload,
             mismatch=mismatch,
             invalid_rows=bad,
             checked=checked,

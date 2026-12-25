@@ -807,6 +807,68 @@ def _local_file_sig(settings: Any) -> tuple[int, int, int] | None:
         return None
 
 
+def _collector_tick(
+    store: Any,
+    settings: Any,
+    current_settings: Any,
+    once: bool,
+    timers: dict[str, float],
+) -> None:
+    collect_status(store, current_settings)
+    if time.time() - timers['accounts'] >= 5:
+        from .claude_attribution import refresh as attribute_accounts
+
+        attribute_accounts(store, current_settings)
+        timers['accounts'] = time.time()
+    with store.connect() as c:
+        c.execute('BEGIN')
+        request = store.state(c, 'refresh_request_id', 0)
+        requested_at = store.state(c, 'refresh_requested', 0)
+        completed = store.state(c, 'refresh_completed_id', 0)
+        refresh_targets = store.state(c, 'refresh_targets')
+    now = time.time()
+    manual = request > completed
+    targeted = manual and isinstance(refresh_targets, list) and bool(refresh_targets)
+    want_local = (not targeted) or ('local' in refresh_targets)
+    provider_targets = [t for t in refresh_targets if t != 'local'] if targeted else None
+    want_limits = (not targeted) or bool(provider_targets)
+    collecting = once or (manual and want_local) or now - timers['local'] >= 300
+    if collecting:
+        timers['local'] = _run_local_pass(store, settings, current_settings, now)
+    manual_acked = False
+    full_poll_due = once or now - timers['limits'] >= 300
+    if full_poll_due:
+        provider_targets = None
+    if full_poll_due or (manual and want_limits):
+        manual_acked, polled_all = _run_limits_pass(
+            store,
+            settings,
+            current_settings,
+            once,
+            manual,
+            request,
+            requested_at,
+            refresh_targets,
+            provider_targets,
+        )
+        if polled_all:
+            timers['limits'] = time.time()
+    sd_notify('WATCHDOG=1')
+    now_after = time.time()
+    need_beat = collecting or manual or now_after - timers['beat'] >= HEARTBEAT_SECONDS
+    need_prune = once or now_after - timers['prune'] >= 3600
+    if need_beat or (manual and not manual_acked) or need_prune:
+        with store.write_transaction() as c:
+            if need_beat:
+                timers['beat'] = now_after
+                store.save_state(c, 'collector', dict(status='idle', checked=now_after))
+            if manual and not manual_acked:
+                complete_refresh(store, c, request, requested_at, refresh_targets)
+            if need_prune:
+                store.prune_history(c)
+                timers['prune'] = now_after
+
+
 def run(settings: Any, once: bool = False) -> None:
     from .maintenance import DailyJobs
 
@@ -835,7 +897,7 @@ def run(settings: Any, once: bool = False) -> None:
         sd_notify('WATCHDOG=1')
         if not store.rollup_matches():
             store.rebuild_rollup()
-        last_local = last_limits = last_accounts = last_beat = last_prune = 0.0
+        timers = dict(local=0.0, limits=0.0, accounts=0.0, beat=0.0, prune=0.0)
         local_seen: Any = False
         cached_local_sig: Any = object()
         current_settings = with_local(settings)
@@ -851,59 +913,7 @@ def run(settings: Any, once: bool = False) -> None:
             if sig != cached_local_sig:
                 current_settings = with_local(settings)
                 cached_local_sig = sig
-            collect_status(store, current_settings)
-            if time.time() - last_accounts >= 5:
-                from .claude_attribution import refresh as attribute_accounts
-
-                attribute_accounts(store, current_settings)
-                last_accounts = time.time()
-            with store.connect() as c:
-                c.execute('BEGIN')
-                request = store.state(c, 'refresh_request_id', 0)
-                requested_at = store.state(c, 'refresh_requested', 0)
-                completed = store.state(c, 'refresh_completed_id', 0)
-                refresh_targets = store.state(c, 'refresh_targets')
-            now = time.time()
-            manual = request > completed
-            targeted = manual and isinstance(refresh_targets, list) and bool(refresh_targets)
-            want_local = (not targeted) or ('local' in refresh_targets)
-            provider_targets = [t for t in refresh_targets if t != 'local'] if targeted else None
-            want_limits = (not targeted) or bool(provider_targets)
-            collecting = once or (manual and want_local) or now - last_local >= 300
-            if collecting:
-                last_local = _run_local_pass(store, settings, current_settings, now)
-            manual_acked = False
-            full_poll_due = once or now - last_limits >= 300
-            if full_poll_due:
-                provider_targets = None
-            if full_poll_due or (manual and want_limits):
-                manual_acked, polled_all = _run_limits_pass(
-                    store,
-                    settings,
-                    current_settings,
-                    once,
-                    manual,
-                    request,
-                    requested_at,
-                    refresh_targets,
-                    provider_targets,
-                )
-                if polled_all:
-                    last_limits = time.time()
-            sd_notify('WATCHDOG=1')
-            now_after = time.time()
-            need_beat = collecting or manual or now_after - last_beat >= HEARTBEAT_SECONDS
-            need_prune = once or now_after - last_prune >= 3600
-            if need_beat or (manual and not manual_acked) or need_prune:
-                with store.write_transaction() as c:
-                    if need_beat:
-                        last_beat = now_after
-                        store.save_state(c, 'collector', dict(status='idle', checked=last_beat))
-                    if manual and not manual_acked:
-                        complete_refresh(store, c, request, requested_at, refresh_targets)
-                    if need_prune:
-                        store.prune_history(c)
-                        last_prune = now_after
+            _collector_tick(store, settings, current_settings, once, timers)
             if once:
                 return
             daily.tick(time.time(), current_settings)

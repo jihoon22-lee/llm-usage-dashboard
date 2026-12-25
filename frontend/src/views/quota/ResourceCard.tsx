@@ -17,7 +17,8 @@ function grantTargetLabel(grant: ResourceGrant): string {
   if (grant.targets && grant.targets.length > 0) {
     return grant.targets.map((t) => BUCKET_NAMES[t] || t).join(' · ');
   }
-  if (grant.scope && RESOURCE_SCOPE_LABELS[grant.scope]) return RESOURCE_SCOPE_LABELS[grant.scope];
+  const mappedScope = grant.scope ? RESOURCE_SCOPE_LABELS[grant.scope] : undefined;
+  if (mappedScope) return mappedScope;
   return grant.scope || '전체 한도';
 }
 

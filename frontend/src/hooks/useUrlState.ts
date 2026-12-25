@@ -33,8 +33,8 @@ export function defaultUsageQuery(): UsageQueryState {
 function readViewFromUrl(): ViewId {
   const params = new URLSearchParams(window.location.search);
   const raw = params.get('view') || '';
-  if (raw in LEGACY_VIEWS) {
-    const mapped = LEGACY_VIEWS[raw];
+  const mapped = LEGACY_VIEWS[raw];
+  if (mapped) {
     params.set('view', mapped);
     window.history.replaceState(null, '', `/?${params.toString()}`);
     return mapped;

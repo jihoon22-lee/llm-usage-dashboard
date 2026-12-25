@@ -331,14 +331,15 @@ export function agyBucket(bucket: string): { family: string; window: string; suf
 export function bucketName(r: Pick<LimitRow, 'route' | 'bucket' | 'display_name'>): string {
   const agy = familyOf(r.route) === 'antigravity' ? agyBucket(r.bucket) : null;
   if (agy) return agy.family + (agy.suffix ? ` ${agy.suffix}` : '');
-  if (BUCKET_NAMES[r.bucket]) return BUCKET_NAMES[r.bucket];
+  const mapped = BUCKET_NAMES[r.bucket];
+  if (mapped) return mapped;
   if (r.display_name && r.display_name !== r.bucket) return r.display_name;
   const model = /^seven_day_([a-z0-9]+(?:_[a-z0-9]+)*)$/.exec(r.bucket || '');
-  if (model) {
+  if (model?.[1]) {
     return (
       model[1]
         .split('_')
-        .map((w) => w[0].toUpperCase() + w.slice(1))
+        .map((w) => (w[0] ? w[0].toUpperCase() + w.slice(1) : ''))
         .join(' ') + ' 주간'
     );
   }
@@ -548,9 +549,10 @@ const CODEX_SOURCE_NAMES: Record<string, string> = {
 };
 
 export function sourceName(name: string): string {
-  if (CODEX_SOURCE_NAMES[name]) return CODEX_SOURCE_NAMES[name];
+  const mapped = CODEX_SOURCE_NAMES[name];
+  if (mapped) return mapped;
   const m = /^(.*):([0-9a-f]{12})$/.exec(name || '');
-  if (!m) return name;
+  if (!m?.[1] || !m[2]) return name;
   const isAgy = /antigravity/i.test(m[1]);
   const label = accountLabel((isAgy ? 'antigravity:' : 'claude-code:') + m[2]);
   return label ? `${m[1]} · ${label}` : name;
@@ -646,7 +648,7 @@ export function rankLevels(values: number[]): (v: number) => number {
     let hi = sorted.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (sorted[mid] <= v) lo = mid + 1;
+      if ((sorted[mid] ?? 0) <= v) lo = mid + 1;
       else hi = mid;
     }
     return Math.max(1, Math.ceil((lo / sorted.length) * 5));

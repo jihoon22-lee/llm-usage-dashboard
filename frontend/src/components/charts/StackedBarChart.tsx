@@ -5,16 +5,16 @@ import type { TokenMetrics, UsageSeriesPoint } from '../../lib/types';
 
 export interface StackedBarChartProps {
   series: UsageSeriesPoint[];
-  compareSeries?: { time: string; compared_time: string; values: Record<string, TokenMetrics> }[] | null;
-  compareLabel?: string;
+  compareSeries?: { time: string; compared_time: string; values: Record<string, TokenMetrics> }[] | null | undefined;
+  compareLabel?: string | undefined;
   labels: string[];
   group: string;
-  granularity?: string;
+  granularity?: string | undefined;
   metric: 'tokens' | 'cost' | 'requests';
   chartType: 'bar' | 'line';
   hiddenLabels: Set<string>;
-  onToggleLabel?: (label: string) => void;
-  onSelectTime?: (isoTime: string) => void;
+  onToggleLabel?: ((label: string) => void) | undefined;
+  onSelectTime?: ((isoTime: string) => void) | undefined;
 }
 
 export function StackedBarChart({
@@ -95,6 +95,7 @@ export function StackedBarChart({
   const labelStride = Math.max(1, Math.ceil(series.length / 8));
 
   const hoveredPoint = hovered != null ? series[hovered] : null;
+  const hoveredTotal = hovered != null ? totals[hovered] : null;
   const hoveredCompareVal = hovered != null ? compareTotals?.[hovered] : null;
   const fmtTotal = ({ value, missing }: ReturnType<typeof sumPoint>) => {
     if (value == null) return `미산정 (${fmt(missing)} 토큰)`;
@@ -244,11 +245,11 @@ export function StackedBarChart({
           </svg>
         </div>
 
-        {hoveredPoint && (
+        {hoveredPoint && hoveredTotal && (
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-[12px] tabular">
             <span className="font-medium text-[var(--text)]">{hoveredPoint.time.slice(0, 16).replace('T', ' ')}</span>
             <span className="text-[var(--text-secondary)]">
-              합계 {fmtTotal(totals[hovered!])}
+              합계 {fmtTotal(hoveredTotal)}
             </span>
             {hoveredCompareVal != null && (
               <span className="text-[var(--muted)]">

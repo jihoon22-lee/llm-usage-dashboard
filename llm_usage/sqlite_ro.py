@@ -1,18 +1,16 @@
 """Read another application's SQLite file without writing next to it."""
 
-from typing import Any
-
-import sqlite3
 from pathlib import Path
+import sqlite3
 
 
-def file_identity(path: Any) -> list[int]:
+def file_identity(path: str | Path) -> list[int]:
     """Stable across appends, JSON-serializable, and scoped to one device."""
     stat = Path(path).stat()
     return [stat.st_dev, stat.st_ino]
 
 
-def _closed_wal(path: Any) -> Any:
+def _closed_wal(path: str | Path) -> bool:
     """A WAL-mode database whose -wal file is gone: its application closed it cleanly and
     every committed page is in the main file."""
     try:
@@ -23,11 +21,11 @@ def _closed_wal(path: Any) -> Any:
     return len(header) == 20 and header[18] == 2 and header[19] == 2 and not Path(str(path) + '-wal').exists()
 
 
-def _immutable(path: Any, timeout: Any) -> Any:
+def _immutable(path: Path, timeout: float) -> sqlite3.Connection:
     return sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True, timeout=timeout)
 
 
-def open_readonly(path: Any, timeout: Any = 5) -> Any:
+def open_readonly(path: str | Path, timeout: float = 5) -> sqlite3.Connection:
     """immutable for a closed WAL database, mode=ro otherwise.
 
     A mode=ro connection to a closed WAL database has to create -shm (and -wal) before

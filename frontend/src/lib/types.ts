@@ -606,6 +606,7 @@ export interface SessionDetailResponse {
     cost: number | null;
   }[];
   tree?: SessionTreeNode[];
+  unallocated_intervals?: { start: number; end: number; tokens: number }[];
 }
 
 export interface ProjectDetailResponse {
@@ -613,6 +614,7 @@ export interface ProjectDetailResponse {
   aliases?: string[];
   days: number;
   start: string;
+  unallocated_intervals?: { start: number; end: number; tokens: number }[];
   models: { route: string; model: string; tokens: number; requests: number; cost: number | null }[];
   daily: { day: string; tokens: number; requests: number }[];
   sessions: { session: string; route: string; tokens: number; requests: number; first_ts: number; last_ts: number }[];

@@ -4,9 +4,9 @@ Every value here is computed from recorded observations; nothing is filled in fo
 a window, hour or bucket that was not observed.
 """
 
-from typing import Any
-
+import sqlite3
 import statistics
+from typing import Any
 
 EVENT_DAYS = 30
 SPIKE_DAYS = 14
@@ -16,7 +16,7 @@ SPIKE_TOKENS = 'uncached_input+cached_input+output+cache_creation'
 
 
 def quota_events(
-    c: Any, route: Any, bucket: Any, source: Any, now: Any, days: Any = EVENT_DAYS, since: float = 0
+    c: sqlite3.Connection, route: str, bucket: str, source: str, now: float, days: int = EVENT_DAYS, since: float = 0
 ) -> dict[str, Any]:
     """Exhaustion (remaining reaching 0 from above) and recovery (a new reset with
     more remaining) observed in one source's history of a bucket."""
@@ -46,7 +46,7 @@ def quota_events(
     )
 
 
-def usage_spike(c: Any, now: Any, days: Any = SPIKE_DAYS) -> dict[str, Any] | None:
+def usage_spike(c: sqlite3.Connection, now: float, days: int = SPIKE_DAYS) -> dict[str, Any] | None:
     """The current or last full hour when it is far above this account's usual hours.
 
     Baseline: the 95th percentile of the non-empty hours in the previous `days`,

@@ -5,10 +5,11 @@ export function CalendarHeatmap({
 }: {
   days: { day: string; tokens: number; requests: number; cost: number | null }[];
 }) {
-  if (!days.length) return <p className="text-[12px] text-[var(--muted)]">표시할 일별 기록이 없습니다.</p>;
+  const lastItem = days[days.length - 1];
+  if (!lastItem) return <p className="text-[12px] text-[var(--muted)]">표시할 일별 기록이 없습니다.</p>;
   const levelOfVal = rankLevels(days.map((d) => d.tokens));
   const byDay = new Map(days.map((d) => [d.day, d]));
-  const lastDate = new Date(days[days.length - 1].day + 'T00:00:00Z');
+  const lastDate = new Date(lastItem.day + 'T00:00:00Z');
   const startDate = new Date(lastDate);
   startDate.setUTCDate(startDate.getUTCDate() - 181);
   const shift = (startDate.getUTCDay() + 6) % 7;

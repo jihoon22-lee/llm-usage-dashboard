@@ -132,40 +132,94 @@ def _poll_claude_account_cloud(store: Any, settings: Any, account: Any) -> None:
             store.source(c, 'claude-cloud' + tag, 'error', f'클라우드 세션 수집 실패 ({type(exc).__name__})')
 
 
+def _fetch_codex_or_opencode(settings: Any, route: str, account: dict[str, Any]) -> Any:
+    if route == 'codex':
+        if not settings.get('codex_binary'):
+            raise FileNotFoundError('codex')
+        account.update({'account/usage/read': None, 'account/read': None})
+        return read_codex(
+            settings['codex_binary'], extra=account, extra_params={'account/read': {'refreshToken': False}}
+        )
+    auth = json.loads(Path(settings['opencode_auth']).read_text()).get('opencode-go', {})
+    if auth.get('type') != 'api' or not auth.get('key'):
+        raise ValueError('구독 인증 미제공')
+    req = urllib.request.Request(  # noqa: S310 — OPENCODE_GO_USAGE_URL is hardcoded https://
+        OPENCODE_GO_USAGE_URL,
+        headers={
+            'Authorization': 'Bearer ' + auth['key'],
+            'Accept': 'application/json',
+            'User-Agent': 'llm-usage/0.1',
+        },
+    )
+    # Like the Claude/Devin reads, credentials never follow a redirect.
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as response:
+        return json.load(response)
+
+
+def _classify_poll_error(route: str, exc: Exception) -> tuple[str, str]:
+    detail = f'한도 수집 실패 ({type(exc).__name__})'
+    status = 'error'
+    if route == 'codex' and isinstance(exc, FileNotFoundError):
+        detail = 'Codex 실행 파일을 찾지 못했습니다 · 설정의 codex_binary 경로를 확인하세요.'
+    if isinstance(exc, urllib.error.HTTPError):
+        detail = f'한도 수집 실패 (HTTP {exc.code})'
+        try:
+            kind = json.loads(exc.read(4096)).get('error', {}).get('type')
+            if kind == 'EntitlementError':
+                status = 'ended'
+                detail = '계정·워크스페이스에 OpenCode Go 구독이 없습니다.'
+            elif kind == 'AuthError':
+                detail = '제공사 인증을 다시 확인해야 합니다.'
+        except (ValueError, AttributeError):
+            pass
+        finally:
+            exc.close()
+    return status, detail
+
+
+def _record_codex_account_state(store: Any, data: Any, account: dict[str, Any], poll_error: str | None) -> None:
+    try:
+        from .resources import observe_account
+
+        ident, revision = _codex_account_metadata(data, account.get('account/read'))
+        usable_usage = codex_usage_buckets(account.get('account/usage/read')) is not None
+        observed = ident is not None or revision is not None or usable_usage
+        if observed:
+            with store.connect() as c:
+                observe_account(
+                    c,
+                    'codex',
+                    ident,
+                    time.time(),
+                    credential_revision=revision,
+                    retain_matching_identity=True,
+                )
+        record_codex_account(store, account.get('account/usage/read'))
+        if poll_error and not observed:
+            with store.connect() as c:
+                store.source(
+                    c,
+                    'codex-account-usage',
+                    'error',
+                    f'계정 토큰 조회 실패 ({poll_error}) · 이전 수신값·시각 유지',
+                )
+    except Exception as exc:
+        log_exception('codex-account-usage', exc)
+        with store.connect() as c:
+            store.source(c, 'codex-account-usage', 'error', f'계정 토큰 합계 기록 실패 ({type(exc).__name__})')
+
+
 def _poll_codex_or_opencode(store: Any, settings: Any, route: Any, manual: bool = False) -> Any:
     if route == 'opencode-go' and not manual:
         with store.connect() as c:
             pause = store.state(c, 'opencode_go_poll', {})
-        # After an entitlement error the subscription is gone for a while —
-        # skip the authenticated request for six hours.
         if time.time() < pause.get('next_attempt', 0):
             return False
-    account = {}
+    account: dict[str, Any] = {}
     data = None
     poll_error = None
     try:
-        if route == 'codex':
-            if not settings.get('codex_binary'):
-                raise FileNotFoundError('codex')
-            account = {'account/usage/read': None, 'account/read': None}
-            data = read_codex(
-                settings['codex_binary'], extra=account, extra_params={'account/read': {'refreshToken': False}}
-            )
-        else:
-            auth = json.loads(Path(settings['opencode_auth']).read_text()).get('opencode-go', {})
-            if auth.get('type') != 'api' or not auth.get('key'):
-                raise ValueError('구독 인증 미제공')
-            req = urllib.request.Request(  # noqa: S310 — OPENCODE_GO_USAGE_URL is hardcoded https://
-                OPENCODE_GO_USAGE_URL,
-                headers={
-                    'Authorization': 'Bearer ' + auth['key'],
-                    'Accept': 'application/json',
-                    'User-Agent': 'llm-usage/0.1',
-                },
-            )
-            # Like the Claude/Devin reads, credentials never follow a redirect.
-            with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as response:
-                data = json.load(response)
+        data = _fetch_codex_or_opencode(settings, route, account)
         with store.connect() as c:
             n = (
                 codex_limits(store, c, data, time.time(), account_profile=account.get('account/read'))
@@ -177,66 +231,15 @@ def _poll_codex_or_opencode(store: Any, settings: Any, route: Any, manual: bool 
                 store.save_state(c, 'opencode_go_poll', {})
     except Exception as exc:
         log_exception(f'poll_limits {route}', exc)
-        # Errors contain no response body, endpoint credentials or command environment.
         poll_error = type(exc).__name__
-        detail = f'한도 수집 실패 ({type(exc).__name__})'
-        status = 'error'
-        if route == 'codex' and isinstance(exc, FileNotFoundError):
-            detail = 'Codex 실행 파일을 찾지 못했습니다 · 설정의 codex_binary 경로를 확인하세요.'
-        if isinstance(exc, urllib.error.HTTPError):
-            detail = f'한도 수집 실패 (HTTP {exc.code})'
-            try:
-                kind = json.loads(exc.read(4096)).get('error', {}).get('type')
-                if kind == 'EntitlementError':
-                    status = 'ended'
-                    detail = '계정·워크스페이스에 OpenCode Go 구독이 없습니다.'
-                elif kind == 'AuthError':
-                    detail = '제공사 인증을 다시 확인해야 합니다.'
-            except (ValueError, AttributeError):
-                pass
-            finally:
-                exc.close()
+        status, detail = _classify_poll_error(route, exc)
         with store.connect() as c:
             store.source(c, route, status, detail)
             if route == 'opencode-go' and status == 'ended':
                 store.save_state(c, 'opencode_go_poll', dict(next_attempt=time.time() + 21600))
     finally:
         if route == 'codex':
-            # A quota error must neither discard a received usage response nor
-            # attach it to the previous login. Read-only account metadata comes
-            # from the same app-server and is kept only as a hashed identity.
-            try:
-                from .resources import observe_account
-
-                ident, revision = _codex_account_metadata(data, account.get('account/read'))
-                usable_usage = codex_usage_buckets(account.get('account/usage/read')) is not None
-                observed = ident is not None or revision is not None or usable_usage
-                # Silence is not a new login. Preserve the last account and
-                # receipt time on a complete failure; fresh unbound usage still
-                # gets an unknown epoch rather than the previous account.
-                if observed:
-                    with store.connect() as c:
-                        observe_account(
-                            c,
-                            'codex',
-                            ident,
-                            time.time(),
-                            credential_revision=revision,
-                            retain_matching_identity=True,
-                        )
-                record_codex_account(store, account.get('account/usage/read'))
-                if poll_error and not observed:
-                    with store.connect() as c:
-                        store.source(
-                            c,
-                            'codex-account-usage',
-                            'error',
-                            f'계정 토큰 조회 실패 ({poll_error}) · 이전 수신값·시각 유지',
-                        )
-            except Exception as exc:
-                log_exception('codex-account-usage', exc)
-                with store.connect() as c:
-                    store.source(c, 'codex-account-usage', 'error', f'계정 토큰 합계 기록 실패 ({type(exc).__name__})')
+            _record_codex_account_state(store, data, account, poll_error)
     return route == 'codex' and account.get('account/usage/read') is not None
 
 
@@ -276,8 +279,32 @@ def poll_slow_sources(
     return completed
 
 
-def _build_poll_tasks(store: Any, settings: Any, ended: Any, target_set: Any, manual: Any) -> tuple[Any, Any]:
+def _build_antigravity_task(store: Any, settings: Any, ended: Any) -> tuple[str, Any] | None:
     from .antigravity_accounts import accounts as antigravity_contexts, is_antigravity, suffix as agy_suffix
+
+    for route in sorted(r for r in ended if is_antigravity(r)):
+        mark_ended(
+            store,
+            route,
+            'antigravity-app' + agy_suffix(route),
+            'antigravity-zerosub' + agy_suffix(route),
+            'antigravity-cli' + agy_suffix(route),
+        )
+    active_agy = [acct for acct in antigravity_contexts(store, settings) if acct['route'] not in ended]
+    if 'antigravity' in ended and not active_agy:
+        return None
+
+    def _poll_antigravity() -> None:
+        if active_agy:
+            poll_antigravity_zerosub(store, settings, contexts=active_agy)
+            poll_antigravity_cli(store, settings, contexts=active_agy)
+        if 'antigravity' not in ended:
+            poll_antigravity_app(store, settings)
+
+    return ('antigravity', _poll_antigravity)
+
+
+def _build_poll_tasks(store: Any, settings: Any, ended: Any, target_set: Any, manual: Any) -> tuple[Any, Any]:
     from .claude_accounts import is_claude, suffix
 
     def _want(name: Any) -> Any:
@@ -306,25 +333,9 @@ def _build_poll_tasks(store: Any, settings: Any, ended: Any, target_set: Any, ma
         else:
             tasks.append(('devin', lambda: poll_devin(store, settings)))
     if _want('antigravity'):
-        for route in sorted(r for r in ended if is_antigravity(r)):
-            mark_ended(
-                store,
-                route,
-                'antigravity-app' + agy_suffix(route),
-                'antigravity-zerosub' + agy_suffix(route),
-                'antigravity-cli' + agy_suffix(route),
-            )
-        active_agy = [acct for acct in antigravity_contexts(store, settings) if acct['route'] not in ended]
-        if 'antigravity' not in ended or active_agy:
-
-            def _poll_antigravity() -> None:
-                if active_agy:
-                    poll_antigravity_zerosub(store, settings, contexts=active_agy)
-                    poll_antigravity_cli(store, settings, contexts=active_agy)
-                if 'antigravity' not in ended:
-                    poll_antigravity_app(store, settings)
-
-            tasks.append(('antigravity', _poll_antigravity))
+        agy_task = _build_antigravity_task(store, settings, ended)
+        if agy_task is not None:
+            tasks.append(agy_task)
     for route in ('codex', 'opencode-go'):
         if not _want(route):
             continue
