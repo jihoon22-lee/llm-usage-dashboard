@@ -18,46 +18,57 @@ self.addEventListener('activate', (event) =>
   )
 );
 
+async function cached(key) {
+  try {
+    const cache = await caches.open(CACHE);
+    return await cache.match(key);
+  } catch {
+    return undefined;
+  }
+}
+
+async function save(key, copy) {
+  const cache = await caches.open(CACHE);
+  await cache.put(key, copy);
+  if (key === '/') return;
+  const keys = (await cache.keys()).filter((k) => new URL(k.url).pathname.startsWith('/assets/'));
+  for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_CACHED_ASSETS))) {
+    await cache.delete(stale);
+  }
+}
+
+async function load(request, url) {
+  const navigation = request.mode === 'navigate';
+  if (!navigation) {
+    const hit = await cached(request);
+    if (hit) return { response: hit };
+  }
+  let response;
+  try {
+    response = await fetch(request);
+  } catch (error) {
+    const copy = navigation && await cached('/');
+    if (copy) return { response: copy };
+    throw error;
+  }
+  const key = navigation ? '/' : request;
+  const write = response.ok && (!navigation || url.pathname === '/') ? save(key, response.clone()) : undefined;
+  return { response, write };
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      (async () => {
-        const cache = await caches.open(CACHE);
-        try {
-          const response = await fetch(request);
-          if (response.ok && url.pathname === '/') await cache.put('/', response.clone());
-          return response;
-        } catch (error) {
-          const copy = await cache.match('/');
-          if (copy) return copy;
-          throw error;
-        }
-      })()
-    );
-  } else if (
-    url.pathname.startsWith('/assets/') &&
-    (HASHED_ASSET.test(url.pathname) || VERSIONED.test(url.searchParams.get('v') || ''))
-  ) {
-    event.respondWith(
-      (async () => {
-        const cache = await caches.open(CACHE);
-        const hit = await cache.match(request);
-        if (hit) return hit;
-        const response = await fetch(request);
-        if (response.ok) {
-          await cache.put(request, response.clone());
-          const keys = (await cache.keys()).filter((k) => new URL(k.url).pathname.startsWith('/assets/'));
-          for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_CACHED_ASSETS))) {
-            await cache.delete(stale);
-          }
-        }
-        return response;
-      })()
-    );
-  }
+  const asset = url.pathname.startsWith('/assets/') &&
+    (HASHED_ASSET.test(url.pathname) || VERSIONED.test(url.searchParams.get('v') || ''));
+  if (request.mode !== 'navigate' && !asset) return;
+
+  // Clone before handing the response to the page. A failed or slow cache write
+  // must never delay the network response or replace it with an older build.
+  const result = load(request, url);
+  event.respondWith(result.then(({ response }) => response));
+  event.waitUntil(result.then(({ write }) => write).catch(() => {}));
 });
 
 self.addEventListener('notificationclick', (event) => {

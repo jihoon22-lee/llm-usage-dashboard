@@ -9,6 +9,7 @@ CHECKS = (
     'smoke',
     'features_e2e',
     'privacy_csp',
+    'service_worker',
     'resilience',
     'personal',
     'provider_status',
