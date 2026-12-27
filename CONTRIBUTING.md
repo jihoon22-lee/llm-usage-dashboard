@@ -36,3 +36,20 @@ Python 파일의 배치는 ruff 포매터가 정합니다(`ruff format .`). 개�
 운영 자동 배포·PyPI는 별도 범위입니다. 실제 수신과 fixture 성공을 구분해 기록합니다.
 
 의존성은 pyproject.toml과 uv.lock으로 관리하며 uv 0.12.23을 사용합니다. `uv lock --upgrade-package NAME`으로 의도한 패키지만 갱신하고 lock diff를 검토합니다. `uv sync --locked`는 lock 일치 여부를 검사하며 불필요한 패키지를 제거하므로 운영 환경에서 실행하지 않습니다. 최소 버전 검사에서 별도 override를 적용한 뒤에는 `uv run --no-sync`로 자동 동기화를 막습니다. wheel 호환 검사만 독립된 표준 pip 설치를 유지합니다.
+
+## 합성 성능 검사
+
+`tests/performance.py`는 임시 SQLite에 1년치 사용량과 30일치 한도 이력을 만듭니다. 설치 설정이나 제공사 인증을 사용하지 않습니다.
+Python CI의 축소 검사는 합계와 동시 요청을 확인합니다. 아래 정밀 검사는 4 vCPU, 메모리 8GB, 로컬 SSD의 Linux와 WSL2에서 같은 조건으로 변경 전후를 비교합니다.
+
+```bash
+TMPDIR=/var/tmp .venv/bin/python tests/performance.py --events 10000 --sessions 5000
+TMPDIR=/var/tmp .venv/bin/python tests/performance.py --events 100000 --sessions 50000
+TMPDIR=/var/tmp .venv/bin/python tests/performance.py --events 1000000 --sessions 50000 --projects 100 --runs 30 --ingest --check
+.venv/bin/python tests/browser_performance.py --runs 3 --widths 320 390 768 1024 1440 1920
+```
+
+최초 조회는 새 앱 캐시, 반복 조회는 같은 조건, 갱신 직후는 요청 하나를 추가한 뒤 측정합니다. p95는 가까운 상위 순위를 사용합니다.
+동시 요청은 4개 응답 중 가장 늦은 시간을 기준으로 합니다. `--check`는 JSON의 지연 목표 초과 시 실패합니다.
+`--ingest`는 Codex와 Claude 합성 원본 1,000개에 10만 요청을 기록하고 증분·복사본 재수집과 독립 원본 대조를 실행합니다.
+CPU·최대 RSS는 시험 프로세스 전체이며 서비스 메모리는 별도로 측정합니다. 브라우저 검사는 빌드한 화면의 로컬 표시 시간과 압축 전송량 추정치, 레이아웃 이동 합과 관측된 긴 입력 이벤트를 제공합니다. 실제 네트워크와 사용자의 Core Web Vitals는 별도 관측이 필요합니다.
