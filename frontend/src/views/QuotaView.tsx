@@ -17,6 +17,7 @@ import {
   serviceFull,
   usable,
 } from '../lib/format';
+import { FAVORITES_KEY, favoriteFirst, readChoice, strings } from '../lib/preferences';
 import { providerFor, providerNotice as providerNoticeText } from '../lib/providerStatus';
 import type { LimitRow, LimitsResponse, ProviderStatusPayload, ResourceRow } from '../lib/types';
 import { ExpiringBanner, MultiAccountGroup, ResetSchedule } from './quota/ResetSchedule';
@@ -32,6 +33,7 @@ export function QuotaView({
   providerStatus?: ProviderStatusPayload | null;
   onReload: () => void;
 }) {
+  const [favorites] = useState(() => readChoice(FAVORITES_KEY, strings, []));
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ResourceRow | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -71,7 +73,7 @@ export function QuotaView({
     return newest > 0 && now - newest > hideSeconds;
   };
 
-  const activeRoutes = [...byRoute.keys()].filter((r) => !isDormant(byRoute.get(r) || []));
+  const activeRoutes = favoriteFirst([...byRoute.keys()], favorites).filter((r) => !isDormant(byRoute.get(r) || []));
   const dormantRoutes = [...byRoute.keys()].filter((r) => isDormant(byRoute.get(r) || []));
   const resourceItems: ResourceRow[] = Array.isArray(limits.resources)
     ? limits.resources

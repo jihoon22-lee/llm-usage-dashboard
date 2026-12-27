@@ -298,6 +298,8 @@ class _WebAppContext:
         }
 
     def usage(self) -> Response:
+        from .record_health import status as record_status
+
         try:
             as_of = float(request.args['as_of']) if 'as_of' in request.args else None
             pricing = self._load_pricing()
@@ -323,6 +325,7 @@ class _WebAppContext:
             return jsonify(
                 {
                     **data,
+                    'records': record_status(data['sources'], data['collected_at'], data['scope']),
                     'unpriced_models': self._unpriced(data, pricing),
                     'project_budgets': self.config.get('project_budgets') or {},
                     'project_aliases': self.config.get('project_aliases') or {},
@@ -348,6 +351,14 @@ class _WebAppContext:
                 price_history=self.config.get('subscription_price_history'),
             )
         )
+
+    def session_search(self) -> Response:
+        from .session_search import page
+
+        try:
+            return jsonify(page(self.store, request.args, self._load_pricing(), self.config.get('project_aliases')))
+        except (ValueError, OverflowError, OSError) as error:
+            self._refused('sessions', error, '세션 검색 범위와 정렬 조건을 확인하세요.')
 
     def session_detail(self) -> Response:
         sid = request.args.get('id', '')
@@ -414,6 +425,14 @@ class _WebAppContext:
         from .notify import recent_log
 
         return jsonify(log=recent_log(self.store))
+
+    def utilization(self) -> Response:
+        from .utilization import build
+
+        days = request.args.get('days', '30')
+        if days not in ('7', '30', '90'):
+            abort(400, description='구독 분석 기간은 7일, 30일, 90일 중 선택하세요.')
+        return jsonify(build(self.store, int(days), self._load_pricing(), self.config))
 
     def reports(self) -> Response:
         from .monthly import recent as months
@@ -609,12 +628,14 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         ('/api/bootstrap', 'bootstrap', ctx.bootstrap, ['GET']),
         ('/api/usage', 'usage', ctx.usage, ['GET']),
         ('/api/overview', 'overview', ctx.overview, ['GET']),
+        ('/api/sessions', 'session_search', ctx.session_search, ['GET']),
         ('/api/session', 'session_detail', ctx.session_detail, ['GET']),
         ('/api/project', 'project_detail', ctx.project_detail, ['GET']),
         ('/api/simulate', 'simulate_cost', ctx.simulate_cost, ['POST']),
         ('/api/diagnostics/system', 'diagnostics_system', ctx.diagnostics_system, ['GET']),
         ('/api/diagnostics/backup', 'diagnostics_backup', ctx.diagnostics_backup, ['POST']),
         ('/api/notify/log', 'notify_log', ctx.notify_log, ['GET']),
+        ('/api/utilization', 'utilization', ctx.utilization, ['GET']),
         ('/api/reports', 'reports', ctx.reports, ['GET']),
         ('/api/limits', 'limits', ctx.limits, ['GET']),
         ('/api/codex/activity', 'codex_activity', ctx.codex_activity, ['GET']),

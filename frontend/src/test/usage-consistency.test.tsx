@@ -21,6 +21,47 @@ function deferred<T>() {
 describe('Usage queries', () => {
   beforeEach(() => vi.resetAllMocks());
 
+  it('keeps same-filter results during refresh and reports failure without changing observation time', async () => {
+    const first = makeUsage();
+    const later = deferred<unknown>();
+    let reads = 0;
+    vi.mocked(api).mockImplementation(async path => {
+      if (path.startsWith('/api/limits')) return makeLimits();
+      if (path.includes('sections=core')) return reads++ === 0 ? first : later.promise;
+      throw new Error('unrequested detail');
+    });
+    const { result } = renderHook(() => useDashboardData('usage', defaultUsageQuery()));
+    await waitFor(() => expect(result.current.state.usage).toBe(first));
+    act(() => { void result.current.loadCurrentView(); });
+    expect(result.current.state.usage).toBe(first);
+    expect(result.current.state.usageLoading).toBe(true);
+    await act(async () => later.reject(new Error('offline')));
+    expect(result.current.state.usage).toBe(first);
+    expect(result.current.state.usageError).toBe('offline');
+    expect(result.current.state.failures).toEqual({});
+    expect(vi.mocked(api).mock.calls.every(([url]) => !url.includes('/api/reports'))).toBe(true);
+  });
+
+  it('renders overview results while limits are pending and can retry just the failed quota', async () => {
+    const first = makeOverview();
+    const limits = deferred<unknown>();
+    let count = 0;
+    vi.mocked(api).mockImplementation(async path => {
+      if (path.startsWith('/api/limits')) return count++ ? makeLimits() : limits.promise;
+      if (path === '/api/overview') return first;
+      throw new Error('unexpected');
+    });
+    const { result } = renderHook(() => useDashboardData('overview', defaultUsageQuery()));
+    await waitFor(() => expect(result.current.state.overview).toBe(first));
+    expect(result.current.state.limits).toBeNull();
+    await act(async () => limits.reject(new Error('한도 오류')));
+    expect(result.current.state.failures.limits).toBe('한도 오류');
+    await act(async () => result.current.loadCurrentView('limits'));
+    expect(result.current.state.failures).toEqual({});
+    expect(result.current.state.limits).toBeTruthy();
+    expect(vi.mocked(api).mock.calls.filter(([url]) => url === '/api/overview')).toHaveLength(1);
+  });
+
   it('ignores late quota, overview, and report data after leaving those views', async () => {
     const firstLimits = deferred<unknown>();
     const firstOverview = deferred<unknown>();
@@ -141,12 +182,13 @@ describe('Usage queries', () => {
       return { ...makeUsage(), period: attempt > 3 ? '30d' : '7d' };
     });
     const q = defaultUsageQuery();
-    const { result, rerender } = renderHook(query => useDashboardData('usage', query), { initialProps: q });
+    const { result, rerender } = renderHook(query => useDashboardData('usage', query, 'efficiency'), { initialProps: q });
     await waitFor(() => expect(result.current.state.usage?.period).toBe('7d'));
     rerender({ ...q, period: '30d' });
     expect(result.current.state.usage).toBeNull();
     await waitFor(() => expect(result.current.state.usageError).toBe('기간 오류'));
-    expect(result.current.state.error).toBe('리포트 오류');
+    expect(result.current.state.failures.reports).toBe('리포트 오류');
+    expect(result.current.state.error).toBe('');
     await act(async () => { await result.current.loadCurrentView(); });
     expect(result.current.state.usageError).toContain('조회 조건');
     expect(result.current.state.usage).toBeNull();

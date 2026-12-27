@@ -59,8 +59,8 @@ export function Header({
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 -z-10 bg-[var(--bg)]/90 backdrop-blur-md"
       />
-      <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-2 px-4 py-2.5 sm:gap-3 sm:px-6">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="mx-auto flex flex-wrap max-w-[1280px] items-center justify-between gap-2 px-4 py-2.5 sm:gap-3 sm:px-6">
+        <div className="contents lg:flex lg:items-center lg:gap-3 min-w-0">
           <button
             type="button"
             onClick={() => onSelectView('overview')}
@@ -73,16 +73,16 @@ export function Header({
           </button>
           <span
             id="updated"
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[11px] text-[var(--muted)] tabular"
+            className="inline-flex order-last basis-full lg:order-none lg:basis-auto items-center gap-1.5 rounded-full lg:border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[11px] text-[var(--muted)] tabular"
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                offlineSince ? 'bg-[var(--mid)]' : collectedAt ? 'bg-[var(--ok)]' : 'bg-[var(--muted)]'
+                offlineSince ? 'bg-[var(--mid)]' : 'bg-[var(--muted)]'
               }`}
             />
             {offlineSince
               ? `오프라인 사본 · ${when(offlineSince / 1000)}`
-              : `마지막 갱신 ${when(collectedAt)}`}
+              : collectedAt ? `마지막 갱신 ${when(collectedAt)}` : '수집 시각 미확인'}
           </span>
         </div>
 
@@ -127,6 +127,7 @@ export function Header({
         <div className="flex items-center gap-1.5">
           <button
             id="btn-status"
+            aria-label={problemCount ? `진단 · 확인 필요 ${problemCount}건` : '진단'}
             type="button"
             onClick={() => onSelectView('status')}
             aria-current={view === 'status' ? 'page' : undefined}
@@ -146,6 +147,7 @@ export function Header({
 
           <button
             id="btn-settings"
+            aria-label="설정"
             type="button"
             onClick={onOpenSettings}
             className="btn h-8 px-2 sm:px-2.5 text-[12px]"
@@ -179,6 +181,7 @@ export function Header({
 
           <button
             id="refresh"
+            aria-label={refreshing ? '갱신 중' : '새로고침'}
             type="button"
             onClick={onRefresh}
             disabled={refreshing}

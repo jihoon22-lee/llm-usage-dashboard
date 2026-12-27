@@ -10,6 +10,7 @@ CHECKS = (
     'features_e2e',
     'privacy_csp',
     'resilience',
+    'personal',
     'provider_status',
 )
 
