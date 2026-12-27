@@ -113,12 +113,15 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
         self._limits_events_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
         # gunicorn serves requests on several threads that share this Store.
         self._usage_lock = threading.Lock()
+        self._lifetime_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
+        self._options_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
         Path(path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         large = defer_heavy and self._db_size() >= self.DEFER_HEAVY_BYTES
         with self.connect(timeout=self.INIT_TIMEOUT) as c:
             c.execute('PRAGMA journal_mode=WAL')
             migrate(c, compact=not large)
         self._ensure_rollup()
+        self._ensure_event_revision()
         if not large:
             self.ensure_session_rollup()
         for suffix in ('', '-wal', '-shm'):

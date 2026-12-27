@@ -20,6 +20,26 @@ class EventsMixin:
     SESSION_ROLLUP_VERSION = 1
     SESSION_DAY_SQL = 'CAST((ts+32400)/86400 AS INTEGER)*86400-32400'
 
+    def _ensure_event_revision(self) -> None:
+        """An event rewrite can move an unchanged total to a different day or account.
+        Bump the existing state store inside the writer's transaction, including replays
+        and direct SQL corrections. Heartbeats and read-only scans never change it.
+        """
+        with self.connect(timeout=self.INIT_TIMEOUT) as c:
+            if (
+                c.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('usage_rev_insert','usage_rev_delete','usage_rev_update')"
+                ).fetchone()[0]
+                == 3
+            ):
+                return
+            c.execute('BEGIN IMMEDIATE')
+            for action in ('insert', 'delete', 'update'):
+                c.execute(f"""CREATE TRIGGER IF NOT EXISTS usage_rev_{action} AFTER {action} ON events BEGIN
+                   INSERT INTO state(key,data) VALUES ('event_revision','1')
+                   ON CONFLICT(key) DO UPDATE SET data=CAST(CAST(state.data AS INTEGER)+1 AS TEXT);
+                END""")
+
     def _ensure_rollup(self) -> None:
         """Hourly sums of events, kept by triggers so every write path (upserts, codex
         rebuilds, Antigravity merges, attribution backfills) updates it in the same
@@ -208,6 +228,7 @@ class EventsMixin:
             c.execute('BEGIN IMMEDIATE')
             c.execute('DELETE FROM usage_hourly')
             c.execute(self.ROLLUP_INSERT)
+            self.bump_data_version(c)
             if self.state(c, 'session_rollup_version') == self.SESSION_ROLLUP_VERSION:
                 c.execute('DELETE FROM session_daily')
                 c.execute(self.SESSION_ROLLUP_INSERT)

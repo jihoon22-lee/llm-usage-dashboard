@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 import time
 
 from .insights import token_total
+from .record_health import status as record_status
 from .reconciliation import RESIDUAL, held, residual, supplements
 from .store import KST, stamp
 
@@ -64,6 +65,7 @@ def _period(usage: Any, now: Any) -> dict[str, Any]:
         requests=usage['totals'].get('requests', 0),
         cost=cost.get('period'),
         cost_coverage=cost.get('coverage'),
+        unpriced_tokens=usage['totals'].get('unpriced'),
         prior=_prior(usage),
         points=_timeline(usage, now),
     )
@@ -169,6 +171,8 @@ def _recent(usage: Any, now: Any) -> tuple[Any, Any]:
         tokens=token_total(usage['totals']),
         unallocated_tokens=reconciliation.get('unallocated_tokens', 0),
         active_days=sum(1 for v in per_day if v > 0),
+        unpriced_tokens=usage['totals'].get('unpriced'),
+        cost_coverage=usage['cost'].get('coverage'),
         services=[
             dict(route=k, tokens=sum(v), values=v)
             for k, v in sorted(services.items(), key=lambda kv: -sum(kv[1]))
@@ -473,6 +477,7 @@ def build(
     return dict(
         generated=now,
         collected_at=last30.get('collected_at'),
+        records=record_status(last30['sources'], last30.get('collected_at')),
         today=_period(today, now),
         week=_period(week, now),
         recent=recent,

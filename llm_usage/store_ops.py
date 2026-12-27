@@ -5,6 +5,8 @@ from typing import Any
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .pricing import rounded_cost
+
 
 def project_month(store: Any, c: Any, now: Any, pricing: Any = None, project_aliases: Any = None) -> dict[str, Any]:
     """Month-to-date (KST calendar month) tokens and estimated cost per project.
@@ -51,7 +53,7 @@ def project_month(store: Any, c: Any, now: Any, pricing: Any = None, project_ali
             e = out.setdefault(label, dict(tokens=0, cost=0.0, priced_tokens=0))
             e['tokens'] += r['tokens']
     for e in out.values():
-        e['cost'] = round(e['cost'], 4) if e['priced_tokens'] else None
+        e['cost'] = rounded_cost(e['cost']) if e['priced_tokens'] else None
         e['priced_share'] = e.pop('priced_tokens') / e['tokens'] * 100 if e['tokens'] else None
     return dict(month=start.strftime('%Y-%m'), projects=out, residual_tokens=residual)
 
@@ -201,9 +203,9 @@ def project_detail(
         days_elapsed=elapsed,
         days_in_month=days_in_month,
         tokens=month['tokens'],
-        cost=round(cost, 4) if cost is not None else None,
+        cost=rounded_cost(cost) if cost is not None else None,
         projected_tokens=None if early else month['tokens'] / elapsed * days_in_month,
-        projected_cost=round(cost / elapsed * days_in_month, 4) if cost is not None and not early else None,
+        projected_cost=rounded_cost(cost / elapsed * days_in_month) if cost is not None and not early else None,
         projected_from_day=PROJECTION_FROM_DAY,
         priced_share=month['priced'] / month['tokens'] * 100 if month['tokens'] else None,
     )
@@ -218,7 +220,7 @@ def project_detail(
         )
         projection['budget'] = budget
     for m in models.values():
-        m['cost'] = round(m['cost'], 4) if m['cost'] is not None else None
+        m['cost'] = rounded_cost(m['cost']) if m['cost'] is not None else None
     return dict(
         project=project,
         aliases=sorted(n for n in raw_names if n != project),
@@ -263,54 +265,45 @@ def _can_use_session_rollup(cls_or_store: Any, c: Any, start: float, end: float)
     return bool(row and json.loads(row[0]) == 1)
 
 
-def _session_breakdown(cls: Any, c: Any, start: float, end: float, scope: Any, aliases: Any, ids: Any = None) -> tuple:
-    """Read grouped events once and keep two independent grains for pricing.
+def session_window(
+    cls: Any, c: Any, start: float, end: float, scope: Any, aliases: Any
+) -> tuple[str, str, tuple[Any, ...]]:
+    """Use the daily grain only for complete KST days. Partial edges require events."""
+    scope_sql, scope_args = cls._parse_scope(scope, aliases)
+    source = 'session_daily' if _can_use_session_rollup(cls, c, start, end) else 'events'
+    return source, 'ts>=? AND ts<?' + scope_sql, (start, end, *scope_args)
 
-    A session can span projects. Group before resolving aliases, then count
-    each session only once per visible project. Null session rows still supply
-    project tokens and the sessionless request count.
-    """
-    from .aliases import resolve_project
+
+def _session_breakdown(cls: Any, c: Any, start: float, end: float, scope: Any, aliases: Any, ids: Any = None) -> dict:
+    """Build the price grains only for the requested page of session IDs."""
     from .store import METRICS
 
-    scope_sql, scope_args = cls._parse_scope(scope, aliases)
-    where = 'ts>=? AND ts<?' + scope_sql
-    args = [start, end, *scope_args]
+    table, where, args = session_window(cls, c, start, end, scope, aliases)
     if ids is not None:
         if not ids:
-            return {}, {}, {}, 0
+            return {}
         where += ' AND session IN (' + ','.join('?' for _ in ids) + ')'
-        args.extend(ids)
+        args = (*args, *ids)
     sums = ','.join(f'SUM({k}) AS {k}' for k in METRICS)
-    use_rollup = _can_use_session_rollup(cls, c, start, end)
-    source_table = 'session_daily' if use_rollup else 'events'
     ts_expr = (
-        'MIN(first_ts) AS first_ts,MAX(last_ts) AS last_ts' if use_rollup else 'MIN(ts) AS first_ts,MAX(ts) AS last_ts'
+        'MIN(first_ts) AS first_ts,MAX(last_ts) AS last_ts'
+        if table == 'session_daily'
+        else 'MIN(ts) AS first_ts,MAX(ts) AS last_ts'
     )
-    sessions, projects, members = {}, {}, {}
-    sessionless = 0
+    sessions: dict = {}
     for row in c.execute(
         "SELECT session,model,date(ts,'unixepoch','+9 hours') AS day,"
         + cls.ACCOUNT_SQL
         + f''' AS account, MAX(route) AS route,project,MAX(agent_kind) AS kind,
             {ts_expr},SUM(requests) AS requests,'''
         + sums
-        + f' FROM {source_table} WHERE '
+        + f' FROM {table} WHERE '
         + where
-        + ' GROUP BY session,model,day,4,project',
+        + ' AND session IS NOT NULL GROUP BY session,model,day,4,project',
         args,
     ):
-        session, model, day = row['session'], row['model'], row['day']
-        if session is not None:
-            _merge_group(sessions, (session, model, day, row['account']), row)
-        else:
-            sessionless += row['requests']
-        if ids is None:
-            project = row['project']
-            _merge_group(projects, (project, model, day), row)
-            if session is not None:
-                members.setdefault(resolve_project(project, aliases), set()).add(session)
-    return sessions, projects, members, sessionless
+        _merge_group(sessions, (row['session'], row['model'], row['day'], row['account']), row)
+    return sessions
 
 
 def _session_totals(groups: dict, pricing: Any, aliases: Any) -> dict:
@@ -349,7 +342,7 @@ def _session_totals(groups: dict, pricing: Any, aliases: Any) -> dict:
     for e in sessions.values():
         e['accounts'].sort()
         if e['cost'] is not None:
-            e['cost'] = round(e['cost'], 2)
+            e['cost'] = rounded_cost(e['cost'], 2)
     return sessions
 
 
@@ -367,7 +360,7 @@ def session_rows(
     from .aliases import safe_aliases
 
     aliases = safe_aliases(project_aliases)
-    groups, _, _, _ = _session_breakdown(cls, c, start, end, scope, aliases, ids)
+    groups = _session_breakdown(cls, c, start, end, scope, aliases, ids)
     return _session_totals(groups, pricing, aliases)
 
 
@@ -377,19 +370,52 @@ def sessions_and_projects(cls: Any, c: Any, start: float, end: float, pricing: A
     from .pricing import estimate, rate_for
     from .store import METRICS
 
-    groups, parts, members, sessionless = _session_breakdown(cls, c, start, end, scope, aliases)
-    sessions = _session_totals(groups, pricing, aliases)
-    top = sorted(sessions.values(), key=token_total, reverse=True)[:100]
+    from functools import lru_cache
+    from .insights import TOTAL_SQL
+
+    table, where, args = session_window(cls, c, start, end, scope, aliases)
+    # Supplemental sessions outside this shortlist are recovered by reconciliation.
+    shortlist = [
+        row[0]
+        for row in c.execute(
+            f'SELECT session FROM {table} WHERE {where} AND session IS NOT NULL GROUP BY session ORDER BY SUM({TOTAL_SQL}) DESC, session LIMIT 100',
+            args,
+        )
+    ]
+    session_count, sessionless = c.execute(
+        f'SELECT COUNT(DISTINCT session),COALESCE(SUM(requests) FILTER(WHERE session IS NULL),0) FROM {table} WHERE {where}',
+        args,
+    ).fetchone()
+    sessions = session_rows(cls, c, start, end, pricing, scope, shortlist, aliases)
+    top = [sessions[key] for key in shortlist]
+
+    # Count a session crossing two raw names once under their shared alias.
+    c.create_function('visible_project', 1, lambda raw: resolve_project(raw, aliases), deterministic=True)
+    counts = dict(
+        c.execute(
+            f'SELECT visible_project(project),COUNT(DISTINCT session) FROM {table} WHERE {where} GROUP BY 1', args
+        )
+    )
+    latest = 'last_ts' if table == 'session_daily' else 'ts'
+    sums = ','.join(f'SUM({k}) AS {k}' for k in (*METRICS, 'requests'))
     projects = {}
-    # Preserve SQLite's null-first raw project, model, day order on cost ties.
-    for key in sorted(parts, key=lambda k: (k[0] is not None, *k)):
-        r = parts[key]
+
+    @lru_cache(maxsize=2048)
+    def daily_rate(model: str, day: str) -> Any:
+        return rate_for(model, pricing, day) if pricing else None
+
+    for row in c.execute(
+        f"""SELECT project,model,date(ts,'unixepoch','+9 hours') AS day,MAX({latest}) AS last_ts,{sums}
+                              FROM {table} WHERE {where} GROUP BY project,model,day ORDER BY project,model,day""",
+        args,
+    ):
+        r = dict(row)
         label = resolve_project(r['project'], aliases)
         item = projects.setdefault(
             label,
             dict(
                 project=label,
-                sessions=len(members.get(label, ())),
+                sessions=counts[label],
                 last_ts=r['last_ts'],
                 requests=0,
                 cost=None,
@@ -399,13 +425,13 @@ def sessions_and_projects(cls: Any, c: Any, start: float, end: float, pricing: A
         item['last_ts'] = max(item['last_ts'], r['last_ts'])
         for field in (*METRICS, 'requests'):
             item[field] += r[field]
-        rate = rate_for(r['model'], pricing, r['day']) if pricing else None
+        rate = daily_rate(r['model'], r['day'])
         if rate:
             item['cost'] = (item['cost'] or 0) + estimate(r, rate)
     for item in projects.values():
         if item['cost'] is not None:
-            item['cost'] = round(item['cost'], 2)
-    return top, len(sessions), sessionless, sorted(projects.values(), key=token_total, reverse=True)
+            item['cost'] = rounded_cost(item['cost'], 2)
+    return top, session_count, sessionless, sorted(projects.values(), key=token_total, reverse=True)
 
 
 def _build_session_models(
@@ -497,7 +523,7 @@ def _build_session_hours_and_efforts(
         if rate:
             entry['cost'] = (entry['cost'] or 0.0) + estimate(row, rate)
     efforts = sorted(
-        ({**e, 'cost': round(e['cost'], 4) if e['cost'] is not None else None} for e in efforts_map.values()),
+        ({**e, 'cost': rounded_cost(e['cost']) if e['cost'] is not None else None} for e in efforts_map.values()),
         key=lambda e: (-e['tokens'], e['route'], e['model'], e['effort'] or '', e['speed'] or ''),
     )
     return hours, cache_hours, efforts
@@ -672,7 +698,7 @@ def session_detail(store: Any, session: Any, pricing: Any = None) -> Any:
         extra, _ = supplements(c) if has_evidence else ([], [])
     totals = {k: sum(m[k] for m in models) for k in METRICS}
     for m in models:
-        m['cost'] = round(m['cost'], 4) if m['cost'] is not None else None
+        m['cost'] = rounded_cost(m['cost']) if m['cost'] is not None else None
     data = dict(
         session=session,
         project=project,
@@ -682,7 +708,7 @@ def session_detail(store: Any, session: Any, pricing: Any = None) -> Any:
         requests=sum(m['requests'] for m in models),
         totals=totals,
         cache_share=None,
-        cost=round(cost, 4) if rated else None,
+        cost=rounded_cost(cost) if rated else None,
         models=sorted(models, key=lambda m: -token_total(m)),
         hours=hours,
         cache_hours=cache_hours,
@@ -870,6 +896,9 @@ def live_sources(store: Any, c: Any, now_ts: Any) -> Any:
                     )
                 ),
             )
+    from .record_health import mark_inputs
+
+    mark_inputs(store, c, sources)
     return sources
 
 

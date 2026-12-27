@@ -1,4 +1,4 @@
-import { formatHours, percent, quotaLabel, when } from '../../lib/format';
+import { beforeReset, formatHours, quotaLabel, when } from '../../lib/format';
 import type { ReportQuotaUseRow } from '../../lib/types';
 
 export function QuotaUseTable({ rows, fromTs }: { rows: ReportQuotaUseRow[]; fromTs?: number | null | undefined }) {
@@ -36,7 +36,7 @@ export function QuotaUseTable({ rows, fromTs }: { rows: ReportQuotaUseRow[]; fro
                     '0회'
                   )}
                 </td>
-                <td className="num text-[var(--muted)]">{percent(q.before_reset)}</td>
+                <td className="num text-[var(--muted)]">{beforeReset(q.before_reset)}</td>
               </tr>
             ))}
           </tbody>

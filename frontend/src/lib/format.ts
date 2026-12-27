@@ -735,6 +735,10 @@ export function formatDateTimeKst(ts: number | null | undefined): string {
   return `${get('year')}.${get('month')}.${get('day')} ${get('hour')}:${get('minute')}`;
 }
 
+export function beforeReset(value: number | { avg: number } | null | undefined) {
+  return percent(typeof value === 'number' ? value : value?.avg);
+}
+
 export function formatHours(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return '—';
   if (value <= 0) return '0분';

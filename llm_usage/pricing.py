@@ -303,6 +303,11 @@ def edited_rates(entry: PricingEntry, rates: Mapping[str, Any], today: str, remo
     return {**{k: v for k, v in (entry if isinstance(entry, dict) else {}).items() if k not in remove}, **rates}
 
 
+def rounded_cost(value: float, digits: int = 4) -> float:
+    """Retain sub-cent estimates so a paid request cannot be displayed as free."""
+    return value if 0 < abs(value) < 0.01 else round(value, digits)
+
+
 def estimate(values: Mapping[str, Any], rates: Mapping[str, Any]) -> float:
     default = rates.get('cache_write', rates['input'])
     five = values.get('cache_creation_5m', 0)

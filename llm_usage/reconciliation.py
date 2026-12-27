@@ -404,7 +404,7 @@ def _supplements_cache_key(c: Any) -> tuple[Any, ...] | None:
     )
     state_sig = tuple(
         c.execute(
-            "SELECT key,data FROM state WHERE key IN ('last_local','data_version','usage_evidence_version') "
+            "SELECT key,data FROM state WHERE key IN ('last_local','data_version','event_revision','usage_evidence_version') "
             "OR key LIKE 'claude_cloud_account:%' ORDER BY key"
         ).fetchall()
     )
