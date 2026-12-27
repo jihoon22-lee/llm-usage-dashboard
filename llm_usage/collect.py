@@ -488,6 +488,21 @@ def local_sources(store: Any, settings: Any) -> Any:
 
 
 def collect_local(store: Any, settings: Any, *, include_derived: bool = True) -> None:
+    from .codex_usage import summary
+    from .claude_usage import summary as claude_summary
+
+    # A connection without a transaction keeps SQLite from checkpointing the WAL
+    # whenever the last short-lived source or heartbeat connection closes.
+    with store.connect() as c:
+        selected = local_sources(store, settings)
+        _scan_sources(store, settings, selected, include_derived)
+        summary(store, c)
+        claude_summary(store, c)
+        store.save_state(c, 'record_inputs', {s['name']: s['route'] for s in selected})
+        store.save_state(c, 'last_local', time.time())
+
+
+def _scan_sources(store: Any, settings: Any, selected: Any, include_derived: bool) -> None:
     progress = time.monotonic()
 
     def heartbeat() -> None:
@@ -501,7 +516,6 @@ def collect_local(store: Any, settings: Any, *, include_derived: bool = True) ->
                 store.save_state(c, 'collector', {**current, 'checked': time.time()})
         progress = time.monotonic()
 
-    selected = local_sources(store, settings)
     for source in selected:
         if source['kind'] in ('antigravity', 'devin'):
             continue
@@ -576,15 +590,6 @@ def collect_local(store: Any, settings: Any, *, include_derived: bool = True) ->
         from .devin import collect_databases as collect_devin
 
         collect_devin(store, settings, model_provider)
-    with store.connect() as c:
-        from .codex_usage import summary
-
-        summary(store, c)
-        from .claude_usage import summary as claude_summary
-
-        claude_summary(store, c)
-        store.save_state(c, 'record_inputs', {s['name']: s['route'] for s in selected})
-        store.save_state(c, 'last_local', time.time())
 
 
 def sd_notify(message: Any) -> None:
