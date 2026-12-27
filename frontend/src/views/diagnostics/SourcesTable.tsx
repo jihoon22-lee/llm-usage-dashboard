@@ -6,10 +6,12 @@ import { ProviderCoincidence } from './ProviderStatusBlock';
 export function SourcesTable({
   sources,
   notifyLog,
+  logFailed,
   providerStatus,
 }: {
   sources: SourceRow[];
   notifyLog: NotifyLogEntry[];
+  logFailed?: boolean;
   providerStatus: ProviderStatusPayload | null;
 }) {
   const grouped = new Map<string, SourceRow[]>();
@@ -28,9 +30,9 @@ export function SourcesTable({
             <Bell className="h-4 w-4 text-[var(--accent)]" />
             외부 알림 발송 이력
           </div>
-          <span className="text-[11px] text-[var(--muted)]">최근 {notifyLog.length}건</span>
+          <span className="text-[11px] text-[var(--muted)]">{logFailed ? '새 이력 미확인' : `최근 ${notifyLog.length}건`}</span>
         </div>
-        {notifyLog.length === 0 ? (
+        {logFailed && !notifyLog.length ? null : notifyLog.length === 0 ? (
           <p className="text-[12px] text-[var(--muted)]">기록된 외부 알림 발송 이력이 없습니다.</p>
         ) : (
           <div className="table-wrap">
@@ -102,9 +104,21 @@ export function SourcesTable({
                         <td>
                           <span className={`badge ${stCls}`}>{STATUSES[s.status] || s.status}</span>
                         </td>
-                        <td className="tabular text-[var(--muted)]">{when(s.checked)}</td>
+                        <td className="tabular text-[var(--muted)]">
+                          {when(s.checked)}
+                          {(s.record_route || 'last_success' in s) && (
+                            <p className="text-[11px]">최근 성공 {when(s.last_success)}</p>
+                          )}
+                        </td>
                         <td className="text-[12px] text-[var(--text-secondary)]">
                           {s.detail || '—'}
+                          {s.status === 'error' && (
+                            <p className="mt-1 text-[var(--text)]">
+                              {s.failure_kind === 'auth' ? '해당 도구에서 다시 로그인하고 한도를 갱신하세요.'
+                                : s.retry_at ? `자동 재시도 예정 · ${when(s.retry_at)}`
+                                  : s.record_route ? '기록 폴더와 읽기 권한을 확인한 뒤 로컬 기록을 갱신하세요.' : null}
+                            </p>
+                          )}
                           {s.status === 'error' && <ProviderCoincidence name={s.name} payload={providerStatus} />}
                         </td>
                       </tr>

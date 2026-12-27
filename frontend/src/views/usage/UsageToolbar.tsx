@@ -1,7 +1,9 @@
 import { useMemo } from 'react';
+import { SavedFilters } from './SavedFilters';
+import { defaultUsageQuery } from '../../hooks/useUrlState';
 import { Download, RotateCcw, X } from 'lucide-react';
 import { ROUTE_NAMES, SCOPE_LABELS, scopeText, serviceFull } from '../../lib/format';
-import type { UsageResponse } from '../../lib/types';
+import type { DashboardUsage } from '../../lib/types';
 import type { UsageQueryState } from './types';
 
 const PERIODS = [
@@ -19,6 +21,7 @@ const GROUPS = [
   { id: 'model', label: '모델별' },
   { id: 'project', label: '프로젝트별' },
   { id: 'account', label: '계정별' },
+  { id: 'agent', label: '에이전트별' },
   { id: 'effort', label: '추론 강도별' },
 ];
 
@@ -31,7 +34,7 @@ export function UsageToolbar({
   onChangeQuery,
   onResetQuery,
 }: {
-  usage: UsageResponse | null;
+  usage: DashboardUsage | null;
   query: UsageQueryState;
   compactNums: boolean;
   onToggleCompact: () => void;
@@ -48,7 +51,7 @@ export function UsageToolbar({
       if (!vals?.length) continue;
       out.push({
         group: SCOPE_LABELS[kind] || kind,
-        items: vals.slice(0, 40).map((v) => ({
+        items: vals.map((v) => ({
           value: `${kind}:${v}`,
           label: kind === 'route' ? ROUTE_NAMES[v] || v : kind === 'account' ? serviceFull(v) : v,
         })),
@@ -57,9 +60,10 @@ export function UsageToolbar({
     return out;
   }, [usage]);
 
+  const defaults = defaultUsageQuery();
   const hasNonDefaultFilters =
-    query.period !== '7d' ||
-    query.granularity !== 'day' ||
+    query.period !== defaults.period ||
+    query.granularity !== defaults.granularity ||
     query.group !== 'provider' ||
     Boolean(query.scope) ||
     Boolean(query.compare) ||
@@ -69,7 +73,7 @@ export function UsageToolbar({
     <div className="card p-3 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
+          <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
             {PERIODS.map((p) => (
               <button
                 key={p.id}
@@ -215,6 +219,7 @@ export function UsageToolbar({
           </span>
         )}
       </div>
+      <SavedFilters periods={PERIODS} query={query} onChange={onChangeQuery} />
     </div>
   );
 }

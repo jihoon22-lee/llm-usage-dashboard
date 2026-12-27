@@ -14,7 +14,7 @@ import {
   total,
   usd,
 } from '../../lib/format';
-import type { UsageResponse, UsageRow } from '../../lib/types';
+import type { DashboardUsage, UsageRow } from '../../lib/types';
 import { UsageSummary } from './UsageSummary';
 import { perMillionOf, type UsageQueryState } from './types';
 
@@ -35,7 +35,7 @@ export function UsageTrendTab({
   onOpenPricingSettings,
   onOpenDiagnostics,
 }: {
-  usage: UsageResponse;
+  usage: DashboardUsage;
   query: UsageQueryState;
   numText: (v: number | null | undefined) => string;
   onChangeQuery: (patch: Partial<UsageQueryState>) => void;

@@ -1,8 +1,14 @@
 import { useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Info } from 'lucide-react';
 import { compact, fmt, formatDateTimeKst, percent, priorChange, total, usd } from '../../lib/format';
-import type { UsageResponse } from '../../lib/types';
+import type { DashboardUsage } from '../../lib/types';
 import type { UsageQueryState } from './types';
+
+function cacheRate(usage: DashboardUsage) {
+  const { evidence } = usage;
+  if (!evidence) return usage.insights?.cache.rate;
+  return evidence.cache_denominator > 0 ? 100 * evidence.cached_input / evidence.cache_denominator : null;
+}
 
 const titles = {
   total: '기간 총 토큰',
@@ -50,7 +56,7 @@ function Numbers({ title, rows, amount, part, label }: {
   );
 }
 
-function Basis({ usage, topic, cumulative }: { usage: UsageResponse; topic: Topic; cumulative: boolean }) {
+function Basis({ usage, topic, cumulative }: { usage: DashboardUsage; topic: Topic; cumulative: boolean }) {
   const { evidence, totals, cost, reconciliation: rec } = usage;
   // Older offline copies predate evidence. Keep their unknowns distinct from measured zeros.
   if (!evidence || totals.unpriced == null) {
@@ -79,7 +85,7 @@ function Basis({ usage, topic, cumulative }: { usage: UsageResponse; topic: Topi
       ? '단가를 적용할 수 있는 상세 기록이 없어 비용을 산정하지 않았습니다.'
       : `단가를 적용한 ${fmt(priced)} 토큰의 정가 환산액은 ${usd(cost.period)}입니다. 실제 결제액과 다를 수 있습니다.`,
     cache: evidence.cache_denominator
-      ? `캐시 읽기 ${fmt(evidence.cached_input)} ÷ 전체 입력 ${fmt(evidence.cache_denominator)} = ${percent(usage.insights.cache.rate)}`
+      ? `캐시 읽기 ${fmt(evidence.cached_input)} ÷ 전체 입력 ${fmt(evidence.cache_denominator)} = ${percent(cacheRate(usage))}`
       : '입력 기록이 없어 캐시 적중률을 계산할 수 없습니다.',
   };
   const ledgerMatches = recorded + added === amount;
@@ -144,7 +150,7 @@ function Basis({ usage, topic, cumulative }: { usage: UsageResponse; topic: Topi
 }
 
 export function UsageSummary({ usage, query, numText, onOpenPricingSettings, onOpenDiagnostics }: Actions & {
-  usage: UsageResponse;
+  usage: DashboardUsage;
   query: UsageQueryState;
   numText: (v: number | null | undefined) => string;
 }) {
@@ -159,7 +165,7 @@ export function UsageSummary({ usage, query, numText, onOpenPricingSettings, onO
     ['total', numText(denom), priorChange(usage.prior, query.period, usage.prior?.current_tokens, usage.prior ? total(usage.prior) : null)
       || `누적 ${compact(total(usage.lifetime))}`],
     ['cost', usd(usage.cost.period), usage.cost.coverage != null ? `단가 반영률 ${percent(usage.cost.coverage)}` : '단가 미산정'],
-    ['cache', usd(usage.cost.cache_savings), `적중률 ${percent(usage.insights?.cache?.rate)}`],
+    ['cache', usd(usage.cost.cache_savings), `적중률 ${percent(cacheRate(usage))}`],
     ['requests', fmt(usage.totals.requests),
       `요청당 평균 ${usage.totals.requests ? numText(Math.round(recorded / usage.totals.requests)) : '—'}${recorded !== denom ? ' · 상세 기록 기준' : ''}`],
   ];
