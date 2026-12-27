@@ -1,5 +1,6 @@
 """Incremental, restart-safe local collectors. No transcript text is persisted."""
 
+from contextlib import nullcontext
 from typing import Any
 
 import faulthandler
@@ -318,10 +319,12 @@ def _finish_codex(store: Any, c: Any, state: Any) -> None:
         store.apply_turn_efforts(c, state['session'])
 
 
-def collect_file(store: Any, path: Any, route: Any) -> Any:
+def collect_file(store: Any, path: Any, route: Any, *, connection: sqlite3.Connection | None = None) -> Any:
     stat = path.stat()
     key = 'file:' + str(path)
-    with store.write_transaction() as c:
+    with store.write_transaction() if connection is None else nullcontext(connection) as c:
+        # The marker is cleared with the checkpoint. A failed read rolls both changes back.
+        c.execute("DELETE FROM import_errors WHERE source=? AND record='file'", (key,))
         checkpoint = store.state(c, key, {})
         replay = checkpoint.get('parser_version', 0) < file_parser_version(route)
         unchanged = (
@@ -438,6 +441,42 @@ def changed_files(store: Any, root: Any, paths: Any, route: Any = None, *, stats
         yield path
 
 
+def _collect_files(store: Any, changed: Any, route: str, stats: Any, heartbeat: Any) -> None:
+    """Share the WAL and statement cache, with a checkpoint and rollback boundary per file.
+
+    Bound each transaction by file count, input size and elapsed time between files.
+    A single large transcript is still parsed atomically to keep parser state restartable.
+    """
+    with store.connect() as c:
+        count = size = 0
+        started = time.monotonic()
+        for path in changed:
+            length = stats[path].st_size
+            if count and size + length > 1_048_576:
+                c.commit()
+                heartbeat()
+                count = size = 0
+            if not count:
+                c.execute('BEGIN IMMEDIATE')
+                started = time.monotonic()
+            c.execute('SAVEPOINT ingest_file')
+            try:
+                collect_file(store, path, route, connection=c)
+            except (OSError, EOFError, ValueError, RecordReadError, *SQL_RECORD_ERRORS) as exc:
+                c.execute('ROLLBACK TO ingest_file')
+                store.import_error(c, 'file:' + str(path), 'file', type(exc).__name__)
+            c.execute('RELEASE ingest_file')
+            count += 1
+            size += length
+            if count >= 16 or size >= 1_048_576 or time.monotonic() - started >= 0.4:
+                c.commit()
+                heartbeat()
+                count = size = 0
+        if count:
+            c.commit()
+            heartbeat()
+
+
 def local_sources(store: Any, settings: Any) -> Any:
     from .claude_accounts import observed_homes, transcript_sources
 
@@ -462,7 +501,8 @@ def collect_local(store: Any, settings: Any, *, include_derived: bool = True) ->
                 store.save_state(c, 'collector', {**current, 'checked': time.time()})
         progress = time.monotonic()
 
-    for source in local_sources(store, settings):
+    selected = local_sources(store, settings)
+    for source in selected:
         if source['kind'] in ('antigravity', 'devin'):
             continue
         root = Path(source['path'])
@@ -483,21 +523,8 @@ def collect_local(store: Any, settings: Any, *, include_derived: bool = True) ->
                 stats_map = dict(scanned)
                 unsupported = scanned_unsupported if source['kind'] == 'jsonl' else 0
                 count = len(paths)
-                for path in changed_files(store, root, paths, route, stats=stats_map):
-                    try:
-                        collect_file(store, path, route)
-                        # The file was read: an earlier whole-file failure (a locked or
-                        # briefly unreadable file) is over.
-                        with store.connect() as c:
-                            c.execute(
-                                "DELETE FROM import_errors WHERE source=? AND record='file'", ('file:' + str(path),)
-                            )
-                    except (OSError, EOFError, ValueError, RecordReadError, *SQL_RECORD_ERRORS) as exc:
-                        with store.connect() as c:
-                            store.import_error(c, 'file:' + str(path), 'file', type(exc).__name__)
-                    # A full parser upgrade can span several minutes. This marks
-                    # committed progress, while status remains explicitly collecting.
-                    heartbeat()
+                changed = changed_files(store, root, paths, route, stats=stats_map)
+                _collect_files(store, changed, route, stats_map, heartbeat)
                 # Errors of the files present now, as the per-file counts used to sum.
                 current = {'file:' + str(path) for path in paths}
                 lo, hi = prefix_bounds('file:' + str(root) + '/')
@@ -556,6 +583,7 @@ def collect_local(store: Any, settings: Any, *, include_derived: bool = True) ->
         from .claude_usage import summary as claude_summary
 
         claude_summary(store, c)
+        store.save_state(c, 'record_inputs', {s['name']: s['route'] for s in selected})
         store.save_state(c, 'last_local', time.time())
 
 
