@@ -2,14 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { Calculator, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { compact, percent, serviceFull, usd } from '../../lib/format';
-import type { SimulatorResponse, UsageResponse } from '../../lib/types';
+import type { SimulatorResponse, DashboardUsage } from '../../lib/types';
 import type { UsageQueryState } from './types';
 
 export function UsageSimulatorCard({
   usage,
   query,
 }: {
-  usage: UsageResponse;
+  usage: DashboardUsage;
   query: UsageQueryState;
 }) {
   const [simRules, setSimRules] = useState<{ from_model: string; to_model: string; ratio: number }[]>([]);

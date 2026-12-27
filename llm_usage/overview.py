@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 import time
 
 from .insights import token_total
+from .record_health import status as record_status
 from .reconciliation import RESIDUAL, held, residual, supplements
 from .store import KST, stamp
 
@@ -64,6 +65,7 @@ def _period(usage: Any, now: Any) -> dict[str, Any]:
         requests=usage['totals'].get('requests', 0),
         cost=cost.get('period'),
         cost_coverage=cost.get('coverage'),
+        unpriced_tokens=usage['totals'].get('unpriced'),
         prior=_prior(usage),
         points=_timeline(usage, now),
     )
@@ -75,25 +77,14 @@ def _projects(store: Any, start: Any, end: Any, pricing: Any = None, project_ali
     The cost covers the records only (a server total has no token types to price) and is None
     for a project with no priced record. The account residual is no project."""
     from .aliases import resolve_project, safe_aliases
-    from .pricing import estimate, rate_for
+    from .store_ops import recorded_projects
 
     aliases = safe_aliases(project_aliases)
-    totals, costs = {}, {}
     with store.connect() as c:
         c.execute('BEGIN')
-        for r in c.execute(
-            "SELECT COALESCE(project,'미분류') AS name,model,date(ts,'unixepoch','+9 hours') AS day,"
-            'SUM(uncached_input) AS uncached_input,SUM(cached_input) AS cached_input,SUM(output) AS output,'
-            'SUM(cache_creation) AS cache_creation,SUM(cache_creation_5m) AS cache_creation_5m,'
-            'SUM(cache_creation_1h) AS cache_creation_1h FROM ' + store.table + ' WHERE ts>=? AND ts<? GROUP BY 1,2,3',
-            (start, end),
-        ):
-            row = dict(r)
-            name = resolve_project(row['name'], aliases)
-            totals[name] = totals.get(name, 0) + token_total(row)
-            rate = rate_for(row['model'], pricing, row['day']) if pricing else None
-            if rate:
-                costs[name] = costs.get(name, 0.0) + estimate(row, rate)
+        recorded = recorded_projects(store, c, start, end, pricing, aliases)
+        totals = {k: v[0] for k, v in recorded.items()}
+        costs = {k: v[1] for k, v in recorded.items() if v[1] is not None}
         for e in supplements(c)[0]:
             if residual(e) or not (start <= e['start'] and e['end'] <= end):
                 continue
@@ -169,6 +160,8 @@ def _recent(usage: Any, now: Any) -> tuple[Any, Any]:
         tokens=token_total(usage['totals']),
         unallocated_tokens=reconciliation.get('unallocated_tokens', 0),
         active_days=sum(1 for v in per_day if v > 0),
+        unpriced_tokens=usage['totals'].get('unpriced'),
+        cost_coverage=usage['cost'].get('coverage'),
         services=[
             dict(route=k, tokens=sum(v), values=v)
             for k, v in sorted(services.items(), key=lambda kv: -sum(kv[1]))
@@ -473,6 +466,7 @@ def build(
     return dict(
         generated=now,
         collected_at=last30.get('collected_at'),
+        records=record_status(last30['sources'], last30.get('collected_at')),
         today=_period(today, now),
         week=_period(week, now),
         recent=recent,

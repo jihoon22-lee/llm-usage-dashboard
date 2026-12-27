@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { formatDateTimeKst, serviceFull, usd } from '../../lib/format';
@@ -33,29 +33,31 @@ function hydrateSubForm(cfg: ConfigResponse): SubFormState {
 }
 
 export function SubscriptionsTab({
+  edited,
   cfg,
   busy,
   runAction,
 }: {
   cfg: ConfigResponse;
+  edited?: string[];
   busy: boolean;
-  runAction: (fn: () => Promise<void>, okText: string) => Promise<void>;
+  runAction: (fn: () => Promise<void>, okText: string, group?: string) => Promise<void>;
 }) {
   const [sub, setSub] = useState<SubFormState>(() => hydrateSubForm(cfg));
   const [aliases, setAliases] = useState<{ src: string; dst: string }[]>([]);
   const [budgets, setBudgets] = useState<{ project: string; usd: string; tokens: string }[]>([]);
 
-  useEffect(() => {
-    setSub(hydrateSubForm(cfg));
-    setAliases(Object.entries(cfg.project_aliases || {}).map(([src, dst]) => ({ src, dst })));
-    setBudgets(
+  useLayoutEffect(() => {
+    if (!edited?.includes('subscriptions')) setSub(hydrateSubForm(cfg));
+    if (!edited?.includes('aliases')) setAliases(Object.entries(cfg.project_aliases || {}).map(([src, dst]) => ({ src, dst })));
+    if (!edited?.includes('budgets')) setBudgets(
       Object.entries(cfg.project_budgets || {}).map(([project, b]) => ({
         project,
         usd: b.usd != null ? String(b.usd) : '',
         tokens: b.tokens != null ? String(b.tokens) : '',
       }))
     );
-  }, [cfg]);
+  }, [cfg, edited]);
 
   const patchSub = (next: Partial<SubFormState>) => setSub((cur) => ({ ...cur, ...next }));
 
@@ -86,7 +88,7 @@ export function SubscriptionsTab({
         if (row.src.trim() && row.dst.trim()) map[row.src.trim()] = row.dst.trim();
       }
       await api('/api/config/project-aliases', { aliases: map });
-    }, '프로젝트 별칭을 저장했습니다.');
+    }, '프로젝트 별칭을 저장했습니다.', 'aliases');
 
   const saveBudgets = () =>
     runAction(async () => {
@@ -99,7 +101,7 @@ export function SubscriptionsTab({
         };
       }
       await api('/api/config/project-budgets', { budgets: map });
-    }, '프로젝트 예산을 저장했습니다.');
+    }, '프로젝트 예산을 저장했습니다.', 'budgets');
 
   const priceHistoryEntries = Object.entries(cfg.subscription_price_history || {}).filter(
     ([, v]) => Array.isArray(v) && v.length > 0
@@ -238,7 +240,7 @@ export function SubscriptionsTab({
         </button>
       </section>
 
-      <section id="project-aliases-section" className="space-y-3 border-t border-[var(--border)] pt-4">
+      <section data-edit-group="aliases" id="project-aliases-section" className="space-y-3 border-t border-[var(--border)] pt-4">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-[13px] font-semibold">프로젝트 별칭 · 병합</h3>
@@ -248,7 +250,7 @@ export function SubscriptionsTab({
           </div>
           <button
             type="button"
-            onClick={() => setAliases([...aliases, { src: cfg.raw_projects?.[0] || '', dst: '' }])}
+            data-edit-action onClick={() => setAliases([...aliases, { src: cfg.raw_projects?.[0] || '', dst: '' }])}
             className="btn h-7 text-[11px]"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -274,7 +276,7 @@ export function SubscriptionsTab({
               />
               <button
                 type="button"
-                onClick={() => setAliases(aliases.filter((_, i) => i !== idx))}
+                data-edit-action onClick={() => setAliases(aliases.filter((_, i) => i !== idx))}
                 className="btn btn-ghost h-8 w-8 p-0 text-[var(--low)]"
                 aria-label="별칭 삭제"
               >
@@ -293,12 +295,12 @@ export function SubscriptionsTab({
         </button>
       </section>
 
-      <section className="space-y-3 border-t border-[var(--border)] pt-4">
+      <section data-edit-group="budgets" className="space-y-3 border-t border-[var(--border)] pt-4">
         <div className="flex items-center justify-between">
           <h3 className="text-[13px] font-semibold">프로젝트 월 예산</h3>
           <button
             type="button"
-            onClick={() => setBudgets([...budgets, { project: '', usd: '', tokens: '' }])}
+            data-edit-action onClick={() => setBudgets([...budgets, { project: '', usd: '', tokens: '' }])}
             className="btn h-7 text-[11px]"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -332,7 +334,7 @@ export function SubscriptionsTab({
               />
               <button
                 type="button"
-                onClick={() => setBudgets(budgets.filter((_, i) => i !== idx))}
+                data-edit-action onClick={() => setBudgets(budgets.filter((_, i) => i !== idx))}
                 className="btn btn-ghost h-8 w-8 p-0 text-[var(--low)]"
                 aria-label="예산 삭제"
               >

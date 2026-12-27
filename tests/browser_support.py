@@ -73,7 +73,9 @@ def fixture_client():
                     project='fixture-project',
                     agent_kind='main',
                 )
+        store.save_state(c, 'record_inputs', {f'fixture-{route}': route for route, _, _ in models})
         for route, _, _ in models:
+            store.source(c, f'fixture-{route}', 'ok', 'Synthetic record input', now - 30)
             if route == 'antigravity':
                 store.limit(c, route, 'gemini-5h', 72.5, now + 3 * 3600, now - 30, 'antigravity-statusline')
                 store.limit(c, route, 'gemini-weekly', 48.0, now + 4 * 86400, now - 30, 'antigravity-statusline')

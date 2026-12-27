@@ -344,12 +344,12 @@ describe('SettingsModal — All 5 Tabs & Error Handling', () => {
     expect(onChangeTheme).toHaveBeenCalledWith('light', 'blue');
 
     fireEvent.click(screen.getByRole('button', { name: /저장/ }));
-    await waitFor(() => {
-      expect(apiMock).toHaveBeenCalledWith('/api/config/refresh', expect.any(Object));
-      expect(apiMock).toHaveBeenCalledWith('/api/config/thresholds', expect.any(Object));
-      expect(apiMock).toHaveBeenCalledWith('/api/config/value-alert', expect.any(Object));
-      expect(onSaved).toHaveBeenCalled();
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    const cfg = makeConfig();
+    expect(apiMock).toHaveBeenCalledWith('/api/config/general', {
+      refresh_seconds: cfg.refresh_seconds, thresholds: cfg.thresholds, value_alert_usd: cfg.value_alert_usd ?? null,
     });
+    expect(apiMock.mock.calls.filter(([url]) => url.startsWith('/api/config/'))).toHaveLength(1);
   });
 
   it('SubscriptionsTab renders prices, accounts, aliases, and project budgets and saves', async () => {

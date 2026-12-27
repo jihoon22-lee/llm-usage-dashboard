@@ -55,16 +55,7 @@ def windows_hook_command(wrapper: Any, route: Any, directory: Any) -> str:
     return f'python "{_windows_path(wrapper)}" --route {route} --directory "{_windows_path(directory)}"'
 
 
-def initialize(selected_windows_homes: Any = None) -> None:
-    path = config_path()
-    if path.exists():
-        return
-    homes = [Path.home(), *windows_homes(selected_windows_homes)]
-    status = json.loads(subprocess.check_output(['tailscale', 'status', '--json'], text=True))
-    node = status['Self']
-    login = status['User'][str(node['UserID'])]['LoginName']
-    if login == 'tagged-devices':
-        raise ValueError('소유자 Tailscale 계정을 설정해야 합니다.')
+def _discover(homes: list[Path]) -> tuple[list[dict[str, str]], list[str]]:
     sources = []
     inboxes = []
     for home in homes:
@@ -87,6 +78,75 @@ def initialize(selected_windows_homes: Any = None) -> None:
             if (home / rel).exists()
         )
         inboxes.append(str(home / '.local/share/llm-usage/status'))
+    return sources, inboxes
+
+
+def rescan(selected_windows_homes: Any = None) -> None:
+    """Add sources under configured or explicitly selected homes, preserving every existing entry."""
+    path = config_path()
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('기존 설정 파일을 확인하세요. 처음 설치할 때는 init을 먼저 실행하세요.')
+    raw = path.read_bytes()
+    try:
+        config = json.loads(raw)
+    except ValueError:
+        raise ValueError('기존 설정의 JSON 형식을 확인하세요.') from None
+    if not isinstance(config, dict) or not config.get('database'):
+        raise ValueError('기존 설정의 database 항목을 확인하세요.')
+    roots = config.get('homes', [str(Path.home())])
+    inboxes = config.get('status_inboxes', [])
+    sources = config.get('sources', [])
+    if (
+        not isinstance(roots, list)
+        or not isinstance(inboxes, list)
+        or not isinstance(sources, list)
+        or not all(isinstance(home, str) and Path(home).is_absolute() for home in roots)
+        or not all(isinstance(s, dict) and isinstance(s.get('path'), str) and s.get('name') for s in sources)
+    ):
+        raise ValueError('기존 설정의 homes, sources, status_inboxes 형식을 확인하세요.')
+    homes = list(dict.fromkeys([*(Path(home) for home in roots), *windows_homes(selected_windows_homes)]))
+    candidates, _ = _discover(homes)
+    original = {Path(s['path']).resolve() for s in sources}
+    names = {s['name'] for s in sources}
+    added = []
+    for item in candidates:
+        target = Path(item['path']).resolve()
+        if target in original or not any(target.is_relative_to(home.resolve()) for home in homes):
+            continue
+        base = item['name']
+        number = 2
+        while item['name'] in names:
+            item['name'] = f'{base} ({number})'
+            number += 1
+        added.append(item)
+        names.add(item['name'])
+        original.add(target)
+    new_homes = [h for h in homes if str(h) not in roots]
+    if not added and not new_homes:
+        print('새로 추가할 수집원이 없습니다.')
+        return
+    config['sources'] = [*sources, *added]
+    if new_homes:
+        config['homes'] = [*roots, *(str(home) for home in new_homes)]
+        new_inboxes = [str(home / '.local/share/llm-usage/status') for home in new_homes]
+        config['status_inboxes'] = [*inboxes, *(p for p in new_inboxes if p not in inboxes)]
+    if path.read_bytes() != raw:
+        raise ValueError('탐색 중 설정이 변경되었습니다. 다시 실행하세요.')
+    atomic_json(path, config)
+    print(f'기록 경로 {len(added)}개 · 홈 {len(new_homes)}개 추가. 수집기 재시작 후 반영됩니다.')
+
+
+def initialize(selected_windows_homes: Any = None) -> None:
+    path = config_path()
+    if path.exists():
+        return
+    homes = [Path.home(), *windows_homes(selected_windows_homes)]
+    status = json.loads(subprocess.check_output(['tailscale', 'status', '--json'], text=True))
+    node = status['Self']
+    login = status['User'][str(node['UserID'])]['LoginName']
+    if login == 'tagged-devices':
+        raise ValueError('소유자 Tailscale 계정을 설정해야 합니다.')
+    sources, inboxes = _discover(homes)
     atomic_json(
         path,
         dict(
@@ -190,7 +250,7 @@ def install_hooks(selected_windows_homes: Any = None) -> None:
             print(f'상태 표시줄 연결: {config}')
 
 
-def main() -> None:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='LLM Usage · 개인 구독 한도와 토큰 사용 기록')
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('usage')
@@ -209,7 +269,12 @@ def main() -> None:
         help='출력 뒤 종료 코드로 상태를 알림 (0 충분 · 1 적음 · 2 소진 · 3 최신값 없음)',
     )
     p = sub.add_parser('doctor', help='설치 상태를 읽기 전용으로 점검 (종료 코드 0 정상 · 1 경고 · 2 문제)')
+    p.add_argument('--preflight', action='store_true', help='설치 전 환경과 경로, 포트, Tailscale 상태 점검')
     p.add_argument('--json', action='store_true', help='점검 결과를 JSON 객체 하나로 출력')
+    p = sub.add_parser('backup', help='백업 검사')
+    verify = p.add_subparsers(dest='action', required=True).add_parser('verify', help='임시 경로에서 백업 시험 복원')
+    verify.add_argument('--file', type=Path, help='검사할 .db.zst 또는 .db.gz 파일 (기본값은 최신 백업)')
+    verify.add_argument('--json', action='store_true', help='검증 결과를 JSON으로 출력')
     sub.add_parser('brief', help='현재 한도를 한 줄로 출력 (상태줄·프롬프트용)')
     p = sub.add_parser('telemetry', help='로컬 전용 OTLP/HTTP JSON 사용량 수신')
     p.add_argument('--port', type=int, default=4318)
@@ -218,6 +283,8 @@ def main() -> None:
     p.add_argument('--once', action='store_true')
     for command in ('init', 'install-hooks'):
         p = sub.add_parser(command)
+        if command == 'init':
+            p.add_argument('--rescan', action='store_true', help='기존 설정을 보존하고 발견된 새 기록 경로만 추가')
         p.add_argument(
             '--windows-home',
             action='append',
@@ -225,17 +292,29 @@ def main() -> None:
             metavar='PATH',
             help='Explicit Windows home under /mnt/<drive>/... (repeatable; hooks require this on each run)',
         )
+    return parser
+
+
+def main() -> None:
+    parser = _parser()
     args = parser.parse_args()
     if args.command == 'doctor':
         # Before settings() and Store(): both can write (restore recovery, migration).
         from .doctor import main as doctor
 
-        sys.exit(doctor(args.json))
+        sys.exit(doctor(args.json, preflight=args.preflight))
     os.umask(0o077)
+    if args.command == 'backup':
+        from .backup_verify import main as verify_backup
+
+        sys.exit(verify_backup(args.file, args.json))
     if args.command in ('init', 'install-hooks'):
         try:
             if args.command == 'init':
-                initialize(args.windows_home)
+                if args.rescan:
+                    rescan(args.windows_home)
+                else:
+                    initialize(args.windows_home)
             else:
                 install_hooks(args.windows_home)
         except ValueError as exc:

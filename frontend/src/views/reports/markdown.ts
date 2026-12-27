@@ -1,4 +1,5 @@
 import {
+  beforeReset,
   compact,
   fmt,
   formatHours,
@@ -43,7 +44,7 @@ export function weeklyToMarkdown(r: WeeklyReport): string {
     lines.push('## 한도 활용', '| 한도 창 | 0% 유지 | 소진 | 초기화 직전 잔여 |', '|---|---:|---:|---:|');
     for (const q of r.quota_use) {
       lines.push(
-        `| ${quotaLabel(q)} | ${formatHours(q.zero_hours)} | ${q.exhausted ?? 0}회${q.streak && q.streak >= 2 ? ` (${q.streak}주 연속)` : ''} | ${percent(q.before_reset)} |`
+        `| ${quotaLabel(q)} | ${formatHours(q.zero_hours)} | ${q.exhausted ?? 0}회${q.streak && q.streak >= 2 ? ` (${q.streak}주 연속)` : ''} | ${beforeReset(q.before_reset)} |`
       );
     }
     lines.push('');
@@ -72,7 +73,7 @@ export function monthlyToMarkdown(m: MonthlyReport): string {
     lines.push('## 월간 한도 활용', '| 한도 창 | 0% 유지 | 소진 | 초기화 직전 잔여 |', '|---|---:|---:|---:|');
     for (const q of m.quota_use) {
       lines.push(
-        `| ${quotaLabel(q)} | ${formatHours(q.zero_hours)} | ${q.exhausted ?? 0}회 | ${percent(q.before_reset)} |`
+        `| ${quotaLabel(q)} | ${formatHours(q.zero_hours)} | ${q.exhausted ?? 0}회 | ${beforeReset(q.before_reset)} |`
       );
     }
     lines.push('');

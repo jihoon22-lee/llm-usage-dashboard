@@ -147,6 +147,15 @@ def account_poll(store, path, state_key, source, auth_hint, read, record, interv
             store.source(c, source, 'error', detail, checked)
             store.save_state(
                 c,
+                'source_retry:' + source,
+                dict(
+                    checked=checked,
+                    kind='auth' if blocked else 'limited' if code == 429 else 'network',
+                    retry_at=None if blocked else checked + delay,
+                ),
+            )
+            store.save_state(
+                c,
                 state_key,
                 dict(next_attempt=checked + delay, failures=failures, auth_blocked=blocked, credential_mtime=signature),
             )

@@ -17,19 +17,19 @@
   --border-strong: #d4d4d8;
   --text: #09090b;
   --text-secondary: #52525b;
-  --muted: #71717a;
+  --muted: #5c5c66;
 
   /* Semantic status */
-  --ok: #10b981;
+  --ok: #006746;
   --ok-soft: rgba(16, 185, 129, 0.12);
-  --mid: #f59e0b;
+  --mid: #894200;
   --mid-soft: rgba(245, 158, 11, 0.14);
-  --low: #ef4444;
+  --low: #b91c1c;
   --low-soft: rgba(239, 68, 68, 0.12);
 
   /* Accent (default: emerald) */
-  --accent: #059669;
-  --accent-strong: #047857;
+  --accent: #04704f;
+  --accent-strong: #065f46;
   --accent-soft: rgba(16, 185, 129, 0.12);
   --accent-fg: #ffffff;
 
@@ -69,7 +69,7 @@
   --border-strong: #3f3f46;
   --text: #fafafa;
   --text-secondary: #a1a1aa;
-  --muted: #71717a;
+  --muted: #a1a1aa;
 
   --ok: #34d399;
   --ok-soft: rgba(52, 211, 153, 0.14);
@@ -78,8 +78,8 @@
   --low: #f87171;
   --low-soft: rgba(248, 113, 113, 0.14);
 
-  --accent: #10b981;
-  --accent-strong: #34d399;
+  --accent: #34d399;
+  --accent-strong: #6ee7b7;
   --accent-soft: rgba(16, 185, 129, 0.16);
   --accent-fg: #042f2e;
 
@@ -92,8 +92,8 @@
 }
 
 :root[data-accent="blue"] {
-  --accent: #2563eb;
-  --accent-strong: #1d4ed8;
+  --accent: #1d4ed8;
+  --accent-strong: #1e40af;
   --accent-soft: rgba(59, 130, 246, 0.13);
   --accent-fg: #ffffff;
   --cal-1: #dbeafe;
@@ -103,10 +103,10 @@
   --cal-5: #1d4ed8;
 }
 :root[data-theme="dark"][data-accent="blue"] {
-  --accent: #3b82f6;
-  --accent-strong: #60a5fa;
+  --accent: #74b1ff;
+  --accent-strong: #93c5fd;
   --accent-soft: rgba(59, 130, 246, 0.18);
-  --accent-fg: #ffffff;
+  --accent-fg: #10101b;
   --cal-1: #172554;
   --cal-2: #1e3a8a;
   --cal-3: #1d4ed8;
@@ -115,8 +115,8 @@
 }
 
 :root[data-accent="violet"] {
-  --accent: #7c3aed;
-  --accent-strong: #6d28d9;
+  --accent: #6d28d9;
+  --accent-strong: #5b21b6;
   --accent-soft: rgba(139, 92, 246, 0.13);
   --accent-fg: #ffffff;
   --cal-1: #ede9fe;
@@ -126,10 +126,10 @@
   --cal-5: #5b21b6;
 }
 :root[data-theme="dark"][data-accent="violet"] {
-  --accent: #8b5cf6;
-  --accent-strong: #a78bfa;
+  --accent: #b99afd;
+  --accent-strong: #c4b5fd;
   --accent-soft: rgba(139, 92, 246, 0.18);
-  --accent-fg: #ffffff;
+  --accent-fg: #10101b;
   --cal-1: #2e1065;
   --cal-2: #4c1d95;
   --cal-3: #6d28d9;
@@ -138,8 +138,8 @@
 }
 
 :root[data-accent="amber"] {
-  --accent: #d97706;
-  --accent-strong: #b45309;
+  --accent: #904609;
+  --accent-strong: #78350f;
   --accent-soft: rgba(245, 158, 11, 0.14);
   --accent-fg: #ffffff;
   --cal-1: #fef3c7;
@@ -277,7 +277,7 @@ html, body {
   .badge-accent { background: var(--accent-soft); color: var(--accent); }
 }
 
-.input:focus, .select:focus, .btn:focus-visible, button:focus-visible, a:focus-visible {
+.input:focus, .select:focus, .btn:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -339,6 +339,23 @@ html, body {
 
 /* Sticky first column for wide tables on mobile */
 @media (max-width: 767px) {
+  header .btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  main .btn, dialog.app-dialog .btn, main .select, main .input,
+  dialog.app-dialog .select, dialog.app-dialog .input, button[data-period], button[role="tab"] {
+    min-height: 36px;
+  }
+  main summary, dialog.app-dialog summary {
+    line-height: 1.5;
+    padding-block: 8px;
+  }
+  button[data-period] { padding-inline: 7px; }
+  .app-dialog .btn, .app-dialog .input, .app-dialog .select { max-width: 100%; }
+  .app-dialog .btn { white-space: normal; height: auto; }
+  :is(button, a, input, select, textarea, summary) { scroll-margin-block: 96px 72px; }
+
   .table-sticky th:first-child,
   .table-sticky td:first-child {
     position: sticky;

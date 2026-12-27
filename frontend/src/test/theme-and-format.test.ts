@@ -117,7 +117,10 @@ describe('format utilities comprehensive coverage', () => {
     expect(compact(2_500_000)).toBe('2.5M');
     expect(compact(1_200_000_000)).toBe('1.2B');
     expect(usd(null)).toBe('—');
-    expect(usd(0.004)).toBe('$0');
+    expect(usd(0)).toBe('$0');
+    expect(usd(0.004)).toBe('<$0.01');
+    expect(usd(0.00999)).toBe('<$0.01');
+    expect(usd(0.01)).toBe('$0.01');
     expect(usd(0.05)).toBe('$0.05');
     expect(usd(12.345)).toBe('$12.35');
     expect(percent(null)).toBe('—');

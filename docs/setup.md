@@ -9,9 +9,11 @@
 
 ### 처음 설치하기
 
-서비스를 실행할 일반 사용자로 [빠른 시작의 설치 명령](../README.md#빠른-시작)을 실행하세요. Windows 기록도 읽으려면 **처음 `init`을 실행할 때** [Windows 홈](#windows와-상태줄)을 지정하세요.
+서비스를 실행할 일반 사용자로 [빠른 시작의 설치 명령](../README.md#빠른-시작)을 실행하세요. Windows 기록도 읽으려면 `init` 또는 `init --rescan`을 실행할 때 [Windows 홈](#windows와-상태줄)을 지정하세요.
 
 태그로 복제한 뒤 업데이트용 로컬 `main`을 만듭니다. Git 기반 서비스 설치와 업데이트에는 전체 저장소가 필요합니다. Release의 wheel과 소스 배포본은 CLI와 웹 런타임용입니다.
+
+의존성을 준비한 뒤 `.venv/bin/llm-usage doctor --preflight`를 실행하세요. 설정 파일이 없어도 Python·uv·Node.js·설치 도구, systemd, 홈과 현재 경로, 여유 공간, 로컬 8766, Tailscale 로그인과 Serve 9444 충돌을 읽기 전용으로 점검합니다. `--json`으로 같은 항목을 확인할 수 있습니다. 기존 서비스가 있으면 8766 바인딩 검사는 생략합니다. HTTPS 사용 승인이나 관리 권한까지 확인해 주지는 않습니다.
 
 `init`은 설정을 만들고 `collect --once`는 로컬 기록과 로그인된 계정의 한도를 조회합니다.
 설치기는 관리자 권한으로 systemd와 Serve를 설정합니다. 화면 빌드와 서비스 실행은 지정한 일반 사용자 권한으로 진행합니다. `--owner`를 생략하면 일반 사용자인 `SUDO_USER`를 사용합니다. root에서 직접 실행할 때는 소유자를 명시하세요.
@@ -30,6 +32,16 @@ curl --fail http://127.0.0.1:8766/healthz
 
 다음 설정은 필요한 도구에만 적용하세요.
 
+### 수집원 다시 찾기
+
+도구를 나중에 설치했다면 서비스 소유자로 `.venv/bin/llm-usage init --rescan`을 실행하세요. 기존 홈에서 Codex 기록·보관함, Claude Code 프로젝트, OpenCode·Devin의 로컬 DB를 다시 찾습니다. 기록 파일이 없는 도구는 한 번 사용한 뒤 다시 실행하세요. 기존에 등록한 원본과 사용자 설정을 유지하고, 같은 실제 경로를 중복 등록하지 않습니다. 설정에 없던 Windows 홈은 직접 선택해야 합니다.
+
+```bash
+.venv/bin/llm-usage init --rescan --windows-home /mnt/c/Users/Example
+```
+
+새 항목이 추가되면 수집기를 재시작한 뒤 **진단**에서 로컬 기록을 확인합니다. 이 명령은 상태줄과 훅을 설치하거나 계정 인증 정보를 바꾸지 않습니다.
+
 ## Windows와 상태줄
 
 Windows 홈은 자동 탐색하지 않습니다. 선택한 프로필의 WSL 절대 경로를 명시하며 여러 홈은 인수를 반복합니다.
@@ -41,7 +53,7 @@ Windows 홈은 자동 탐색하지 않습니다. 선택한 프로필의 WSL 절�
 ```
 
 다른 드라이브도 `wslpath`로 변환 가능해야 합니다. Windows 상태줄은 Windows의 `python` 명령이 필요합니다.
-기존 config가 있으면 init은 덮어쓰지 않습니다. 수집할 homes·sources·status_inboxes를 직접 검토해 변경하거나 원본 설정을 비공개 백업하고 새로 초기화합니다.
+기존 config가 있으면 기본 init은 덮어쓰지 않습니다. 새 경로는 [수집원 다시 찾기](#수집원-다시-찾기)로 추가하고, 경로를 제거할 때는 원본 설정을 비공개 백업한 뒤 homes·sources·status_inboxes를 검토하세요.
 Windows 상태줄 쓰기는 init의 선택과 별도로 매 실행 명시해야 합니다. Linux 홈은 기본 연결 대상입니다.
 상태줄은 기존 stdin/stdout/종료값을 유지하는 래퍼이며 기존 `.claude/settings.json`, `.gemini/antigravity-cli/settings.json`을 같은 위치의 `settings.json.llm-usage-backup-*`로 백업합니다.
 원복은 도구 종료 후 올바른 백업의 statusLine을 복구합니다. 이후 다른 설정 변경이 있었다면 파일 전체를 덮어쓰지 마세요.
