@@ -103,6 +103,47 @@ describe('API client', () => {
     await clearStatisticsCache();
   });
 
+  it('renders fresh results without waiting for disk and writes each path in response order', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const copies: number[] = [];
+    const put = vi.fn(async (_path: string, response: Response) => {
+      const { data } = await response.json();
+      if (data.tokens === 1) await gate;
+      copies.push(data.tokens);
+    });
+    const cache = { keys: async () => [], put };
+    let tokens = 0;
+    vi.stubGlobal('caches', { open: async () => cache, delete: async () => true });
+    vi.stubGlobal('fetch', () => json(200, { tokens: ++tokens }));
+    const { api } = await freshClient();
+    try {
+      await expect(api('/api/overview')).resolves.toEqual({ tokens: 1 });
+      await expect(api('/api/overview')).resolves.toEqual({ tokens: 2 });
+      await expect(api('/api/limits?summary=1')).resolves.toEqual({ tokens: 3 });
+      await vi.waitFor(() => expect(copies).toEqual([3]));
+      expect(put).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(copies).toEqual([3, 1, 2]));
+  });
+
+  it('does not save a request that was still fetching when statistics were cleared', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const cache = { keys: async () => [], put: vi.fn() };
+    vi.stubGlobal('caches', { open: async () => cache, delete: async () => true });
+    vi.stubGlobal('fetch', async () => { await gate; return json(200, { tokens: 12 }); });
+    const { api, clearStatisticsCache } = await freshClient();
+    const request = api('/api/overview');
+    await clearStatisticsCache();
+    release();
+    await expect(request).resolves.toEqual({ tokens: 12 });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(cache.put).not.toHaveBeenCalled();
+  });
+
   it('clearing storage during a network response prevents repopulation from a pending cache open', async () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
