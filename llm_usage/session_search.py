@@ -129,7 +129,8 @@ def page(store: Store, options: Any, pricing: Any, project_aliases: Any) -> dict
         ranks, extras = _candidates(store, c, (start, end), scope, aliases, pricing, options, sort)
         ids = [sid for sid, (_, found) in ranks.items() if found]
         sign = 1 if direction == 'asc' else -1
-        ids.sort(key=lambda sid: (ranks[sid][0] is None, sign * (ranks[sid][0] or 0), sid))
+        # The local preview and full-history search both sort unknown costs below a real zero.
+        ids.sort(key=lambda sid: (sign * (-1 if ranks[sid][0] is None else ranks[sid][0]), sid))
         offset = (index - 1) * PAGE_SIZE
         rows = _page_rows(store, c, start, end, scope, aliases, pricing, ids[offset : offset + PAGE_SIZE], extras)
         return dict(

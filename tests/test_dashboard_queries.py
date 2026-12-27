@@ -182,6 +182,18 @@ class UsageDetailTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 search(**bad)
 
+    def test_session_cost_sort_distinguishes_free_and_unpriced(self):
+        with self.store.connect() as c:
+            self.event(c, 'one', -1, session='free', model='free')
+            self.event(c, 'two', -2, session='unpriced', model='unknown')
+            self.event(c, 'three', -3, session='paid')
+        pricing = {**PRICES, 'free': dict(input=0, output=0)}
+        options = dict(start='2026-12-12T00:00:00+09:00', end_exclusive='2026-12-13T00:00:00+09:00', sort='cost')
+        for direction, order in [('asc', ['unpriced', 'free', 'paid']), ('desc', ['paid', 'free', 'unpriced'])]:
+            data = session_search.page(self.store, {**options, 'dir': direction}, pricing, {})
+            self.assertEqual([item['session'] for item in data['items']], order)
+            self.assertEqual(data['items'][1]['cost'], 0)
+
     def test_subscription_history_missing_prices_and_observation_gaps(self):
         with self.store.connect() as c:
             self.event(c, 'old', -DAY * 10)
