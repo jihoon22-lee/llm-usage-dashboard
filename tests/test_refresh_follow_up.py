@@ -36,6 +36,128 @@ class RefreshFollowUpTest(unittest.TestCase):
         ack = self.post('/api/refresh', body).get_json()
         return _run_limits_pass(self.store, {}, {}, once, True, ack['request_id'], ack['requested'], targets, targets)
 
+    def test_writer_busy_keeps_a_single_request_until_the_collector_restarts(self):
+        from llm_usage import collect, refresh
+        from llm_usage.store import Store
+
+        with self.store.write_transaction() as lock:
+            self.store.save_state(lock, 'collector', dict(status='collecting'))
+            ack = self.post('/api/refresh', {'targets': ['local']})
+            self.assertEqual(ack.status_code, 202)
+            self.assertEqual(ack.json, self.post('/api/refresh', {'targets': ['local']}).json)
+            self.assertEqual(self.status()['request_id'], 1)
+            self.assertEqual(self.status()['completed_id'], 0)
+            self.assertEqual(self.get('/api/diagnostics/system').json['refresh']['pending_targets'], ['local'])
+            refresh.deliver_pending(self.store)
+            self.assertIsNone(self.store.state(lock, 'refresh_request_id'))
+        queued = refresh._inbox(self.store)
+        self.assertEqual(queued.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn('example.com', queued.read_text())
+        again = Store(self.store.path)
+        timers = dict.fromkeys(('local', 'limits', 'accounts', 'beat', 'prune'), float('inf'))
+        with (
+            patch('llm_usage.collect.collect_status'),
+            patch('llm_usage.collect._run_local_pass', return_value=123) as local,
+            patch('llm_usage.collect._run_limits_pass') as limits,
+        ):
+            collect._collector_tick(again, {}, {}, False, timers)
+            self.assertFalse(queued.exists())
+            self.assertEqual(self.status()['completed_id'], ack.json['request_id'])
+            timers['local'] = float('inf')
+            collect._collector_tick(again, {}, {}, False, timers)
+            local.assert_called_once()
+            limits.assert_not_called()
+
+    def test_overlapping_targets_survive_a_slow_older_request_and_repeated_delivery(self):
+        from llm_usage import refresh
+
+        old = self.post('/api/refresh', {'targets': ['local']}).json
+        with self.store.write_transaction() as c:
+            newer = self.post('/api/refresh', {'targets': ['codex']}).json
+            self.assertEqual(newer['targets'], ['local', 'codex'])
+            self.assertEqual(newer['request_id'], old['request_id'] + 1)
+            complete_refresh(self.store, c, old['request_id'], old['requested'], ['local'])
+        self.assertEqual(self.status()['completed_id'], old['request_id'])
+        with patch('llm_usage.refresh._retire'):
+            refresh.deliver_pending(self.store)
+        self.assertTrue(refresh._inbox(self.store).exists())
+        with self.store.write_transaction() as c:
+            self.assertEqual(self.store.state(c, 'refresh_targets'), newer['targets'])
+            complete_refresh(self.store, c, newer['request_id'], newer['requested'], newer['targets'])
+        refresh.deliver_pending(self.store)
+        self.assertEqual(self.status()['completed_id'], newer['request_id'])
+        with self.store.connect() as c:
+            self.assertIsNone(self.store.state(c, 'refresh_targets'))
+        self.assertFalse(refresh._inbox(self.store).exists())
+
+    def test_pending_targets_coalesce_under_competing_writers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from llm_usage import refresh
+
+        with self.store.write_transaction(), ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(refresh.enqueue, self.store, [name]) for name in ('local', 'codex')]
+            ids = [result.result(10).request_id for result in futures]
+            self.assertEqual(sorted(ids), [1, 2])
+            self.assertEqual(
+                set(self.get('/api/diagnostics/system').json['refresh']['pending_targets']), {'local', 'codex'}
+            )
+            all_targets = self.post('/api/refresh').json
+            self.assertEqual(all_targets['targets'], ['all'])
+            self.assertEqual(all_targets, self.post('/api/refresh', {'targets': ['devin']}).json)
+        self.assertEqual(all_targets, self.post('/api/refresh').json)
+        self.assertFalse(refresh._inbox(self.store).exists())
+        with self.store.connect() as c:
+            self.assertEqual(self.store.state(c, 'refresh_request_id'), all_targets['request_id'])
+
+    def test_failed_persistence_is_never_acknowledged(self):
+        from llm_usage import refresh
+
+        with (
+            self.store.write_transaction(),
+            patch('llm_usage.refresh.atomic_json', side_effect=OSError('private data')),
+        ):
+            refused = self.post('/api/refresh')
+            self.assertEqual(refused.status_code, 503)
+            self.assertNotIn('private', refused.get_data(as_text=True))
+            self.assertIn('저장하지 못', refused.json['error'])
+            self.assertEqual(self.status()['request_id'], 0)
+        self.assertFalse(refresh._inbox(self.store).exists())
+
+    def test_unreadable_pending_request_keeps_status_readable_and_prevents_overwrite(self):
+        from llm_usage import refresh
+
+        with self.store.write_transaction():
+            accepted = self.post('/api/refresh', {'targets': ['local']}).json
+        path = refresh._inbox(self.store)
+        read = Path.read_text
+
+        def broken(p, *a, **kw):
+            if p == path:
+                raise PermissionError('hidden path')
+            return read(p, *a, **kw)
+
+        with patch.object(Path, 'read_text', broken):
+            self.assertEqual(self.get('/api/collection').status_code, 200)
+            self.assertEqual(self.post('/api/refresh').status_code, 503)
+        refresh.deliver_pending(self.store)
+        self.assertEqual(self.status()['request_id'], accepted['request_id'])
+
+    def test_malformed_or_replaced_queue_cannot_trigger_a_full_poll(self):
+        import json
+        from llm_usage import refresh
+
+        with self.store.write_transaction():
+            self.assertEqual(self.post('/api/refresh', {'targets': ['codex']}).status_code, 202)
+        path = refresh._inbox(self.store)
+        prior = json.loads(path.read_text())
+        for change in ({'targets': ['unrecognized']}, {'targets': []}, {'database': [-1, -1]}, {'requested': -1}):
+            path.write_text(json.dumps({**prior, **change}))
+            refresh.deliver_pending(self.store)
+            self.assertEqual(self.status()['request_id'], 0)
+        path.write_text('{')
+        refresh.deliver_pending(self.store)
+        self.assertEqual(self.status()['request_id'], 0)
+
     def test_fast_ack_is_visible_with_pending_follow_up_in_both_views(self):
         with self.store.connect() as c:
             self.store.source(c, 'unrelated', 'error', checked=1)

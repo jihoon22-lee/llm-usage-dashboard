@@ -855,6 +855,9 @@ def _collector_tick(
     once: bool,
     timers: dict[str, float],
 ) -> None:
+    from .refresh import deliver_pending
+
+    deliver_pending(store)
     collect_status(store, current_settings)
     if time.time() - timers['accounts'] >= 5:
         from .claude_attribution import refresh as attribute_accounts
