@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { WeekHourHeatmap } from '../../components/charts/HeatmapCharts';
 import { CacheTrendChart } from '../../components/charts/TrendCharts';
 import { compact, fmt, percent, serviceFull, settlementPrice, usd } from '../../lib/format';
-import type { ReportsResponse, UsageResponse } from '../../lib/types';
+import type { ReportsResponse, DashboardUsage } from '../../lib/types';
 import type { UsageQueryState } from './types';
+import { ChangeCauses } from './ChangeCauses';
 import { UsageSimulatorCard } from './UsageSimulatorCard';
 
 export function UsageEfficiencyTab({
@@ -11,11 +12,13 @@ export function UsageEfficiencyTab({
   reports,
   query,
   initialSubMonth,
+  onScope,
 }: {
-  usage: UsageResponse;
+  usage: DashboardUsage;
   reports: ReportsResponse | null;
   query: UsageQueryState;
   initialSubMonth?: string | undefined;
+  onScope?: (scope: string) => void;
 }) {
   const [subMonth, setSubMonth] = useState<string>(initialSubMonth || 'current');
 
@@ -44,40 +47,7 @@ export function UsageEfficiencyTab({
           <CacheTrendChart series={usage.insights?.cache?.series || []} />
         </section>
 
-        <section className="card p-4 space-y-3">
-          <h2 className="text-[14px] font-semibold">전기 대비 증감 기여 모델</h2>
-          {(usage.insights?.comparison?.contributions || []).length === 0 ? (
-            <p className="text-[12px] text-[var(--muted)]">
-              {usage.insights?.comparison?.reason || '비교할 전기 기록이 충분하지 않습니다.'}
-            </p>
-          ) : (
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>모델</th>
-                    <th className="num">전기</th>
-                    <th className="num">당기</th>
-                    <th className="num">증감</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(usage.insights?.comparison?.contributions || []).slice(0, 8).map((c, idx) => (
-                    <tr key={`${c.route}-${c.model}-${idx}`}>
-                      <td className="font-medium">{c.model}</td>
-                      <td className="num text-[var(--muted)]">{compact(c.previous)}</td>
-                      <td className="num">{compact(c.current)}</td>
-                      <td className={`num font-medium ${c.delta > 0 ? 'text-[var(--low)]' : 'text-[var(--ok)]'}`}>
-                        {c.delta > 0 ? '+' : ''}
-                        {compact(c.delta)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+        <ChangeCauses comparison={usage.insights?.comparison} onScope={onScope} />
       </div>
 
       {query.period !== '1h' && (
@@ -193,9 +163,7 @@ export function UsageEfficiencyTab({
               const subs = selectedMonth.subscriptions || [];
               const totalPrice = settlementPrice(subs);
               const pricedSubs = subs.filter((s) => s.value != null);
-              const totalValue = pricedSubs.length
-                ? pricedSubs.reduce((acc, s) => acc + (s.value || 0), 0)
-                : null;
+              const totalValue = pricedSubs.length ? pricedSubs.reduce((acc, s) => acc + (s.value || 0), 0) : null;
               const totalRatio =
                 totalValue != null && totalPrice != null && totalPrice > 0 ? totalValue / totalPrice : null;
               return (

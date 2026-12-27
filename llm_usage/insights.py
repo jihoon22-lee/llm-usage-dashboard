@@ -2,18 +2,21 @@
 
 from typing import Any
 
+from collections import Counter
 from datetime import datetime
 from itertools import pairwise
 
 from .api_types import UsageEvidence, UnpricedRecords
-from .store import KST, TOKENS
+from .store import KST
 
 
 TOTAL_SQL = 'uncached_input+cached_input+output+cache_creation'
 
 
 def token_total(values: Any) -> Any:
-    return values.get('total_tokens', sum(values.get(key, 0) for key in TOKENS if key != 'reasoning'))
+    if 'total_tokens' in values:
+        return values['total_tokens']
+    return sum(values.get(k, 0) for k in ('uncached_input', 'cached_input', 'output', 'cache_creation'))
 
 
 def _cache_denominator(values: Any) -> int:
@@ -51,7 +54,7 @@ def usage_evidence(totals: Any, rows: Any, pricing: Any) -> UsageEvidence:
     )
 
 
-def usage_insights(c: Any, totals: Any, rows: Any, buckets: Any) -> dict[str, Any]:
+def usage_quality(c: Any, totals: Any, rows: Any) -> dict[str, Any]:
     quality = dict(
         c.execute('''SELECT COUNT(*) AS sessions,
       COALESCE(SUM(resets>0),0) AS reset_sessions,COALESCE(SUM(partial),0) AS partial_sessions,
@@ -69,6 +72,10 @@ def usage_insights(c: Any, totals: Any, rows: Any, buckets: Any) -> dict[str, An
         '세션 진단은 전체 Codex 이력, 해석 실패·마지막 성공은 기능 적용 후 확인한 기록, 모델 미확인 비중은 선택 기간 기준입니다.'
     )
 
+    return quality
+
+
+def usage_insights(totals: Any, rows: Any, buckets: Any) -> dict[str, Any]:
     cache = dict(
         rate=cache_rate(totals),
         rows=[
@@ -80,7 +87,7 @@ def usage_insights(c: Any, totals: Any, rows: Any, buckets: Any) -> dict[str, An
         ],
     )
 
-    return dict(quality=quality, cache=cache)
+    return dict(cache=cache)
 
 
 def usage_comparison(
@@ -93,7 +100,9 @@ def usage_comparison(
     scope_sql: str,
     scope_args: Any,
     table: str,
+    aliases: Any = None,
 ) -> dict[str, Any]:
+    from .aliases import resolve_project
     from .db.schema import time_segments
 
     comparison: dict[str, Any] = dict(status='unavailable', reason='전체 기간에는 이전 비교 기간을 정의하지 않습니다.')
@@ -102,21 +111,36 @@ def usage_comparison(
         previous_start = a - (b - a)
         previous_end = previous_start + (effective_end - a)
 
-        def grouped(start: Any, end: Any) -> dict[Any, Any]:
-            result = {}
+        def grouped(start: datetime, end: datetime) -> tuple[Counter, Counter, Counter, float | None]:
+            models: Counter = Counter()
+            projects: Counter = Counter()
+            agents: Counter = Counter()
+            cached = inputs = 0
             for source, lo, hi in time_segments(start.timestamp(), end.timestamp(), table):
                 for r in c.execute(
-                    f'SELECT provider,route,model,SUM({TOTAL_SQL}) AS tokens FROM {source} WHERE ts>=? AND ts<?'
+                    f"""SELECT provider,route,model,project,agent_kind,SUM({TOTAL_SQL}) AS tokens,
+                        SUM(cached_input) AS cached,SUM(uncached_input+cached_input+cache_creation) AS inputs
+                        FROM {source} WHERE ts>=? AND ts<?"""
                     + scope_sql
-                    + ' GROUP BY provider,route,model',
+                    + ' GROUP BY provider,route,model,project,agent_kind',
                     (lo, hi, *scope_args),
                 ):
-                    key = (r['provider'], r['route'], r['model'])
-                    result[key] = result.get(key, 0) + r['tokens']
-            return result
+                    models[r['provider'], r['route'], r['model']] += r['tokens']
+                    projects[resolve_project(r['project'], aliases)] += r['tokens']
+                    agents[r['agent_kind'] or '미분류'] += r['tokens']
+                    cached += r['cached']
+                    inputs += r['inputs']
+            return models, projects, agents, 100 * cached / inputs if inputs else None
 
-        current = grouped(a, effective_end)
-        previous = grouped(previous_start, previous_end)
+        def changes(current: Counter, previous: Counter) -> list[dict[str, Any]]:
+            rows = [
+                dict(label=key, current=current[key], previous=previous[key], delta=current[key] - previous[key])
+                for key in current.keys() | previous.keys()
+            ]
+            return sorted(rows, key=lambda row: (-abs(row['delta']), row['label']))[:8]
+
+        current, projects, agents, rate = grouped(a, effective_end)
+        previous, prev_projects, prev_agents, prev_rate = grouped(previous_start, previous_end)
         curr = sum(current.values())
         prev = sum(previous.values())
         enough = first is not None and first <= previous_start.timestamp()
@@ -146,6 +170,10 @@ def usage_comparison(
             delta=curr - prev,
             percent=(curr - prev) / prev * 100 if enough and prev else None,
             contributions=contributions,
+            projects=changes(projects, prev_projects),
+            agents=changes(agents, prev_agents),
+            cache_rate=rate,
+            previous_cache_rate=prev_rate,
             elapsed_seconds=(effective_end - a).total_seconds(),
         )
     elif period != 'all':

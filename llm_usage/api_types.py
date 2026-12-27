@@ -9,6 +9,9 @@ class SourceRow(TypedDict):
     status: str
     detail: str
     last_success: NotRequired[float | None]
+    record_route: NotRequired[str]
+    failure_kind: NotRequired[str]
+    retry_at: NotRequired[float | None]
     stale: NotRequired[bool]
 
 
@@ -86,7 +89,16 @@ class LimitsResponse(TypedDict):
     unused_hours: int
 
 
+class RecordHealth(TypedDict):
+    status: str
+    last_success: float | None
+    checked: float | None
+    verification: str
+    verified_at: float | None
+
+
 class OverviewPeriod(TypedDict):
+    unpriced_tokens: NotRequired[int | None]
     start: str
     end_exclusive: str
     tokens: int
@@ -98,6 +110,7 @@ class OverviewPeriod(TypedDict):
 
 
 class OverviewResponse(TypedDict):
+    records: NotRequired[RecordHealth]
     generated: float
     collected_at: float | None
     today: OverviewPeriod
@@ -188,6 +201,7 @@ class UsageShared(TypedDict):
 
 
 class UsageCoreResponse(UsageShared):
+    records: NotRequired[RecordHealth]
     evidence: UsageEvidence
     first_record: float | None
     scope_options: dict[str, list[str]]
@@ -230,6 +244,42 @@ class UsageInsightsResponse(UsageShared, UsageDetails):
 
 class UsageResponse(UsageCoreResponse, UsageDetails):
     pass
+
+
+class UsageProjectsResponse(UsageCoreResponse):
+    sessions: list[dict[str, Any]]
+    sessions_total: int
+    sessionless_requests: int
+    projects: list[dict[str, Any]]
+
+
+class UsageEfficiencyResponse(UsageCoreResponse):
+    insights: dict[str, Any]
+
+
+class UtilizationRow(TypedDict):
+    route: str
+    label: str | None
+    active_days: int | None
+    recorded_tokens: int
+    supplemental_tokens: int
+    period_cost: float | None
+    unpriced_tokens: int
+    history_before: bool
+    period_fee: float | None
+    ratio: float | None
+    models: list[dict[str, Any]]
+    projects: list[dict[str, Any]]
+    windows: list[dict[str, Any]]
+
+
+class UtilizationResponse(TypedDict):
+    days: int
+    start: float
+    end_exclusive: float
+    quota_from: float
+    collected_at: float | None
+    rows: list[UtilizationRow]
 
 
 class ReportsResponse(TypedDict):
@@ -371,6 +421,15 @@ class UsageCalendarResponse(TypedDict):
     granularity: str
     scope: str | None
     calendar: list[dict[str, Any]]
+    collected_at: float | None
+
+
+class SessionPage(TypedDict):
+    items: list[dict[str, Any]]
+    matched: int
+    total: int
+    page: int
+    page_size: int
     collected_at: float | None
 
 

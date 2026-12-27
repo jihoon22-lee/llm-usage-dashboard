@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header, type ViewId } from './components/Header';
-import { useDashboardData } from './hooks/useDashboardData';
+import { AREAS, type Area, useDashboardData } from './hooks/useDashboardData';
 import { useTheme } from './hooks/useTheme';
 import { defaultUsageQuery, useUrlState } from './hooks/useUrlState';
 import { getOfflineSince } from './lib/api';
@@ -72,7 +72,7 @@ function ViewFallback() {
 export function App() {
   const { view, setView, usageSubTab, setUsageSubTab, query, setQuery } = useUrlState();
   const { themeMode, accent, resolvedTheme, toggleTheme, setTheme } = useTheme();
-  const { state, loadCurrentView, handleManualRefresh, syncRefreshSeconds } = useDashboardData(view, query);
+  const { state, loadCurrentView, handleManualRefresh, syncRefreshSeconds } = useDashboardData(view, query, usageSubTab);
   const [efficiencyMonth, setEfficiencyMonth] = useState<string>('current');
   const [overlays, setOverlays] = useState<OverlayState>(INITIAL_OVERLAYS);
 
@@ -128,8 +128,10 @@ export function App() {
     view === 'reports' || (view === 'usage' && usageSubTab === 'efficiency') ? reports : null,
     view === 'reports' ? reportCalendar : null
   );
-  const collectedAt = currentStats?.collected_at ?? overview?.collected_at ?? null;
+  const collectedAt = view === 'overview' && overview ? overview.collected_at : currentStats?.collected_at ?? null;
   const allSources = currentStats?.sources ?? EMPTY_SOURCES;
+  const failedAreas = Object.keys(state.failures) as Area[];
+  const retained = { overview, limits, reports, calendar: reportCalendar, provider: providerStatus };
   const problems = sourceProblems(allSources);
 
   const expiringCount = useMemo(() => {
@@ -176,6 +178,17 @@ export function App() {
           </div>
         )}
 
+        {failedAreas.length > 0 && (
+          <div role="alert" className="card mb-3 space-y-2 p-3 text-[13px]">
+            <p className="break-words text-[var(--low)]">{[...new Set(Object.values(state.failures))].join(' · ')}</p>
+            {failedAreas.map(area => (
+              <div key={area} className="flex flex-wrap items-center justify-between gap-2">
+                <span>{AREAS[area]} 조회 실패{retained[area] ? ' · 마지막으로 받은 결과를 표시합니다.' : ''}</span>
+                <button type="button" className="btn" onClick={() => void loadCurrentView(area)}>{AREAS[area]} 다시 조회</button>
+              </div>
+            ))}
+          </div>
+        )}
         <ErrorBoundary
           label={VIEW_LABELS[view]}
           resetKey={`${view}:${loads}`}
@@ -184,6 +197,19 @@ export function App() {
           {view === 'overview' && (
             <OverviewView
               overview={overview}
+              failed={Boolean(state.failures.overview)}
+              onDiagnostics={() => setView('status')}
+              onPeriod={period => {
+                const base = defaultUsageQuery();
+                if (period === 'week' && overview) {
+                  setQuery({ ...base, period: 'custom', granularity: 'day', start: overview.week.start.slice(0, 10),
+                    end: new Date(Date.parse(overview.week.end_exclusive) - 1).toISOString().slice(0, 10) });
+                } else {
+                  setQuery({ ...base, period, granularity: period === 'today' ? 'hour' : 'day' });
+                }
+                setUsageSubTab('trend');
+                setView('usage');
+              }}
               limits={limits}
               onOpenQuota={() => setView('quota')}
               onOpenUsageScope={(scope) => {
@@ -205,7 +231,7 @@ export function App() {
             />
           )}
 
-          {view === 'quota' && (
+          {view === 'quota' && (!state.failures.limits || limits) && (
             <Suspense fallback={<ViewFallback />}>
               <QuotaView limits={limits} providerStatus={providerStatus} onReload={() => void loadCurrentView()} />
             </Suspense>
@@ -236,7 +262,12 @@ export function App() {
 
           {view === 'reports' && (
             <Suspense fallback={<ViewFallback />}>
-              <ReportsView reports={reports} calendar={reportCalendar?.calendar || []} />
+              <ReportsView
+                reports={reports} calendar={reportCalendar?.calendar ?? null}
+                reportsFailed={Boolean(state.failures.reports)}
+                calendarFailed={Boolean(state.failures.calendar)}
+                refreshKey={loads}
+              />
             </Suspense>
           )}
 

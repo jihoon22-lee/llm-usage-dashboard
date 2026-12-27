@@ -20,7 +20,7 @@ A self-hosted dashboard for AI coding quotas, credits, and token usage. Korean U
 - **구독 한도** — 다음 초기화까지 남은 시간과 계정별 잔여량을 확인합니다.
 - **사용량 분석** — 토큰 사용량이 늘어난 날을 골라 모델, 프로젝트, 세션별로 살펴봅니다. [데이터 근거 확인](docs/usage.md#데이터-근거-확인)에서 차트와 총계가 다른 이유, 비용에서 빠진 토큰과 마지막 원본 대조 상태를 확인합니다.
 - **비용 비교** — 같은 사용량을 공개 API 단가로 환산해 월 구독료와 비교합니다.
-- **리포트** — 한 주의 사용 내역과 월별 결산을 Markdown으로 복사합니다.
+- **리포트** — 최근 7·30·90일의 구독별 사용일과 한도 소진을 확인하고, 주간 내역과 월별 결산을 Markdown으로 복사합니다.
 - **알림** — 브라우저에서 만료 임박 알림을 받거나 외부 채널로 일일 요약을 받습니다.
 
 ## 지원 도구
@@ -43,10 +43,11 @@ systemd가 동작하는 Linux 또는 WSL에 Git, Python 3.11 이상, uv 0.12.23,
 개인 계정으로 Tailscale에 로그인하고 HTTPS와 Serve를 활성화합니다.
 
 ```bash
-git clone --branch v0.16.12 https://github.com/jihoon22-lee/llm-usage-dashboard.git
+git clone --branch v0.17.0 https://github.com/jihoon22-lee/llm-usage-dashboard.git
 cd llm-usage-dashboard
 git switch -c main
 uv sync --locked --no-dev
+.venv/bin/llm-usage doctor --preflight
 .venv/bin/llm-usage init
 .venv/bin/llm-usage collect --once
 sudo ./install.sh --owner "$USER"
@@ -54,12 +55,14 @@ sudo ./install.sh --owner "$USER"
 
 설치기가 출력한 HTTPS 주소를 같은 Tailscale 네트워크에서 여세요.
 **진단**에서 수집기의 마지막 실행 시각과 도구별 수집 상태를 확인할 수 있습니다.
+나중에 설치한 도구는 [수집원 다시 찾기](docs/setup.md#수집원-다시-찾기)로 추가하세요. 최신 백업은 [시험 복원](docs/operations.md#백업복구)으로 점검할 수 있습니다.
 
 설치 경로와 홈에는 영문자, 숫자, 밑줄, 마침표, 슬래시, 하이픈만 사용하세요.
 Windows 기록을 읽거나 상태줄을 연결하려면 [설치 안내](docs/setup.md)를 따르세요.
 
 ## 알아두세요
 
+- 개요에서 첫 수집을 기다리는 동안과 일부 기록이 누락된 동안에는 수집 안내를 확인하세요. **개요 편집**과 **저장한 조건**은 브라우저별로 관리합니다.
 - 환산액은 실제 청구액과 다릅니다. 구독 차감률에서 토큰 수를 추정하지 않습니다.
 - 이번 달에 종료한 구독을 정산에 포함하려면 [구독 설정](docs/usage.md#구독-종료)에서 월 구독료를 남겨 두세요. 비운 금액은 자동으로 복구되지 않습니다.
 - 원본이 삭제된 과거 기록은 그대로 보관합니다. 새로 수집할 기록이나 확인할 수 없는 이력이 있으면 [원본 대조](docs/collection-reconciliation.md#원본-대조와-과거-재처리)는 부분 확인으로 표시합니다.

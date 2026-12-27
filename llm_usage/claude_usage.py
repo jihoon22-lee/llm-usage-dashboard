@@ -155,9 +155,9 @@ def detail_status(store, c, key, values):
 
 def summary(store, c):
     bad = c.execute("SELECT COUNT(*) FROM import_errors WHERE source='claude-details'").fetchone()[0]
-    conflict = c.execute("SELECT COALESCE(SUM(cache_ttl_conflict),0) FROM events WHERE route='claude-code'").fetchone()[
-        0
-    ]
+    conflict = c.execute(
+        f"SELECT COALESCE(SUM(cache_ttl_conflict),0) FROM {store.table} WHERE route='claude-code'"
+    ).fetchone()[0]
     if bad or conflict:
         store.source_changed(
             c,

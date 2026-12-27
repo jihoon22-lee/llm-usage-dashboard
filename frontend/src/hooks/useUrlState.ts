@@ -3,6 +3,8 @@ import type { ViewId } from '../components/Header';
 import { kstToday } from '../lib/format';
 import type { UsageQueryState, UsageSubTab } from '../views/usage/types';
 
+import { readChoice } from '../lib/preferences';
+
 const LEGACY_VIEWS: Record<string, ViewId> = {
   plan: 'quota',
   analysis: 'usage',
@@ -12,17 +14,23 @@ const LEGACY_VIEWS: Record<string, ViewId> = {
 
 const VALID_PERIODS = new Set(['1h', 'today', '7d', '30d', 'all', 'custom']);
 const VALID_GRANS = new Set(['hour', 'day', 'week', 'month']);
-const VALID_GROUPS = new Set(['provider', 'route', 'model', 'project', 'account', 'effort']);
+const VALID_GROUPS = new Set(['provider', 'route', 'model', 'project', 'account', 'effort', 'agent']);
 const VALID_COMPARES = new Set(['', 'previous', 'week', 'month']);
 const VALID_SUBTABS = new Set<UsageSubTab>(['trend', 'projects', 'efficiency', 'codex']);
 
+export const PERIOD_KEY = 'llmDefaultPeriod';
+export function validPeriod(value: unknown): string {
+  return typeof value === 'string' && VALID_PERIODS.has(value) && value !== 'custom' ? value : '7d';
+}
+
 export function defaultUsageQuery(): UsageQueryState {
   const today = kstToday();
+  const period = readChoice(PERIOD_KEY, validPeriod, '7d');
   return {
-    period: '7d',
+    period,
     start: today,
     end: today,
-    granularity: 'day',
+    granularity: period === '1h' || period === 'today' ? 'hour' : period === 'all' ? 'week' : 'day',
     group: 'provider',
     scope: '',
     compare: '',
@@ -45,11 +53,10 @@ function readViewFromUrl(): ViewId {
   return 'overview';
 }
 
-function readQueryFromUrl(): UsageQueryState {
-  const params = new URLSearchParams(window.location.search);
+export function readUsageQuery(params: URLSearchParams): UsageQueryState {
   const base = defaultUsageQuery();
   const period = params.get('period') || base.period;
-  const granularity = params.get('granularity') || base.granularity;
+  const granularity = params.get('granularity') || (params.has('period') ? 'day' : base.granularity);
   const group = params.get('group') || base.group;
   const compare = params.get('compare') || '';
   const start = params.get('start') || base.start;
@@ -75,13 +82,13 @@ function readSubTabFromUrl(): UsageSubTab {
 export function useUrlState() {
   const [view, setView] = useState<ViewId>(() => readViewFromUrl());
   const [usageSubTab, setUsageSubTab] = useState<UsageSubTab>(() => readSubTabFromUrl());
-  const [query, setQuery] = useState<UsageQueryState>(() => readQueryFromUrl());
+  const [query, setQuery] = useState<UsageQueryState>(() => readUsageQuery(new URLSearchParams(window.location.search)));
 
   useEffect(() => {
     const params = new URLSearchParams();
     if (view !== 'overview') params.set('view', view);
     if (view === 'usage') {
-      if (query.period !== '7d') params.set('period', query.period);
+      if (query.period !== '7d' || defaultUsageQuery().period !== '7d') params.set('period', query.period);
       if (query.period === 'custom') {
         params.set('start', query.start);
         params.set('end', query.end);

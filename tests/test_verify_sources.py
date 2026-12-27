@@ -174,6 +174,30 @@ class OriginalSourceTests(unittest.TestCase):
         self.assertEqual(result['opencode']['missing_events'], 1)
         self.assertTrue(failed(result))
 
+    def test_batch_keeps_neighbors_and_retries_only_the_rolled_back_file(self):
+        from llm_usage.collect import collect_local
+
+        paths = [self.codex / (name + '.jsonl') for name in ('first', 'middle', 'last')]
+        for path in paths:
+            path.write_text(json.dumps(meta(path.stem)) + '\n')
+
+        def interrupt(store, path, route, *, connection):
+            collect_file(store, path, route, connection=connection)
+            if path == paths[1]:
+                raise OSError('lost file')
+
+        with patch('llm_usage.collect.collect_file', side_effect=interrupt):
+            collect_local(self.store, self.cfg, include_derived=False)
+        with self.store.connect() as c:
+            self.assertEqual([bool(self.store.state(c, 'file:' + str(p))) for p in paths], [True, False, True])
+            self.assertEqual(self.store.error_count(c, 'file:' + str(paths[1])), 1)
+        with patch('llm_usage.collect.collect_file', wraps=collect_file) as replay:
+            collect_local(self.store, self.cfg, include_derived=False)
+            self.assertEqual([call.args[1] for call in replay.call_args_list], [paths[1]])
+        with self.store.connect() as c:
+            self.assertTrue(self.store.state(c, 'file:' + str(paths[1])))
+            self.assertEqual(self.store.error_count(c, 'file:' + str(paths[1])), 0)
+
     def test_parser_replay_reports_committed_progress_without_claiming_completion(self):
         from llm_usage.collect import collect_local
 
@@ -183,8 +207,9 @@ class OriginalSourceTests(unittest.TestCase):
         with self.store.connect() as c:
             self.store.save_state(c, 'collector', dict(status='collecting', started=1, checked=1))
 
-        def ingest(store, record, route):
-            result = collect_file(store, record, route)
+        def ingest(store, record, route, *, connection):
+            self.assertTrue(connection.in_transaction)
+            result = collect_file(store, record, route, connection=connection)
             clock[0] = 6
             return result
 
