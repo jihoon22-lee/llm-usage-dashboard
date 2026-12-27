@@ -233,9 +233,11 @@ class EventsMixin:
                 c.execute('DELETE FROM session_daily')
                 c.execute(self.SESSION_ROLLUP_INSERT)
 
-    def rollup_matches(self) -> bool:
+    def rollup_matches(self, *, disk_scratch: bool = False) -> bool:
         """True when usage_hourly (and session_daily when active) equals a fresh aggregation of events."""
         with self.connect() as c:
+            if disk_scratch:
+                c.execute('PRAGMA temp_store=FILE')
             c.execute('BEGIN')
             diff = c.execute(
                 f'WITH fresh AS MATERIALIZED ({self.ROLLUP_SELECT}) '

@@ -394,9 +394,9 @@ def exit_code(checks: Any) -> Any:
     return max((EXIT_CODES[c['status']] for c in checks), default=0)
 
 
-def render(path: Any, checks: Any) -> Any:
+def render(path: Any, checks: Any, *, preflight: bool = False) -> Any:
     lines = [
-        f'LLM Usage 점검 · DB {path if path else "알 수 없음"}',
+        'LLM Usage 설치 전 점검' if preflight else f'LLM Usage 점검 · DB {path if path else "알 수 없음"}',
         *(f'[{LABELS[c["status"]]}] {c["title"]}: {c["message"]}' for c in checks),
     ]
     counts = {s: sum(c['status'] == s for c in checks) for s in (PROBLEM, WARNING, UNKNOWN)}
@@ -406,8 +406,15 @@ def render(path: Any, checks: Any) -> Any:
     return '\n'.join(lines)
 
 
-def main(as_json: bool = False, now: Any = None, show: Any = systemctl_show, out: Any = print) -> Any:
-    path, checks = run_checks(now=now, show=show)
+def main(
+    as_json: bool = False, now: Any = None, show: Any = systemctl_show, out: Any = print, *, preflight: bool = False
+) -> Any:
+    if preflight:
+        from .preflight import run
+
+        path, checks = None, run()
+    else:
+        path, checks = run_checks(now=now, show=show)
     code = exit_code(checks)
     if as_json:
         out(
@@ -424,5 +431,5 @@ def main(as_json: bool = False, now: Any = None, show: Any = systemctl_show, out
             )
         )
     else:
-        out(render(path, checks))
+        out(render(path, checks, preflight=preflight))
     return code
