@@ -50,6 +50,21 @@ describe('SettingsModal — SubscriptionsTab deep interactions', () => {
     expect(screen.getByRole('heading', { name: /월 구독료/ })).toBeInTheDocument();
   }
 
+  it('does not discard an edited price while saving project aliases', async () => {
+    await renderSubscriptions();
+    const price = screen.getAllByPlaceholderText('USD/월')[0];
+    fireEvent.change(price, { target: { value: '250' } });
+    const alias = screen.getByPlaceholderText('통합 프로젝트명');
+    fireEvent.change(alias, { target: { value: 'new' } });
+    fireEvent.click(screen.getByRole('button', { name: '별칭 저장' }));
+    await screen.findByText('프로젝트 별칭을 저장했습니다.');
+    expect(price).toHaveValue(250);
+    expect(screen.getByText('저장하지 않은 변경사항이 있습니다.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '구독 · 계정 설정 저장' }));
+    await screen.findByText('구독 · 계정 이름 설정을 저장했습니다.');
+    expect(screen.queryByText('저장하지 않은 변경사항이 있습니다.')).toBeNull();
+  });
+
   it('edits monthly subscription price input and submits updated value', async () => {
     await renderSubscriptions();
     const priceInputs = screen.getAllByPlaceholderText('USD/월');
@@ -322,7 +337,11 @@ describe('SettingsModal — PricingTab & NotifyTab & GeneralTab deep interaction
     fireEvent.change(numInputs[1], { target: { value: '25' } });
     fireEvent.click(screen.getByRole('button', { name: /저장/ }));
     await waitFor(() => {
-      expect(apiMod.api).toHaveBeenCalledWith('/api/config/refresh', { refresh_seconds: 120 });
+      expect(apiMod.api).toHaveBeenCalledWith('/api/config/general', {
+        refresh_seconds: 120, thresholds: expect.objectContaining({ low_percent: 25 }),
+        value_alert_usd: makeConfig().value_alert_usd ?? null,
+      });
+      expect(vi.mocked(apiMod.api).mock.calls.filter(([path]) => path.startsWith('/api/config/'))).toHaveLength(1);
     });
   });
 

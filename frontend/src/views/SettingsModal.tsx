@@ -43,11 +43,37 @@ export function SettingsModal({
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [edited, setEdited] = useState<string[]>([]);
+  const dirty = edited.length > 0;
+  const markEdited = (element: HTMLElement) => {
+    if (element.closest('[data-no-edit]')) return;
+    const group = element.closest<HTMLElement>('[data-edit-group]')?.dataset.editGroup || tab;
+    setEdited((groups) => (groups.includes(group) ? groups : [...groups, group]));
+  };
+  const canLeave = () => {
+    if (busy || (dirty && !window.confirm('저장하지 않은 변경사항을 버리시겠습니까?'))) return false;
+    setEdited([]);
+    return true;
+  };
+  const close = () => {
+    if (canLeave()) onClose();
+  };
+
+  useEffect(() => {
+    if (!open || (!busy && !dirty)) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [open, busy, dirty]);
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     if (open) {
+      setEdited([]);
       if (initialTab) setTab(initialTab);
       if (!dialog.open) dialog.showModal();
       setMsg('');
@@ -72,16 +98,25 @@ export function SettingsModal({
     return () => controller.abort();
   }, [open, loadAttempt]);
 
-  const runAction = async (fn: () => Promise<void>, okText: string) => {
+  const runAction = async (fn: () => Promise<void>, okText: string, group: string = tab) => {
     setBusy(true);
     setMsg('');
     setErr('');
     try {
       await fn();
-      const latest = await api<ConfigResponse>('/api/config');
-      setCfg(latest);
-      setMsg(okText);
+      if (group === 'test') {
+        setMsg(okText);
+        return;
+      }
       onSaved();
+      try {
+        const latest = await api<ConfigResponse>('/api/config');
+        setCfg(latest);
+      } catch {
+        setErr('설정은 저장했지만 새 값을 불러오지 못했습니다. 다시 열어 확인하세요.');
+      }
+      setEdited((groups) => groups.filter((key) => key !== group));
+      setMsg(okText);
     } catch (e) {
       setErr(String((e as Error)?.message || e));
     } finally {
@@ -90,10 +125,18 @@ export function SettingsModal({
   };
 
   return (
-    <dialog ref={ref} onCancel={onClose} id="settings-dialog" className="app-dialog">
+    <dialog
+      ref={ref}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      id="settings-dialog"
+      className="app-dialog"
+    >
       <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
         <h2 className="text-[15px] font-semibold">대시보드 설정</h2>
-        <button type="button" onClick={onClose} className="btn btn-ghost h-8 w-8 p-0" aria-label="닫기">
+        <button type="button" disabled={busy} onClick={close} className="btn btn-ghost h-8 w-8 p-0" aria-label="닫기">
           <X className="h-4 w-4" />
         </button>
       </div>
@@ -103,7 +146,10 @@ export function SettingsModal({
           <button
             key={t.id}
             type="button"
+            disabled={busy}
+            aria-pressed={tab === t.id}
             onClick={() => {
+              if (tab === t.id || !canLeave()) return;
               setTab(t.id);
               setMsg('');
               if (cfg) setErr('');
@@ -120,8 +166,21 @@ export function SettingsModal({
       </div>
 
       <div className="max-h-[68vh] overflow-y-auto p-5 space-y-5">
-        {msg && <div className="rounded-lg bg-[var(--ok-soft)] px-3 py-2 text-[12px] text-[var(--ok)]">{msg}</div>}
-        {err && <div className="rounded-lg bg-[var(--low-soft)] px-3 py-2 text-[12px] text-[var(--low)]">{err}</div>}
+        {dirty && (
+          <p role="status" className="text-[12px] text-[var(--mid)]">
+            저장하지 않은 변경사항이 있습니다.
+          </p>
+        )}
+        {msg && (
+          <div role="status" className="rounded-lg bg-[var(--ok-soft)] px-3 py-2 text-[12px] text-[var(--ok)]">
+            {msg}
+          </div>
+        )}
+        {err && (
+          <div role="alert" className="rounded-lg bg-[var(--low-soft)] px-3 py-2 text-[12px] text-[var(--low)]">
+            {err}
+          </div>
+        )}
 
         {!cfg &&
           (err ? (
@@ -132,22 +191,36 @@ export function SettingsModal({
             <p role="status">설정을 불러오는 중입니다.</p>
           ))}
 
-        {cfg && tab === 'general' && (
-          <GeneralTab
-            cfg={cfg}
-            busy={busy}
-            runAction={runAction}
-            themeMode={themeMode}
-            accent={accent}
-            onChangeTheme={onChangeTheme}
-          />
-        )}
-        {cfg && tab === 'subscriptions' && <SubscriptionsTab cfg={cfg} busy={busy} runAction={runAction} />}
-        {cfg && tab === 'pricing' && <PricingTab cfg={cfg} busy={busy} runAction={runAction} />}
-        {cfg && tab === 'notify' && <NotifyTab cfg={cfg} busy={busy} runAction={runAction} />}
-        {cfg && tab === 'backup' && (
-          <BackupTab busy={busy} setBusy={setBusy} setMsg={setMsg} setErr={setErr} runAction={runAction} />
-        )}
+        <fieldset
+          disabled={busy}
+          className="min-w-0"
+          onChangeCapture={(e) => markEdited(e.target as HTMLElement)}
+          onClickCapture={(e) => {
+            const target = e.target as HTMLElement;
+            if (target.closest('[data-edit-action]')) markEdited(target);
+          }}
+        >
+          {cfg && tab === 'general' && (
+            <GeneralTab
+              cfg={cfg}
+              busy={busy}
+              runAction={runAction}
+              themeMode={themeMode}
+              accent={accent}
+              onChangeTheme={onChangeTheme}
+            />
+          )}
+          {cfg && tab === 'subscriptions' && (
+            <SubscriptionsTab edited={edited} cfg={cfg} busy={busy} runAction={runAction} />
+          )}
+          {cfg && tab === 'pricing' && <PricingTab cfg={cfg} busy={busy} runAction={runAction} />}
+          {cfg && tab === 'notify' && (
+            <NotifyTab edited={edited.includes('notify')} cfg={cfg} busy={busy} runAction={runAction} />
+          )}
+          {cfg && tab === 'backup' && (
+            <BackupTab busy={busy} setBusy={setBusy} setMsg={setMsg} setErr={setErr} runAction={runAction} />
+          )}
+        </fieldset>
       </div>
     </dialog>
   );
