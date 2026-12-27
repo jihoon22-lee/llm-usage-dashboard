@@ -78,6 +78,87 @@ class OverviewTests(unittest.TestCase):
     def build(self, **kw):
         return overview.build(self.store, NOW, pricing=PRICING, **kw)
 
+    def test_reader_keeps_one_snapshot_while_collection_commits_between_cards(self):
+        before = self.build(subscriptions={'codex': 20})
+        normal = self.store.usage
+        calls = []
+
+        def collect_between_cards(**kwargs):
+            result = normal(**kwargs)
+            calls.append(kwargs['period'])
+            if len(calls) == 1:
+                with self.store.connect() as writer:
+                    self.store.event(
+                        writer, 'new', NOW - 1, 'OpenAI', 'codex', 'gpt-test', {'output': 777}, project='new'
+                    )
+                    self.store.save_state(writer, 'last_local', NOW)
+            return result
+
+        with patch.object(self.store, 'usage', side_effect=collect_between_cards):
+            during = self.build(subscriptions={'codex': 20})
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(during, before)
+        after = self.build(subscriptions={'codex': 20})
+        self.assertEqual(after['collected_at'], NOW)
+        for name in ('today', 'week', 'recent'):
+            self.assertEqual(after[name]['tokens'], before[name]['tokens'] + 777)
+        self.assertNotEqual(after['current_month'], before['current_month'])
+
+    def test_only_read_relevant_cloud_scopes_and_keep_baselines_on_month_boundary(self):
+        from llm_usage import reconciliation
+
+        now = stamp('2026-12-31T03:00:00Z')
+        day = 86400
+        with self.store.connect() as c:
+            for scope, offset, tokens in (
+                ('old', -70, 11),
+                ('cross', -60, 40),
+                ('cross', -2, 80),
+                ('cross', -1, 135),
+                ('month', -30, 25),
+            ):
+                reconciliation.snapshot(
+                    self.store,
+                    c,
+                    source='claude-cloud',
+                    scope_id=scope,
+                    route='claude-code',
+                    provider='Anthropic',
+                    model='claude-x',
+                    project='sync',
+                    start=now - 90 * day if scope != 'month' else now - 30 * day - 3600,
+                    end=now + offset * day,
+                    tokens=tokens,
+                    session=scope,
+                )
+
+        def build():
+            return overview.build(self.store, now=now, pricing=PRICING, subscriptions={'claude-code': 20})
+
+        with (
+            reconciliation.held(),
+            patch.object(reconciliation, '_linked_batch', wraps=reconciliation._linked_batch) as linked,
+        ):
+            view = build()
+            self.assertEqual(set(linked.call_args.args[1]), {'cross', 'month'})
+            all_entries = self.store.usage(period='all', now=now, scope='route:claude-code')
+        self.assertEqual(all_entries['reconciliation']['supplemental_tokens'], 171)
+        for period, item in [('today', 'today'), ('30d', 'recent')]:
+            actual = self.store.usage(period=period, now=now, pricing=PRICING, sections='core')
+            self.assertEqual(view[item]['tokens'], token_total(actual['totals']))
+        self.assertEqual(view['recent']['tokens'], 55)
+        self.assertEqual(view['current_month']['subscriptions'][0]['tokens'], 80)
+        self.assertEqual(view, build())
+
+    def test_repeated_overview_reads_only_live_status_and_the_two_elapsed_comparisons(self):
+        with (
+            patch.object(self.store, 'connect', wraps=self.store.connect) as conn,
+            patch.object(self.store, '_prior', wraps=self.store._prior) as prior,
+        ):
+            self.build(subscriptions={'codex': 20})
+            self.assertEqual(conn.call_count, 1)
+            self.assertEqual(prior.call_count, 2)
+
     def test_overview_and_reports_skip_unused_dashboard_queries_without_hiding_unavailable_sources(self):
         from llm_usage.reports import this_week
 

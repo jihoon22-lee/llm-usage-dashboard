@@ -158,6 +158,18 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
             c.close()
 
     @contextmanager
+    def read_snapshot(self, connection: sqlite3.Connection | None = None) -> Iterator[sqlite3.Connection]:
+        """Nested queries may share their caller's read transaction and page cache."""
+        if connection is not None:
+            if not connection.in_transaction:
+                raise ValueError('expected an active read transaction')
+            yield connection
+            return
+        with self.connect() as c:
+            c.execute('BEGIN')
+            yield c
+
+    @contextmanager
     def write_transaction(self, timeout: float = 15) -> Iterator[sqlite3.Connection]:
         """Open a connection and immediately acquire SQLite's RESERVED write lock to avoid TOCTOU races."""
         with self.connect(timeout=timeout) as c:

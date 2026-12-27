@@ -606,12 +606,12 @@ def this_week(store: Any, now: Any, pricing: Any = None) -> dict[str, Any]:
     )
 
 
-def recent(store: Any, limit: Any = KEEP) -> Any:
-    with store.connect() as c:
+def recent(store: Any, limit: Any = KEEP, *, connection: Any = None) -> Any:
+    with store.read_snapshot(connection) as c:
         return [
             store.state(c, r[0])
             for r in c.execute(
-                "SELECT key FROM state WHERE key LIKE 'report:%' ORDER BY key DESC LIMIT ?", (limit,)
+                "SELECT key FROM state WHERE key GLOB 'report:*' ORDER BY key DESC LIMIT ?", (limit,)
             ).fetchall()
         ]
 

@@ -39,6 +39,7 @@ class UsageMixin:
         _prior_cache: Any
 
         def connect(self) -> Any: ...
+        def read_snapshot(self, connection: Any = None) -> Any: ...
         def state(self, c: Any, key: Any, default: Any = None) -> Any: ...
         def save_state(self, c: Any, key: Any, value: Any) -> Any: ...
         def data_version(self, c: Any) -> Any: ...
@@ -424,6 +425,8 @@ class UsageMixin:
         *,
         include_extras: bool = True,
         include_live: bool = True,
+        include_prior: bool = True,
+        connection: Any = None,
     ) -> Any:
         from ..aliases import safe_aliases
         from ..antigravity_accounts import describe as describe_antigravity
@@ -445,8 +448,7 @@ class UsageMixin:
         sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
         count = 'COALESCE(SUM(requests),0) AS requests'
         if sections == 'calendar':
-            with held(), self.connect() as c:
-                c.execute('BEGIN')
+            with held(), self.read_snapshot(connection) as c:
                 lifetime = self._lifetime(c, sums, scope_sql, scope_args)
                 collected_at = self.state(c, 'last_local')
                 calendar, _, _, _ = self._period_free(c, lifetime, midnight, pricing, sums, scope_sql, scope_args)
@@ -495,8 +497,7 @@ class UsageMixin:
             aliases=aliases,
             summary=not include_extras and sections == 'core',
         )
-        with held(), self.connect() as c:
-            c.execute('BEGIN')
+        with held(), self.read_snapshot(connection) as c:
             lifetime = self._lifetime(c, sums, scope_sql, scope_args)
             collected_at = self.state(c, 'last_local')
             key = self._usage_cache_key(c, opts, lifetime, midnight, cutoff)
@@ -509,7 +510,7 @@ class UsageMixin:
             # time-weighted subscriptions follow the clock even on a cache hit.
             prior = (
                 self._prior(c, body, period, compare, now, pricing, scope_sql, scope_args, sums, count)
-                if sections != 'insights'
+                if include_prior and sections != 'insights'
                 else None
             )
             body = {**body, 'prior': prior if period != 'all' else None}
@@ -806,6 +807,19 @@ class UsageMixin:
     ) -> list[Any]:
         from ..pricing import estimate, rate_for
 
+        if not pricing:
+            from ..insights import TOTAL_SQL
+
+            return [
+                dict(row)
+                for row in c.execute(
+                    "SELECT CAST(strftime('%w',ts,'unixepoch','+9 hours') AS INTEGER) AS dow,"
+                    "CAST(strftime('%H',ts,'unixepoch','+9 hours') AS INTEGER) AS hour,"
+                    f"SUM({TOTAL_SQL}) AS tokens,{rcount},NULL AS cost FROM {R} "
+                    f"WHERE ts>=? AND ts<? {scope_sql} GROUP BY dow,hour ORDER BY dow,hour",
+                    (a.timestamp(), b.timestamp(), *scope_args),
+                )
+            ]
         cells = {}
         for r in c.execute(
             "SELECT CAST(strftime('%w',ts,'unixepoch','+9 hours') AS INTEGER) AS dow,"
@@ -1357,7 +1371,7 @@ class UsageMixin:
         R, rcount = ('events', count) if period == '1h' else (self.table, self.rcount)
         total, rows = self._query_total_and_rows(c, R, rcount, sums, a, b, scope_sql, scope_args)
         heatmap = (
-            self._query_heatmap(c, R, rcount, sums, a, b, scope_sql, scope_args, pricing)
+            self._query_heatmap(c, R, rcount, sums, a, b, scope_sql, scope_args, None if opts['summary'] else pricing)
             if sections != 'insights' and (not opts['summary'] or period == '30d')
             else []
         )

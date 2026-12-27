@@ -71,7 +71,9 @@ def _period(usage: Any, now: Any) -> dict[str, Any]:
     )
 
 
-def _projects(store: Any, start: Any, end: Any, pricing: Any = None, project_aliases: Any = None) -> tuple[Any, Any]:
+def _projects(
+    store: Any, start: Any, end: Any, pricing: Any = None, project_aliases: Any = None, *, connection: Any = None
+) -> tuple[Any, Any]:
     """Tokens and estimated cost per project in [start, end). Tokens are counted as the usage
     tab counts a `project:` scope: the records plus the server totals wholly inside the range.
     The cost covers the records only (a server total has no token types to price) and is None
@@ -80,8 +82,7 @@ def _projects(store: Any, start: Any, end: Any, pricing: Any = None, project_ali
     from .store_ops import recorded_projects
 
     aliases = safe_aliases(project_aliases)
-    with store.connect() as c:
-        c.execute('BEGIN')
+    with store.read_snapshot(connection) as c:
         recorded = recorded_projects(store, c, start, end, pricing, aliases)
         totals = {k: v[0] for k, v in recorded.items()}
         costs = {k: v[1] for k, v in recorded.items() if v[1] is not None}
@@ -170,11 +171,11 @@ def _recent(usage: Any, now: Any) -> tuple[Any, Any]:
     ), per_day
 
 
-def _month(store: Any) -> dict[str, Any] | None:
+def _month(store: Any, *, connection: Any = None) -> dict[str, Any] | None:
     """The last settled month's list-price value against what its subscriptions cost."""
     from .monthly import recent
 
-    months = recent(store, 1)
+    months = recent(store, 1, connection=connection)
     if not months:
         return None
     month = months[0]
@@ -213,6 +214,7 @@ def current_month_summary(
     ended: Any = None,
     names: Any = None,
     price_history: Any = None,
+    connection: Any = None,
 ) -> dict[str, Any] | None:
     """Observed subscription value for the running KST calendar month (no forecast)."""
     from .monthly import active_prices, month_start, shift
@@ -244,6 +246,8 @@ def current_month_summary(
         origins=False,
         include_extras=False,
         include_live=False,
+        include_prior=False,
+        connection=connection,
     )
     subs = []
     for s in usage.get('subscriptions') or []:
@@ -426,8 +430,13 @@ def build(
         include_extras=False,
         project_aliases=project_aliases,
     )
-    # One reading of the server totals serves every period below.
-    with held():
+    # The four periods, evidence, source status and settled reports must all
+    # describe the same committed collection, even when a writer finishes midway.
+    # Covers the last 30 days, the whole current month (up to 31 days)
+    # and both prior periods used on the today/week cards.
+    since = min(midnight.replace(day=1), midnight - timedelta(days=29))
+    with store.read_snapshot() as connection, held(since=since.timestamp()):
+        span['connection'] = connection
         today = store.usage(period='today', granularity='hour', include_live=False, **span)
         week = store.usage(
             period='custom',
@@ -437,9 +446,14 @@ def build(
             include_live=False,
             **span,
         )
-        last30 = store.usage(period='30d', granularity='day', **span)
+        last30 = store.usage(period='30d', granularity='day', include_prior=False, **span)
         projects, project_costs = _projects(
-            store, stamp(last30['start']), stamp(last30['end_exclusive']), pricing, project_aliases=project_aliases
+            store,
+            stamp(last30['start']),
+            stamp(last30['end_exclusive']),
+            pricing,
+            project_aliases=project_aliases,
+            connection=connection,
         )
         current_month = current_month_summary(
             store,
@@ -449,13 +463,14 @@ def build(
             ended=ended,
             names=names,
             price_history=price_history,
+            connection=connection,
         )
+        month = _month(store, connection=connection)
+        report = (reports(store, 1, connection=connection) or [None])[0]
     recent, per_day = _recent(last30, now)
     models, model_routes, model_costs = _models(last30)
     cost_total = (last30.get('cost') or {}).get('period')
     recent['cost'] = cost_total
-    month = _month(store)
-    report = (reports(store, 1) or [None])[0]
     active = {route: price for route, price in (subscriptions or {}).items() if route not in (ended or ())}
     facts = (
         week_facts(report)
