@@ -8,7 +8,7 @@ import math
 import re
 import time
 
-from ..pricing import rounded_cost
+from ..pricing import price_band_sql, rounded_cost
 from ..antigravity_accounts import is_antigravity
 from ..claude_accounts import is_claude
 from .schema import (
@@ -36,6 +36,7 @@ class UsageMixin:
         _origin_cache: Any
         _lifetime_cache: Any
         _options_cache: Any
+        _prior_cache: Any
 
         def connect(self) -> Any: ...
         def state(self, c: Any, key: Any, default: Any = None) -> Any: ...
@@ -662,24 +663,48 @@ class UsageMixin:
                         e['cost'] = (e['cost'] or 0) + estimate(dict(r), rate)
         return result
 
-    def _prior_rows(self, c: Any, lo: Any, hi: Any, scope_sql: Any, scope_args: Any, sums: Any, count: Any) -> Any:
-        """Read whole hours from usage_hourly and only fractional edges from events."""
-        from .schema import time_segments
+    def _prior_segment(
+        self,
+        c: Any,
+        table: str,
+        lo: float,
+        hi: float,
+        scope_sql: str,
+        scope_args: Any,
+        sums: str,
+        count: str,
+        pricing: Any,
+    ) -> dict[str, Any]:
+        """Reuse completed hours only. The moving fractional edge is read from events."""
+        from ..pricing import estimate, rate_for
 
-        for table, seg_lo, seg_hi in time_segments(lo, hi, self.table):
+        def query() -> dict[str, Any]:
+            result: dict[str, Any] = dict(requests=0, cost=None, **dict.fromkeys(METRICS, 0))
             rc = self.rcount if table == 'usage_hourly' else count
-            yield from c.execute(
-                "SELECT model,date(ts,'unixepoch','+9 hours') AS day,"
-                + sums
-                + ','
-                + rc
-                + ' FROM '
-                + table
-                + ' WHERE ts>=? AND ts<?'
-                + scope_sql
-                + ' GROUP BY model,day',
-                (seg_lo, seg_hi, *scope_args),
-            )
+            for row in c.execute(
+                f"""SELECT model,date(ts,'unixepoch','+9 hours') AS day,{sums},{rc}
+                     FROM {table} WHERE ts>=? AND ts<? {scope_sql} GROUP BY model,day""",
+                (lo, hi, *scope_args),
+            ):
+                for metric in (*METRICS, 'requests'):
+                    result[metric] += row[metric]
+                rate = rate_for(row['model'], pricing, row['day']) if pricing else None
+                if rate:
+                    result['cost'] = (result['cost'] or 0) + estimate(dict(row), rate)
+            return result
+
+        if table != 'usage_hourly':
+            return query()
+        key = (
+            self.state(c, 'event_revision'),
+            self.state(c, 'data_version'),
+            lo,
+            hi,
+            scope_sql,
+            tuple(scope_args),
+            json.dumps(pricing, sort_keys=True) if pricing else None,
+        )
+        return self._remember(self._prior_cache, key, query)
 
     def _prior(
         self,
@@ -698,7 +723,7 @@ class UsageMixin:
         elapsed time. Worked out on every request, not cached with the body, so the cut
         follows the clock even when no collection pass changes the cache key."""
         from ..insights import token_total
-        from ..pricing import estimate, rate_for
+        from .schema import time_segments
 
         if period == 'all' and not body['compare']:
             return None
@@ -725,13 +750,12 @@ class UsageMixin:
             **dict.fromkeys(METRICS, 0),
         )
         spent = None
-        for r in self._prior_rows(c, a2.timestamp(), stop.timestamp(), scope_sql, scope_args, sums, count):
-            for k in METRICS:
-                prior[k] += r[k]
-            prior['requests'] += r['requests']
-            rate = rate_for(r['model'], pricing, r['day']) if pricing else None
-            if rate:
-                spent = (spent or 0) + estimate(dict(r), rate)
+        for table, lo, hi in time_segments(a2.timestamp(), stop.timestamp(), self.table):
+            part = self._prior_segment(c, table, lo, hi, scope_sql, scope_args, sums, count, pricing)
+            for metric in (*METRICS, 'requests'):
+                prior[metric] += part[metric]
+            if part['cost'] is not None:
+                spent = (spent or 0) + part['cost']
         if spent is not None:
             prior['cost'] = rounded_cost(spent)
         if (token_total(prior) or token_total(total)) and not (first is not None and first <= a2.timestamp()):
@@ -786,7 +810,7 @@ class UsageMixin:
         for r in c.execute(
             "SELECT CAST(strftime('%w',ts,'unixepoch','+9 hours') AS INTEGER) AS dow,"
             "CAST(strftime('%H',ts,'unixepoch','+9 hours') AS INTEGER) AS hour,"
-            "model,date(ts,'unixepoch','+9 hours') AS day,"
+            f"model,{price_band_sql(c, pricing)} AS day,"
             + sums
             + ','
             + rcount

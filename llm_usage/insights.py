@@ -7,14 +7,16 @@ from datetime import datetime
 from itertools import pairwise
 
 from .api_types import UsageEvidence, UnpricedRecords
-from .store import KST, TOKENS
+from .store import KST
 
 
 TOTAL_SQL = 'uncached_input+cached_input+output+cache_creation'
 
 
 def token_total(values: Any) -> Any:
-    return values.get('total_tokens', sum(values.get(key, 0) for key in TOKENS if key != 'reasoning'))
+    if 'total_tokens' in values:
+        return values['total_tokens']
+    return sum(values.get(k, 0) for k in ('uncached_input', 'cached_input', 'output', 'cache_creation'))
 
 
 def _cache_denominator(values: Any) -> int:

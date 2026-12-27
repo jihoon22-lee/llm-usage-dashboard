@@ -95,6 +95,45 @@ class UsageDetailTests(unittest.TestCase):
         self.assertEqual(sum(r['delta'] for r in comparison['agents']), 16)
         self.assertEqual((comparison['cache_rate'], comparison['previous_cache_rate']), (50, 0))
 
+    def test_project_totals_cache_rates_and_midnight_price_change(self):
+        pricing = {
+            'known': [
+                dict(input=1, output=2, cache_write_1h=4),
+                dict(since='2026-12-12', input=3, output=5, cache_write_1h=6),
+            ]
+        }
+        with self.store.connect() as c:
+            for offset in (-43201, -43200):
+                self.event(
+                    c,
+                    str(offset),
+                    offset,
+                    project='one',
+                    session='s',
+                    values=dict(
+                        uncached_input=1_000_000,
+                        output=1_000_000,
+                        reasoning=200_000,
+                        cache_creation=10_000,
+                        cache_creation_1h=10_000,
+                    ),
+                )
+
+        def read():
+            return self.store.usage('7d', pricing=pricing, now=self.now, project_aliases={'one': 'a'})
+
+        for data in [read(), read()]:
+            self.assertAlmostEqual(data['cost']['period'], 11.10)
+            self.assertAlmostEqual(sum(h['cost'] for h in data['heatmap']), 11.10)
+            self.assertAlmostEqual(data['projects'][0]['cost'], 11.10)
+            self.assertAlmostEqual(data['project_month']['projects']['a']['cost'], 11.10)
+        self.assertEqual(len(self.store._project_cache), 1)
+        pricing['known'][1]['input'] = 7
+        self.assertAlmostEqual(read()['project_month']['projects']['a']['cost'], 15.10)
+        with self.store.connect() as c:
+            self.event(c, 'new', -1, project='one', session='s', values={'output': 1_000_000})
+        self.assertAlmostEqual(read()['project_month']['projects']['a']['cost'], 20.10)
+
     def test_search_includes_sessions_beyond_top_100_and_partial_days(self):
         with self.store.connect() as c:
             for i in range(105):

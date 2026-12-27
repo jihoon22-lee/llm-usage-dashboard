@@ -115,6 +115,8 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
         self._usage_lock = threading.Lock()
         self._lifetime_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
         self._options_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
+        self._project_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
+        self._prior_cache: OrderedDict[Any, dict[str, Any]] = OrderedDict()
         Path(path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         large = defer_heavy and self._db_size() >= self.DEFER_HEAVY_BYTES
         with self.connect(timeout=self.INIT_TIMEOUT) as c:
@@ -147,7 +149,8 @@ class Store(EventsMixin, LimitsMixin, UsageMixin):
         c.execute('PRAGMA recursive_triggers=ON')
         c.execute('PRAGMA temp_store=MEMORY')
         c.execute('PRAGMA cache_size=-32768')
-        c.execute('PRAGMA mmap_size=268435456')
+        # Each concurrent request has its own mapping. Bound resident pages on long histories.
+        c.execute('PRAGMA mmap_size=67108864')
         try:
             with c:
                 yield c

@@ -77,25 +77,14 @@ def _projects(store: Any, start: Any, end: Any, pricing: Any = None, project_ali
     The cost covers the records only (a server total has no token types to price) and is None
     for a project with no priced record. The account residual is no project."""
     from .aliases import resolve_project, safe_aliases
-    from .pricing import estimate, rate_for
+    from .store_ops import recorded_projects
 
     aliases = safe_aliases(project_aliases)
-    totals, costs = {}, {}
     with store.connect() as c:
         c.execute('BEGIN')
-        for r in c.execute(
-            "SELECT COALESCE(project,'미분류') AS name,model,date(ts,'unixepoch','+9 hours') AS day,"
-            'SUM(uncached_input) AS uncached_input,SUM(cached_input) AS cached_input,SUM(output) AS output,'
-            'SUM(cache_creation) AS cache_creation,SUM(cache_creation_5m) AS cache_creation_5m,'
-            'SUM(cache_creation_1h) AS cache_creation_1h FROM ' + store.table + ' WHERE ts>=? AND ts<? GROUP BY 1,2,3',
-            (start, end),
-        ):
-            row = dict(r)
-            name = resolve_project(row['name'], aliases)
-            totals[name] = totals.get(name, 0) + token_total(row)
-            rate = rate_for(row['model'], pricing, row['day']) if pricing else None
-            if rate:
-                costs[name] = costs.get(name, 0.0) + estimate(row, rate)
+        recorded = recorded_projects(store, c, start, end, pricing, aliases)
+        totals = {k: v[0] for k, v in recorded.items()}
+        costs = {k: v[1] for k, v in recorded.items() if v[1] is not None}
         for e in supplements(c)[0]:
             if residual(e) or not (start <= e['start'] and e['end'] <= end):
                 continue

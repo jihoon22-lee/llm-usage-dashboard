@@ -3,9 +3,54 @@
 from typing import Any
 
 from datetime import datetime, timedelta
+import json
 from pathlib import Path
 
-from .pricing import rounded_cost
+from .pricing import price_band_sql, rounded_cost
+
+
+def recorded_projects(
+    store: Any, c: Any, start: float, end: float | None, pricing: Any, aliases: Any
+) -> dict[str, tuple[int, float | None, int]]:
+    """Reusable per-project totals before applying live account supplements."""
+    from .aliases import resolve_project
+    from .insights import token_total
+    from .pricing import estimate, rate_for
+    from .store import METRICS
+
+    def query() -> dict[str, tuple[int, float | None, int]]:
+        sums = ','.join(f'SUM({k}) AS {k}' for k in METRICS)
+        bounds = 'ts>=?' if end is None else 'ts>=? AND ts<?'
+        args = (start,) if end is None else (start, end)
+        result: dict[str, tuple[int, float | None, int]] = {}
+        for row in c.execute(
+            f"""SELECT project,model,{price_band_sql(c, pricing)} AS day,{sums}
+                FROM {store.table} WHERE {bounds} GROUP BY 1,2,3""",
+            args,
+        ):
+            label = resolve_project(row['project'], aliases)
+            used, cost, priced = result.get(label, (0, None, 0))
+            values = dict(row)
+            tokens = token_total(values)
+            rate = rate_for(row['model'], pricing, row['day']) if pricing else None
+            if rate:
+                cost = (cost or 0) + estimate(values, rate)
+                priced += tokens
+            result[label] = (used + tokens, cost, priced)
+        return result
+
+    if not c.in_transaction or c.total_changes:
+        return query()
+    key = (
+        store.table,
+        store.state(c, 'event_revision'),
+        store.state(c, 'data_version'),
+        start,
+        end,
+        json.dumps(pricing, sort_keys=True) if pricing else None,
+        tuple(sorted(aliases.items())),
+    )
+    return store._remember(store._project_cache, key, query)
 
 
 def project_month(store: Any, c: Any, now: Any, pricing: Any = None, project_aliases: Any = None) -> dict[str, Any]:
@@ -14,33 +59,13 @@ def project_month(store: Any, c: Any, now: Any, pricing: Any = None, project_ali
     cost is None when no token of the project has a rate; priced_share tells how
     much of the tokens the cost covers."""
     from .aliases import resolve_project, safe_aliases
-    from .insights import token_total
-    from .pricing import estimate, rate_for
     from .reconciliation import supplements
-    from .store import KST, METRICS
+    from .store import KST
 
     aliases = safe_aliases(project_aliases)
     now = now if isinstance(now, datetime) else datetime.fromtimestamp(now, KST)
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    sums = ','.join(f'COALESCE(SUM({k}),0) AS {k}' for k in METRICS)
-    out = {}
-    for r in c.execute(
-        "SELECT COALESCE(project,'미분류') AS project,model,date(ts,'unixepoch','+9 hours') AS day,"
-        + sums
-        + ' FROM '
-        + store.table
-        + ' WHERE ts>=? GROUP BY 1,2,3',
-        (start.timestamp(),),
-    ):
-        row = dict(r)
-        tokens = token_total(row)
-        label = resolve_project(row['project'], aliases)
-        e = out.setdefault(label, dict(tokens=0, cost=0.0, priced_tokens=0))
-        e['tokens'] += tokens
-        rate = rate_for(row['model'], pricing, row['day']) if pricing else None
-        if rate:
-            e['cost'] += estimate(row, rate)
-            e['priced_tokens'] += tokens
+    recorded = recorded_projects(store, c, start.timestamp(), None, pricing, aliases)
     additions, _ = supplements(c)
     residual = 0
     for r in additions:
@@ -50,12 +75,17 @@ def project_month(store: Any, c: Any, now: Any, pricing: Any = None, project_ali
                 residual += r['tokens']
                 continue
             label = resolve_project(r['project'], aliases)
-            e = out.setdefault(label, dict(tokens=0, cost=0.0, priced_tokens=0))
-            e['tokens'] += r['tokens']
-    for e in out.values():
-        e['cost'] = rounded_cost(e['cost']) if e['priced_tokens'] else None
-        e['priced_share'] = e.pop('priced_tokens') / e['tokens'] * 100 if e['tokens'] else None
-    return dict(month=start.strftime('%Y-%m'), projects=out, residual_tokens=residual)
+            used, cost, priced = recorded.get(label, (0, None, 0))
+            recorded[label] = (used + r['tokens'], cost, priced)
+    projects = {
+        label: dict(
+            tokens=used,
+            cost=rounded_cost(cost) if priced and cost is not None else None,
+            priced_share=priced / used * 100 if used else None,
+        )
+        for label, (used, cost, priced) in recorded.items()
+    }
+    return dict(month=start.strftime('%Y-%m'), projects=projects, residual_tokens=residual)
 
 
 def _apply_project_supplements(
@@ -390,11 +420,12 @@ def sessions_and_projects(cls: Any, c: Any, start: float, end: float, pricing: A
     top = [sessions[key] for key in shortlist]
 
     # Count a session crossing two raw names once under their shared alias.
-    c.create_function('visible_project', 1, lambda raw: resolve_project(raw, aliases), deterministic=True)
+    project_sql = "COALESCE(NULLIF(project,''),'미분류')"
+    if aliases:
+        c.create_function('visible_project', 1, lambda raw: resolve_project(raw, aliases), deterministic=True)
+        project_sql = 'visible_project(project)'
     counts = dict(
-        c.execute(
-            f'SELECT visible_project(project),COUNT(DISTINCT session) FROM {table} WHERE {where} GROUP BY 1', args
-        )
+        c.execute(f'SELECT {project_sql},COUNT(DISTINCT session) FROM {table} WHERE {where} GROUP BY 1', args)
     )
     latest = 'last_ts' if table == 'session_daily' else 'ts'
     sums = ','.join(f'SUM({k}) AS {k}' for k in (*METRICS, 'requests'))
@@ -405,7 +436,7 @@ def sessions_and_projects(cls: Any, c: Any, start: float, end: float, pricing: A
         return rate_for(model, pricing, day) if pricing else None
 
     for row in c.execute(
-        f"""SELECT project,model,date(ts,'unixepoch','+9 hours') AS day,MAX({latest}) AS last_ts,{sums}
+        f"""SELECT project,model,{price_band_sql(c, pricing)} AS day,MAX({latest}) AS last_ts,{sums}
                               FROM {table} WHERE {where} GROUP BY project,model,day ORDER BY project,model,day""",
         args,
     ):

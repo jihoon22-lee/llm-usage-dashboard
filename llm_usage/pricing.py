@@ -6,6 +6,7 @@ override rates in ~/.config/llm-usage/pricing.json or the 'pricing' config map.
 """
 
 from collections.abc import Mapping
+from functools import lru_cache
 import importlib.resources
 import json
 from pathlib import Path
@@ -301,6 +302,24 @@ def edited_rates(entry: PricingEntry, rates: Mapping[str, Any], today: str, remo
         change = {**current, **rates, 'since': today}
         return sorted([e for e in entry if e.get('since') != today] + [change], key=lambda e: e.get('since', ''))
     return {**{k: v for k, v in (entry if isinstance(entry, dict) else {}).items() if k not in remove}, **rates}
+
+
+def price_band_sql(c: Any, pricing: Mapping[str, Any] | None) -> str:
+    """Group additive amounts by effective rate, without a new row for each day.
+
+    A fixed or unpriced model needs only one group. For a dated table use the
+    start date of the matching KST rate. The returned date resolves to that same
+    entry, including before the first listed change.
+    """
+    if not pricing or not any(isinstance(entry, list) for entry in pricing.values()):
+        return "''"
+
+    @lru_cache(maxsize=4096)
+    def since(model: str, day: str) -> str:
+        return (rate_for(model, pricing, day) or {}).get('since', '')
+
+    c.create_function('price_since', 2, since, deterministic=True)
+    return "price_since(model,date(ts,'unixepoch','+9 hours'))"
 
 
 def rounded_cost(value: float, digits: int = 4) -> float:
