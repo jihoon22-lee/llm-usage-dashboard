@@ -61,8 +61,8 @@ system_update.py는 릴리스와 환경 파일이 있는지만 확인하며 릴�
 ```bash
 git fetch origin --tags &&
   git switch main &&
-  git merge --ff-only v0.16.13 &&
-  test "$(git rev-parse HEAD)" = "$(git rev-parse v0.16.13^{commit})" &&
+  git merge --ff-only v0.17.0 &&
+  test "$(git rev-parse HEAD)" = "$(git rev-parse v0.17.0^{commit})" &&
   .venv/bin/python packaging/deploy.py
 ```
 
@@ -86,6 +86,12 @@ rollback은 릴리스 환경에서 이전 릴리스를 그 환경과 함께 다�
 
 브라우저 smoke는 배포 이후 별도 검사이므로 실패가 자동 rollback으로 연결되지 않습니다. 배포 확인에 실패해 이전 릴리스로 복귀할 때는 배포기가 복귀 재시작도 같은 health·heartbeat로 확인하고, 확인되지 않으면 그 사실을 알리고 끝납니다. 그 경우 서비스 상태를 직접 확인해야 합니다.
 공개 CI/릴리스는 운영 자동 배포가 아닙니다. [기여 안내](../CONTRIBUTING.md)의 합성 검사와 실제 사설 인증을 구분합니다.
+
+## 0.17.0 업데이트
+
+0.16.13에서 업데이트할 때 DB 스키마는 v8로 유지됩니다. 첫 실행에서 이벤트 변경을 추적하는 SQLite 트리거를 추가합니다. 기록을 다시 가져오거나 기존 설정을 초기화할 필요가 없습니다. 첫 로컬 수집을 마치면 새 수집 상태가 표시됩니다.
+
+전환 전 [백업 시험 복원](#백업-시험-복원)으로 기존 백업을 확인하세요. 배포 후에는 새 화면을 불러오고 **진단**에서 웹·수집기 상태와 최근 성공 시각을 확인합니다. 새 기록 경로가 필요할 때만 `init --rescan`을 실행하세요.
 
 ## 0.16.13 업데이트
 
