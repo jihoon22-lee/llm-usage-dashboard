@@ -517,6 +517,29 @@ class _ConfigRoutes:
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
+    def set_general(self) -> Any:
+        """Validate all fields before publishing the entire general tab in one local.json update."""
+        body = self.json_object()
+        if set(body) != {'refresh_seconds', 'thresholds', 'value_alert_usd'}:
+            abort(400, description='일반 설정 항목을 모두 입력하세요.')
+        refresh = body['refresh_seconds']
+        if not _int_range(refresh, 30, 3600):
+            abort(400, description='갱신 주기는 30~3600초 범위의 정수여야 합니다.')
+        alert = body['value_alert_usd']
+        if alert is not None and not _number(alert, 0, 1000000):
+            abort(400, description='월 환산 알림은 0~1000000 USD 범위이거나 비워 두세요.')
+        thresholds = _validate_thresholds(body['thresholds'])
+        if thresholds.keys() != body['thresholds'].keys():
+            abort(400, description='지원하지 않는 임계값입니다.')
+        saved = self.persist(
+            lambda current: dict(
+                thresholds={**Store.DEFAULT_THRESHOLDS, **(current.get('thresholds') or {}), **thresholds},
+                refresh_seconds=refresh,
+                value_alert_usd=alert,
+            )
+        )
+        return jsonify({key: saved[key] for key in body})
+
     def set_thresholds(self) -> Any:
         patch = _validate_thresholds(self.json_object())
         saved = self.persist(
@@ -685,6 +708,7 @@ def register_config_routes(app: Any, config: dict[str, Any], store: Store, persi
     app.add_url_rule('/api/config', 'get_config', routes.get_config, methods=['GET'])
     app.add_url_rule('/api/config/subscription-prices', 'set_prices', routes.set_prices, methods=['POST'])
     app.add_url_rule('/api/config/pricing', 'set_pricing', routes.set_pricing, methods=['POST'])
+    app.add_url_rule('/api/config/general', 'set_general', routes.set_general, methods=['POST'])
     app.add_url_rule('/api/config/thresholds', 'set_thresholds', routes.set_thresholds, methods=['POST'])
     app.add_url_rule('/api/config/refresh', 'set_refresh', routes.set_refresh, methods=['POST'])
     app.add_url_rule('/api/config/project-budgets', 'set_project_budgets', routes.set_project_budgets, methods=['POST'])

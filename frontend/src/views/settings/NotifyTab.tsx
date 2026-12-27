@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import type { ConfigResponse } from '../../lib/types';
 
@@ -26,13 +26,15 @@ interface NotifyFormState {
 }
 
 export function NotifyTab({
+  edited,
   cfg,
   busy,
   runAction,
 }: {
   cfg: ConfigResponse;
+  edited?: boolean;
   busy: boolean;
-  runAction: (fn: () => Promise<void>, okText: string) => Promise<void>;
+  runAction: (fn: () => Promise<void>, okText: string, group?: string) => Promise<void>;
 }) {
   const [form, setForm] = useState<NotifyFormState>({
     webhook: '',
@@ -45,7 +47,8 @@ export function NotifyTab({
   });
   const [notifyEvents, setNotifyEvents] = useState<Record<string, boolean>>({});
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (edited) return;
     setNotifyEvents(cfg.notify?.events || {});
     if (Array.isArray(cfg.notify?.quiet) && cfg.notify.quiet.length === 2) {
       setForm((cur) => ({
@@ -57,7 +60,7 @@ export function NotifyTab({
     } else {
       setForm((cur) => ({ ...cur, quietEnabled: false }));
     }
-  }, [cfg]);
+  }, [cfg, edited]);
 
   const patch = (next: Partial<NotifyFormState>) => setForm((cur) => ({ ...cur, ...next }));
 
@@ -84,7 +87,7 @@ export function NotifyTab({
             ? { ntfy_url: '' }
             : { telegram_token: '', telegram_chat: '' };
       await api('/api/config/notify', payload);
-    }, `${channel} 채널 설정을 해제했습니다.`);
+    }, `${channel} 채널 설정을 해제했습니다.`, 'channels');
 
   return (
     <div className="space-y-4">
@@ -241,7 +244,7 @@ export function NotifyTab({
           onClick={() =>
             void runAction(async () => {
               await api('/api/notify/test', {});
-            }, '테스트 알림을 전송했습니다.')
+            }, '테스트 알림을 전송했습니다.', 'test')
           }
           className="btn h-8 text-[12px]"
         >

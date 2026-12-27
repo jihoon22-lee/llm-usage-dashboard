@@ -89,6 +89,11 @@ ENDPOINTS = {
     '/api/overview': api_types.OverviewResponse,
     '/api/usage?period=7d': api_types.UsageResponse,
     '/api/usage?period=7d&sections=calendar': api_types.UsageCalendarResponse,
+    '/api/usage?period=7d&sections=core': api_types.UsageCoreResponse,
+    '/api/usage?period=7d&sections=projects': api_types.UsageProjectsResponse,
+    '/api/usage?period=7d&sections=efficiency': api_types.UsageEfficiencyResponse,
+    '/api/sessions?start=2025-01-01T00:00:00Z&end_exclusive=2027-01-01T00:00:00Z': api_types.SessionPage,
+    '/api/utilization?days=7': api_types.UtilizationResponse,
     '/api/reports': api_types.ReportsResponse,
     '/api/collection': api_types.CollectionStatusResponse,
     '/api/diagnostics/system': api_types.SystemDiagnosticsResponse,
@@ -224,6 +229,34 @@ class Phase1RegressionTests(unittest.TestCase):
             headers=headers,
             environ_overrides={'REMOTE_ADDR': '', 'gunicorn.socket': SimpleNamespace(family=socket.AF_UNIX)},
         )
+
+    def test_general_tab_is_one_atomic_update(self):
+        url = '/api/config/general'
+        body = dict(refresh_seconds=120, value_alert_usd=12.5, thresholds={'low_percent': 18})
+        self.assertEqual(self.client.post(url, json=body, **self.kw).status_code, 403)
+        self.assertEqual(self._post('/api/config/thresholds', dict(retention_days=45)).status_code, 200)
+        result = self._post(url, body)
+        self.assertEqual(result.status_code, 200)
+        data = result.get_json()
+        self.assertEqual(set(data), set(body))
+        self.assertEqual(data['thresholds']['retention_days'], 45)
+        path = self.root / 'local.json'
+        previous = path.read_bytes()
+        for change in (
+            dict(refresh_seconds=12.5),
+            dict(value_alert_usd=-5),
+            dict(thresholds={'low_percent': 0}),
+            dict(thresholds={'unknown': 12}),
+            dict(extra=1),
+        ):
+            refused = self._post(url, {**body, 'refresh_seconds': 60, **change})
+            self.assertEqual(refused.status_code, 400)
+            self.assertEqual(path.read_bytes(), previous)
+        with patch('llm_usage.config.atomic_json', side_effect=OSError):
+            failed = self._post(url, {**body, 'refresh_seconds': 60})
+        self.assertEqual(failed.status_code, 500)
+        self.assertEqual(path.read_bytes(), previous)
+        self.assertEqual(self.client.get('/api/config', **self.kw).get_json()['refresh_seconds'], 120)
 
     def test_thresholds_and_import_reject_float_for_integer_fields(self):
         r = self._post('/api/config/thresholds', {'retention_days': 7.5})

@@ -396,11 +396,18 @@ def _supplements_cache_key(c: Any) -> tuple[Any, ...] | None:
             'SELECT COUNT(*),COALESCE(SUM(tokens),0),COALESCE(MAX(checked),0) FROM account_token_buckets'
         ).fetchone()
     )
-    hourly_sig = tuple(
-        c.execute(
-            'SELECT COALESCE(SUM(uncached_input+cached_input+output+cache_creation),0),'
-            'COALESCE(SUM(reasoning),0),COALESCE(SUM(requests),0) FROM usage_hourly'
-        ).fetchone()
+    # New event writes and rollup rebuilds advance revisions transactionally.
+    # Older stores without an event revision still need the aggregate signature.
+    version = c.execute("SELECT data FROM state WHERE key='event_revision'").fetchone()
+    hourly_sig = (
+        version[0]
+        if version
+        else tuple(
+            c.execute(
+                'SELECT COALESCE(SUM(uncached_input+cached_input+output+cache_creation),0),'
+                'COALESCE(SUM(reasoning),0),COALESCE(SUM(requests),0) FROM usage_hourly'
+            ).fetchone()
+        )
     )
     state_sig = tuple(
         c.execute(

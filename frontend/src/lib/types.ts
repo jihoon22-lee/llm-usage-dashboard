@@ -27,6 +27,9 @@ export interface SourceRow {
   status: string;
   detail: string;
   last_success?: number | null;
+  record_route?: string;
+  failure_kind?: string;
+  retry_at?: number | null;
   stale?: boolean;
 }
 
@@ -282,7 +285,16 @@ export interface LimitsResponse {
   collected_at: number | null;
 }
 
+export interface RecordHealth {
+  status: string;
+  last_success: number | null;
+  checked: number | null;
+  verification: string;
+  verified_at: number | null;
+}
+
 export interface OverviewPeriod {
+  unpriced_tokens?: number | null;
   start: string;
   end_exclusive: string;
   tokens: number;
@@ -360,11 +372,14 @@ export interface OverviewMonthSummary {
 }
 
 export interface OverviewResponse {
+  records?: RecordHealth;
   generated: number;
   collected_at: number | null;
   today: OverviewPeriod;
   week: OverviewPeriod;
   recent: {
+    cost_coverage?: number | null;
+    unpriced_tokens?: number | null;
     start: string;
     end_exclusive: string;
     days: string[];
@@ -395,6 +410,15 @@ export interface UsageSeriesPoint {
   range_start?: string;
   range_end_exclusive?: string;
   partial?: boolean;
+}
+
+export interface SessionPage {
+  items: UsageSessionRow[];
+  matched: number;
+  total: number;
+  page: number;
+  page_size: number;
+  collected_at: number | null;
 }
 
 export interface UsageSessionRow extends TokenMetrics {
@@ -459,7 +483,15 @@ export interface UsageEvidence {
   unpriced_records: UnpricedRecords;
 }
 
+export interface UsageChange {
+  label: string;
+  current: number;
+  previous: number;
+  delta: number;
+}
+
 export interface UsageResponse {
+  records?: RecordHealth;
   evidence: UsageEvidence;
   timezone: 'Asia/Seoul';
   first_record: number | null;
@@ -537,6 +569,10 @@ export interface UsageResponse {
       previous?: number;
       delta?: number;
       percent?: number | null;
+      projects?: UsageChange[];
+      agents?: UsageChange[];
+      cache_rate?: number | null;
+      previous_cache_rate?: number | null;
       contributions?: { provider: string; route: string; model: string; current: number; previous: number; delta: number }[];
     };
     month?: { total: number; projected: number | null; days_elapsed: number; days_in_month: number; alert_usd?: number | null } | null;
@@ -552,6 +588,10 @@ export interface UsageResponse {
 
 type UsageDetailKeys = 'insights' | 'sessions' | 'sessions_total' | 'sessionless_requests' | 'projects' | 'calendar';
 export type UsageCoreResponse = Omit<UsageResponse, UsageDetailKeys>;
+export type UsageProjectsResponse = UsageCoreResponse & Pick<UsageResponse, 'sessions' | 'sessions_total' | 'sessionless_requests' | 'projects'>;
+export type UsageEfficiencyResponse = UsageCoreResponse & Pick<UsageResponse, 'insights'>;
+export type DashboardUsage = UsageCoreResponse & Partial<Pick<UsageResponse, UsageDetailKeys>>;
+
 export interface UsageCalendarResponse {
   period: string;
   start: string;
@@ -642,6 +682,31 @@ export interface ProjectDetailResponse {
   };
 }
 
+export interface UtilizationRow {
+  route: string;
+  label: string | null;
+  active_days: number | null;
+  recorded_tokens: number;
+  supplemental_tokens: number;
+  period_cost: number | null;
+  unpriced_tokens: number;
+  history_before: boolean;
+  period_fee: number | null;
+  ratio: number | null;
+  models: { name: string; tokens: number }[];
+  projects: { name: string; tokens: number }[];
+  windows: ReportQuotaUseRow[];
+}
+
+export interface UtilizationResponse {
+  days: number;
+  start: number;
+  end_exclusive: number;
+  quota_from: number;
+  collected_at: number | null;
+  rows: UtilizationRow[];
+}
+
 export interface ReportsResponse {
   reports: WeeklyReport[];
   this_week: WeeklyReport | null;
@@ -655,7 +720,7 @@ export interface ReportQuotaUseRow {
   observed_hours?: number;
   zero_hours?: number;
   resets_observed?: number;
-  before_reset?: number | null;
+  before_reset?: number | { avg: number; min: number; max: number } | null;
   exhausted?: number;
   streak?: number;
   display_name?: string;

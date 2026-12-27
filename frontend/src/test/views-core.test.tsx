@@ -259,6 +259,7 @@ describe('ReportsView', () => {
   });
 
   it('copies weekly and monthly Markdown reports to clipboard', async () => {
+    vi.mocked(apiMod.api).mockResolvedValue({ days: 30, rows: [], start: NOW_SEC - 86400, end_exclusive: NOW_SEC });
     const { container } = render(<ReportsView reports={makeReports()} calendar={makeUsage().calendar || []} />);
     container.querySelectorAll('summary').forEach((s) => fireEvent.click(s));
     const copyBtns = screen.getAllByRole('button', { name: /Markdown/ });
@@ -352,7 +353,9 @@ describe('DiagnosticsView', () => {
 
     render(<DiagnosticsView sources={[]} onTriggerRefresh={vi.fn().mockResolvedValue(undefined)} />);
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(/진단 API 오류/);
+      expect(screen.getAllByRole('alert')).toHaveLength(2);
+      expect(screen.getByText(/진단 정보를 불러오지 못했습니다/)).toHaveTextContent(/진단 API 오류/);
+      expect(screen.getByText(/알림 이력을 불러오지 못했습니다/)).toHaveTextContent(/진단 API 오류/);
     });
   });
 

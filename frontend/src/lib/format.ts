@@ -265,6 +265,7 @@ export function settlementPrice(subscriptions: { monthly_usd: number | null }[])
 
 export function usd(v: number | null | undefined): string {
   if (v == null) return '—';
+  if (v > 0 && v < 0.01) return '<$0.01';
   return '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 });
 }
 
@@ -733,6 +734,10 @@ export function formatDateTimeKst(ts: number | null | undefined): string {
   }).formatToParts(d);
   const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
   return `${get('year')}.${get('month')}.${get('day')} ${get('hour')}:${get('minute')}`;
+}
+
+export function beforeReset(value: number | { avg: number } | null | undefined) {
+  return percent(typeof value === 'number' ? value : value?.avg);
 }
 
 export function formatHours(value: number | null | undefined): string {

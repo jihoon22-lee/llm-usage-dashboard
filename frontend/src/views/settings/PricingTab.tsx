@@ -13,7 +13,7 @@ export function PricingTab({
 }: {
   cfg: ConfigResponse;
   busy: boolean;
-  runAction: (fn: () => Promise<void>, okText: string) => Promise<void>;
+  runAction: (fn: () => Promise<void>, okText: string, group?: string) => Promise<void>;
 }) {
   const [pricingQuery, setPricingQuery] = useState('');
   const [pricingFilter, setPricingFilter] = useState<'all' | 'custom' | 'unpriced'>('all');
@@ -46,14 +46,14 @@ export function PricingTab({
   const resetModelPrice = (model: string) =>
     runAction(async () => {
       await api('/api/config/pricing', { model, delete: true });
-    }, `${model} 단가를 기본값으로 복원했습니다.`);
+    }, `${model} 단가를 기본값으로 복원했습니다.`, 'visibility');
 
   const toggleHideModelPrice = (model: string, hide: boolean) =>
     runAction(
       async () => {
         await api('/api/config/pricing', hide ? { model, hide: true } : { model, unhide: true });
       },
-      hide ? `${model} 단가를 숨겼습니다.` : `${model} 단가 숨김을 해제했습니다.`
+      hide ? `${model} 단가를 숨겼습니다.` : `${model} 단가 숨김을 해제했습니다.`, 'visibility'
     );
 
   const filteredModels = (cfg.models || []).filter((m) => {
@@ -67,6 +67,7 @@ export function PricingTab({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <input
+          data-no-edit
           value={pricingQuery}
           onChange={(e) => setPricingQuery(e.target.value)}
           placeholder="모델명 검색…"

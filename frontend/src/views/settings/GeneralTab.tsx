@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import { ACCENTS, type AccentColor, type ThemeMode } from '../../lib/theme';
 import type { ConfigResponse } from '../../lib/types';
@@ -22,7 +22,7 @@ export function GeneralTab({
   const [thresholds, setThresholds] = useState<Record<string, string>>({});
   const [valueAlertUsd, setValueAlertUsd] = useState('');
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setRefreshSec(String(cfg.refresh_seconds || 300));
     setThresholds(Object.fromEntries(Object.entries(cfg.thresholds || {}).map(([k, v]) => [k, String(v)])));
     setValueAlertUsd(cfg.value_alert_usd != null ? String(cfg.value_alert_usd) : '');
@@ -30,13 +30,16 @@ export function GeneralTab({
 
   const saveGeneral = () =>
     runAction(async () => {
-      await api('/api/config/refresh', { refresh_seconds: Number(refreshSec) });
+      if (!Number.isInteger(Number(refreshSec))) throw new Error('갱신 주기는 정수로 입력하세요.');
       const th: Record<string, number> = {};
       for (const [k, v] of Object.entries(thresholds)) {
-        if (v.trim() !== '') th[k] = Number(v);
+        if (v.trim() === '' || !Number.isInteger(Number(v))) throw new Error('임계값은 정수로 입력하세요.');
+        th[k] = Number(v);
       }
-      await api('/api/config/thresholds', th);
-      await api('/api/config/value-alert', {
+      if (valueAlertUsd.trim() && !Number.isFinite(Number(valueAlertUsd))) throw new Error('알림 금액을 확인하세요.');
+      await api('/api/config/general', {
+        refresh_seconds: Number(refreshSec),
+        thresholds: th,
         value_alert_usd: valueAlertUsd.trim() !== '' ? Number(valueAlertUsd) : null,
       });
     }, '일반 · 임계값 · 월 환산 알림 설정을 저장했습니다.');
@@ -74,6 +77,7 @@ export function GeneralTab({
 
       <section className="space-y-3 border-t border-[var(--border)] pt-4">
         <h3 className="text-[13px] font-semibold">갱신 주기 · 임계값 · 월 환산 경고</h3>
+        <p className="text-[12px] text-[var(--text-secondary)]">자동 갱신은 화면을 다시 조회하는 주기입니다. 로컬 수집과 제공사별 수신 주기는 별도로 동작합니다.</p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-[12px]">
           <label className="space-y-1">
             <span className="text-[var(--text-secondary)]">자동 갱신 주기 (초)</span>
