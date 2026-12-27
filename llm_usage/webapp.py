@@ -465,6 +465,7 @@ class _WebAppContext:
                 ended=ended_routes(self.config),
                 names=account_names(self.config),
                 include_history=include_history,
+                summary=request.args.get('summary') == '1',
             )
         )
 

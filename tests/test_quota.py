@@ -310,6 +310,30 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(devin_ide(str(self.root / 'missing' / 'credentials.toml'))['ide_version'], '3000.10.27')
         self.assertEqual(devin_ide()['ide_version'], '3000.10.27')
 
+    def test_overview_summary_keeps_current_quota_and_skips_all_history_work(self):
+        now = time.time()
+        with self.store.connect() as c:
+            self.store.limit(c, 'codex', 'codex · 300분', 75, now + 3600, now - 60, 'codex')
+            self.store.limit(c, 'codex', 'codex · 10080분', 0, now + 7200, now - 60, 'codex')
+            self.store.source(c, 'codex', 'ok', checked=now - 60)
+            self.store.limit(c, 'claude-code', 'five_hour', 12, now - 1, now - 600, 'claude-code')
+        full = self.store.limits(now)
+        with (
+            patch('llm_usage.insights.quota_history', side_effect=AssertionError),
+            patch('llm_usage.insights.quota_trends', side_effect=AssertionError),
+            patch('llm_usage.insights.quota_decreases', side_effect=AssertionError),
+            patch.object(self.store, '_attach_window_usage', side_effect=AssertionError),
+        ):
+            summary = self.store.limits(now, summary=True)
+        self.assertEqual(summary['history_days'], 0)
+        self.assertTrue(any(r['blocked_by'] for r in summary['limits']))
+        self.assertTrue(any(r['status'] == 'stale' for r in summary['limits']))
+        self.assertTrue(any(r['status'] == 'unavailable' for r in summary['limits']))
+        self.assertTrue(any(r['history'] and r['window'] and r['events'] for r in full['limits']))
+        for row in full['limits']:
+            row.update(history=[], history_source=None, trends=[], decreases=[], window=None, events=None)
+        self.assertEqual(summary, {**full, 'history_days': 0})
+
     def test_limits_history_payload_is_last_24_hours_of_display_fields(self):
         with patch('llm_usage.store.time.time', return_value=NOW):
             with self.store.connect() as c:

@@ -86,6 +86,7 @@ def assert_contract(value, contract, path='response'):
 ENDPOINTS = {
     '/api/limits': api_types.LimitsResponse,
     '/api/limits?history=0': api_types.LimitsResponse,
+    '/api/limits?summary=1': api_types.LimitsResponse,
     '/api/overview': api_types.OverviewResponse,
     '/api/usage?period=7d': api_types.UsageResponse,
     '/api/usage?period=7d&sections=calendar': api_types.UsageCalendarResponse,

@@ -233,6 +233,11 @@ export function App() {
 
           {view === 'quota' && (!state.failures.limits || limits) && (
             <Suspense fallback={<ViewFallback />}>
+              {limits?.history_days === 0 && (
+                <p role="status" className="mb-3 text-[13px] text-[var(--text-secondary)]">
+                  {state.failures.limits ? '마지막 한도 요약만 표시합니다.' : '한도 요약을 표시했습니다. 상세 이력을 불러오는 중입니다.'}
+                </p>
+              )}
               <QuotaView limits={limits} providerStatus={providerStatus} onReload={() => void loadCurrentView()} />
             </Suspense>
           )}

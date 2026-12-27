@@ -60,6 +60,8 @@ describe('Usage queries', () => {
     expect(result.current.state.failures).toEqual({});
     expect(result.current.state.limits).toBeTruthy();
     expect(vi.mocked(api).mock.calls.filter(([url]) => url === '/api/overview')).toHaveLength(1);
+    expect(vi.mocked(api).mock.calls.filter(([url]) => url.startsWith('/api/limits')).map(([url]) => url))
+      .toEqual(['/api/limits?summary=1', '/api/limits?summary=1']);
   });
 
   it('ignores late quota, overview, and report data after leaving those views', async () => {
