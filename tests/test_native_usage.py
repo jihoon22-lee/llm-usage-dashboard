@@ -77,6 +77,85 @@ class NativeCodexTests(unittest.TestCase):
                 ).fetchone()
             )
 
+    @staticmethod
+    def pair(i, *, at=None, total=None):
+        part = usage(10, 2, 4, 1, 1)
+        cumulative = total or usage(10 * i, 2 * i, 4 * i, i, i)
+        ts = at if at is not None else 1000 + 10 * i
+        # Real response counters and legacy points can have different baselines.
+        return [response(f'r{i}', part, usage(1000 + 10 * i, 500 + 2 * i), ts=ts), point(cumulative, part, ts=ts + 1)]
+
+    def test_mixed_tail_only_projects_new_proven_pairs_including_repeat_and_effort(self):
+        self.collect([meta(), model(), *(row for i in range(1, 501) for row in self.pair(i))])
+        repeated = point(usage(5000, 1000, 2000, 500, 500), usage(10, 2, 4, 1, 1), ts=6003)
+        turn = dict(type='turn_context', timestamp=6004, payload=dict(effort='high', model='gpt-test'))
+        with (
+            patch.object(self.store, 'event', wraps=self.store.event) as write,
+            patch.object(self.store, 'rebuild_codex', side_effect=AssertionError),
+        ):
+            self.collect([repeated], append=True)
+            write.assert_not_called()
+            self.collect([turn, *self.pair(501), *self.pair(502)], append=True)
+            self.assertEqual(write.call_count, 2)
+        with self.store.connect() as c:
+            parser = self.store.state(c, 'file:' + str(self.path))['parser']
+            self.assertFalse(any(name.startswith('_') for name in parser))
+            self.assertEqual(c.execute("SELECT count(*) FROM events WHERE effort='high'").fetchone()[0], 2)
+            current = [tuple(row) for row in c.execute('SELECT * FROM events ORDER BY id')]
+        self.assertEqual(self.totals(), (502, 6024))
+        self.assertTrue(self.store.rollup_matches())
+        self.assertEqual(_codex(self.store.path)['mismatches'], 0)
+        # A separate import of the same bytes must project exactly the same history.
+        copy = self.root / 'full.jsonl'
+        copy.write_bytes(self.path.read_bytes())
+        self.store = Store(self.root / 'other.db')
+        collect_file(self.store, copy, 'codex')
+        with self.store.connect() as c:
+            self.assertEqual([tuple(row) for row in c.execute('SELECT * FROM events ORDER BY id')], current)
+
+    def test_mixed_tail_rebuilds_when_not_an_unambiguous_append(self):
+        part = usage(10, 2, 4, 1, 1)
+        for name, suffix in [
+            ('reset', self.pair(3, total=part)),
+            ('late', self.pair(3, at=1014)),
+            ('tied', self.pair(3, at=1020)),
+            ('duplicate', [*self.pair(2), *self.pair(3)]),
+            ('wrong_delta', self.pair(3, total=usage(33, 6, 12, 3, 3))),
+            ('legacy_only', [point(usage(30, 6, 12, 3, 3), part, ts=1031)]),
+            ('response_only', [self.pair(3)[0]]),
+            ('two_responses', [self.pair(3)[0], *self.pair(4)]),
+            ('late_in_batch', [*self.pair(3), *self.pair(4, at=1030)]),
+            ('malformed', [dict(type='token_usage_record', timestamp=1025, payload={}), *self.pair(3)]),
+        ]:
+            with self.subTest(name=name):
+                self.store = Store(self.root / (name + '.db'))
+                self.collect([meta(), model(), *self.pair(1), *self.pair(2)])
+                with patch.object(self.store, 'rebuild_codex', wraps=self.store.rebuild_codex) as rebuild:
+                    self.collect(suffix, append=True)
+                    rebuild.assert_called_once()
+                self.assertTrue(self.store.rollup_matches())
+                self.assertEqual(_codex(self.store.path)['mismatches'], 0)
+
+    def test_mixed_tail_failure_rolls_back_events_and_checkpoint(self):
+        self.collect([meta(), model(), *self.pair(1)])
+        with self.store.connect() as c:
+            previous = self.store.state(c, 'file:' + str(self.path))
+        original = self.store.event
+
+        def fail_after_first(*args, **kwargs):
+            original(*args, **kwargs)
+            raise RuntimeError('interrupted')
+
+        with patch.object(self.store, 'event', side_effect=fail_after_first), self.assertRaises(RuntimeError):
+            self.collect([*self.pair(2), *self.pair(3)], append=True)
+        with self.store.connect() as c:
+            self.assertEqual(self.store.state(c, 'file:' + str(self.path)), previous)
+        self.assertEqual(self.totals(), (1, 12))
+        collect_file(self.store, self.path, 'codex')
+        collect_file(self.store, self.path, 'codex')
+        self.assertEqual(self.totals(), (3, 36))
+        self.assertTrue(self.store.rollup_matches())
+
     def test_native_append_writes_only_new_events_and_keeps_late_point_links(self):
         part = usage(10, 2, 4, 1, 1)
 

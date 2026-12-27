@@ -212,7 +212,6 @@ def _parse_codex_record(store: Any, c: Any, d: Any, p: Any, state: Any) -> None:
 
 
 def _parse_codex_token_count(store: Any, c: Any, d: Any, p: Any, state: Any) -> None:
-    state.pop('_native_tail', None)
     ts = stamp(d.get('timestamp'))
     if p.get('rate_limits') and ts:
         codex_limits(store, c, p['rate_limits'], ts, 'codex-local')
@@ -246,9 +245,10 @@ def _parse_codex_token_count(store: Any, c: Any, d: Any, p: Any, state: Any) -> 
         'cache_write_input_tokens',
         'reasoning_output_tokens',
     )
-    bind_pending(
-        c, state, identity('codex-point', state['session'], ts, [max(0, int(usage.get(k) or 0)) for k in keys])
-    )
+    point_id = identity('codex-point', state['session'], ts, [max(0, int(usage.get(k) or 0)) for k in keys])
+    if '_point_tail' in state:
+        state['_point_tail'].append(point_id)
+    bind_pending(c, state, point_id)
 
 
 def parse_line(store: Any, c: Any, route: Any, d: Any, state: Any) -> None:
@@ -304,12 +304,16 @@ def _misaligned_errors(c: Any, path: Any, key: Any) -> bool:
 
 
 def _finish_codex(store: Any, c: Any, state: Any) -> None:
-    from .codex_usage import project_tail
+    from .codex_usage import project_paired_tail, project_tail
 
     tail = state.pop('_native_tail', None)
+    points = state.pop('_point_tail', None)
+    boundary = state.pop('_point_boundary', None)
     session = state.pop('_dirty', None)
     effort = state.pop('_effort', None)
-    if session and not (tail and not effort and project_tail(store, c, session, tail)):
+    if session and tail is not None and points and project_paired_tail(store, c, session, tail, boundary, points):
+        session = None
+    if session and not (tail and not points and not effort and project_tail(store, c, session, tail)):
         store.rebuild_codex(
             c,
             session,
@@ -370,6 +374,10 @@ def collect_file(store: Any, path: Any, route: Any, *, connection: sqlite3.Conne
             and not state.get('fork_started')
         ):
             state['_native_tail'] = []
+            state['_point_tail'] = []
+            state['_point_boundary'] = c.execute(
+                'SELECT MAX(ts) FROM codex_points WHERE session=?', (identity(state['session']),)
+            ).fetchone()[0]
         with open_record(path) as f:
             f.seek(offset)
             while True:
