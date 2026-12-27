@@ -31,12 +31,13 @@ export function RecordStatus({
 }) {
   if (!health) return null;
   const complete = health.status === 'ok';
+  const progress = health.status === 'collecting' ? '수집 중' : health.status === 'new' ? '첫 수집 대기' : '';
   const warning = messages[health.status];
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)]">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-        <span className={complete ? 'badge badge-ok' : 'badge badge-mid'}>
-          {complete ? '기록 확인' : '기록 확인 필요'}
+        <span className={complete ? 'badge badge-ok' : progress ? 'badge badge-neutral' : 'badge badge-mid'}>
+          {complete ? '기록 확인' : progress || '기록 확인 필요'}
         </span>
         <span className="tabular">최근 수집 성공 {when(health.last_success)}</span>
         <span title={health.verified_at ? when(health.verified_at) : undefined}>

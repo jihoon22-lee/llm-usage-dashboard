@@ -117,6 +117,8 @@ def snapshot(
         # Preserve the earliest receipt proving this unchanged count. Merely
         # polling after KST midnight must not erase an already known day bound.
         values = (*values[:11], min(previous['checked'], values[11]), *values[12:])
+    if previous is not None and tuple(previous) == values:
+        return
     c.execute('INSERT OR REPLACE INTO usage_evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', values)
     if previous is None or tuple(previous)[:11] + tuple(previous)[12:] != values[:11] + values[12:]:
         store.bump_data_version(c)
@@ -359,7 +361,8 @@ def account_days(c: Any) -> list[Any]:
 
 
 _held = threading.local()
-_supplements_lock = threading.Lock()
+_supplements_ready = threading.Condition()
+_computing: set[tuple[Any, ...]] = set()
 _supplements_cache: OrderedDict[
     tuple[Any, ...], tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]
 ] = OrderedDict()
@@ -373,76 +376,49 @@ def _clone_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [dict(r) for r in items]
 
 
-def _file_sig(path: str) -> tuple[int, int, int] | None:
-    try:
-        st = os.stat(path)
-        return (st.st_mtime_ns, st.st_size, st.st_ino)
-    except OSError:
-        return None
-
-
 def _supplements_cache_key(c: Any) -> tuple[Any, ...] | None:
-    if c.total_changes > 0:
-        return None
-    db_row = c.execute('PRAGMA database_list').fetchone()
-    db_path = db_row[2] if db_row else ''
-    if not db_path:
-        return None
-    ev_sig = tuple(
-        c.execute('SELECT COUNT(*),COALESCE(SUM(tokens),0),COALESCE(MAX(checked),0) FROM usage_evidence').fetchone()
-    )
-    bkt_sig = tuple(
-        c.execute(
-            'SELECT COUNT(*),COALESCE(SUM(tokens),0),COALESCE(MAX(checked),0) FROM account_token_buckets'
-        ).fetchone()
-    )
-    # New event writes and rollup rebuilds advance revisions transactionally.
-    # Older stores without an event revision still need the aggregate signature.
-    version = c.execute("SELECT data FROM state WHERE key='event_revision'").fetchone()
-    hourly_sig = (
-        version[0]
-        if version
-        else tuple(
-            c.execute(
-                'SELECT COALESCE(SUM(uncached_input+cached_input+output+cache_creation),0),'
-                'COALESCE(SUM(reasoning),0),COALESCE(SUM(requests),0) FROM usage_hourly'
-            ).fetchone()
-        )
-    )
-    state_sig = tuple(
-        c.execute(
-            "SELECT key,data FROM state WHERE key IN ('last_local','data_version','usage_evidence_version') "
-            "OR key LIKE 'claude_cloud_account:%' ORDER BY key"
-        ).fetchall()
-    )
+    """Identify the evidence in this read snapshot, independent of WAL rotations.
+
+    Never publish data from a writer. Older databases without the change triggers
+    and callers outside a snapshot simply compute the result directly.
+    """
+    from .db.events import revisions_ready
     from .store import Store
 
-    namespace = Store.account_namespace(c, 'codex')
-    creator_sig = tuple(c.execute('SELECT COUNT(*),COALESCE(MAX(checked),0) FROM codex_creator_accounts').fetchone())
-    return (
-        db_path,
-        _file_sig(db_path),
-        _file_sig(db_path + '-wal'),
-        ev_sig,
-        bkt_sig,
-        hourly_sig,
-        tuple((r[0], r[1]) for r in state_sig),
-        namespace,
-        creator_sig,
+    if c.total_changes or not c.in_transaction or not revisions_ready(c):
+        return None
+    path = c.execute('PRAGMA database_list').fetchone()[2]
+    if not path:
+        return None
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    versions = tuple(
+        (k, v)
+        for k, v in c.execute(
+            "SELECT key,data FROM state WHERE key IN ('event_revision','data_version','supplement_revision') "
+            "UNION ALL SELECT key,data FROM state WHERE key GLOB 'claude_cloud_account:*' ORDER BY key"
+        )
     )
+    return path, stat.st_dev, stat.st_ino, versions, Store.account_namespace(c, 'codex'), getattr(_held, 'since', None)
 
 
 @contextmanager
-def held() -> Any:
+def held(*, since: float | None = None) -> Any:
     """Within the block (this thread), supplements() is worked out once per database and
     handed back as copies. Only for reading work during which nothing it reads changes,
     such as building the weekly reports; a later block works it out again."""
     outer = getattr(_held, 'memo', None)
+    prior = getattr(_held, 'since', None)
     _held.memo = {} if outer is None else outer
+    if since is not None:
+        _held.since = since
     try:
         yield
     finally:
         _held.memo = outer
+        _held.since = prior
 
 
 def supplements(c: Any, received: Any = None) -> Any:
@@ -452,7 +428,7 @@ def supplements(c: Any, received: Any = None) -> Any:
     memo = getattr(_held, 'memo', None)
     if memo is None:
         return _supplements(c, received)
-    database = c.execute('PRAGMA database_list').fetchone()[2]
+    database = (c.execute('PRAGMA database_list').fetchone()[2], getattr(_held, 'since', None))
     if database not in memo:
         seen: list[dict[str, Any]] = []
         memo[database] = (*_supplements(c, seen), seen)
@@ -556,7 +532,7 @@ def _compute_supplements(c: Any) -> tuple[list[dict[str, Any]], list[dict[str, A
     rows = _evidence(c)
     account_map = {
         k.removeprefix('claude_cloud_account:'): json.loads(v)
-        for k, v in c.execute("SELECT key,data FROM state WHERE key LIKE 'claude_cloud_account:%'")
+        for k, v in c.execute("SELECT key,data FROM state WHERE key GLOB 'claude_cloud_account:*'")
     }
     seen = [
         dict(
@@ -570,6 +546,13 @@ def _compute_supplements(c: Any) -> tuple[list[dict[str, Any]], list[dict[str, A
         )
         for r in rows
     ]
+    # The overview only needs recent intervals. Keep the whole counter history
+    # of every scope crossing the boundary, all account days for overlap checks
+    # and the full receipt list above for comparison coverage.
+    since = getattr(_held, 'since', None)
+    if since is not None:
+        active = {r['scope_id'] for r in rows if r['end'] > since}
+        rows = [r for r in rows if r['scope_id'] in active or r['source'] == 'codex-account']
     groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     linked_scopes: set[str] = set()
     codex_ranges: dict[tuple[str, Any], list[float]] = {}
@@ -610,30 +593,41 @@ def _compute_supplements(c: Any) -> tuple[list[dict[str, Any]], list[dict[str, A
     return out, conflicts, seen
 
 
-def _supplements(c: Any, received: Any = None) -> tuple[Any, Any]:
-    cache_key = _supplements_cache_key(c)
-    if cache_key is not None:
-        with _supplements_lock:
-            hit = _supplements_cache.get(cache_key)
-            if hit is not None:
-                _supplements_cache.move_to_end(cache_key)
-                entries, conflicts, seen = hit
-                if received is not None:
-                    received.extend(_clone_rows(seen))
-                return _clone_entries(entries), _clone_rows(conflicts)
-    entries, conflicts, seen = _compute_supplements(c)
-    if cache_key is not None:
-        with _supplements_lock:
-            _supplements_cache[cache_key] = (entries, conflicts, seen)
-            _supplements_cache.move_to_end(cache_key)
+def _cached_supplements(c: Any, key: Any) -> Any:
+    # Only readers of the same committed snapshot share the calculation. Other
+    # databases, newer samples and the collector's write transactions stay independent.
+    with _supplements_ready:
+        while key in _computing:
+            _supplements_ready.wait()
+        hit = _supplements_cache.get(key)
+        if hit is not None:
+            _supplements_cache.move_to_end(key)
+            return hit
+        _computing.add(key)
+    try:
+        result = _compute_supplements(c)
+        with _supplements_ready:
+            _supplements_cache[key] = result
             while len(_supplements_cache) > 8:
                 _supplements_cache.popitem(last=False)
+        return result
+    finally:
+        with _supplements_ready:
+            _computing.discard(key)
+            _supplements_ready.notify_all()
+
+
+def _supplements(c: Any, received: Any = None) -> tuple[Any, Any]:
+    key = _supplements_cache_key(c)
+    if key is None:
+        entries, conflicts, seen = _compute_supplements(c)
         if received is not None:
-            received.extend(_clone_rows(seen))
-        return _clone_entries(entries), _clone_rows(conflicts)
+            received.extend(seen)
+        return entries, conflicts
+    entries, conflicts, seen = _cached_supplements(c, key)
     if received is not None:
-        received.extend(seen)
-    return entries, conflicts
+        received.extend(_clone_rows(seen))
+    return _clone_entries(entries), _clone_rows(conflicts)
 
 
 def _account(c: Any, row: Any, account_map: dict[str, Any] | None = None) -> Any:

@@ -69,8 +69,8 @@ export function ResetSchedule({
       </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {upcomingResets.map(({ row, sec }) => {
-          const val = usable(row);
-          const lvl = row.remaining == null ? 'neutral' : levelOf(val, low);
+          const current = row.status === 'fresh' && row.remaining != null;
+          const lvl = current ? levelOf(usable(row), low) : 'neutral';
           return (
             <div
               key={`reset-${row.route}-${row.bucket}`}
@@ -84,10 +84,10 @@ export function ResetSchedule({
               </div>
               <span
                 className={`badge shrink-0 tabular ${
-                  lvl === 'low' ? 'badge-low' : lvl === 'mid' ? 'badge-mid' : 'badge-ok'
+                  lvl === 'neutral' ? 'badge-neutral' : lvl === 'low' ? 'badge-low' : lvl === 'mid' ? 'badge-mid' : 'badge-ok'
                 }`}
               >
-                {quotaValue(row)}
+                {row.remaining == null ? '미확인' : current ? quotaValue(row) : `이전 값 ${percent(row.remaining)}`}
               </span>
             </div>
           );

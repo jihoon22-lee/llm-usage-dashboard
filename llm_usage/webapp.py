@@ -465,6 +465,7 @@ class _WebAppContext:
                 ended=ended_routes(self.config),
                 names=account_names(self.config),
                 include_history=include_history,
+                summary=request.args.get('summary') == '1',
             )
         )
 
@@ -528,9 +529,11 @@ class _WebAppContext:
 
     def collection(self) -> Response:
         from .provider_status import payload as provider_status
+        from .refresh import latest
 
         with self.store.connect() as c:
             c.execute('BEGIN')
+            req = latest(self.store, c)
             return jsonify(
                 follow_up=self.store.state(c, 'refresh_follow_up'),
                 collector=self.store.state(c, 'collector', {}),
@@ -539,15 +542,16 @@ class _WebAppContext:
                 telemetry=self.store.state(
                     c, 'telemetry:received', dict(checked=None, accepted=0, pending=0, status='unavailable')
                 ),
-                requested=self.store.state(c, 'refresh_requested', 0),
+                requested=req.requested,
                 completed=self.store.state(c, 'refresh_completed', 0),
-                request_id=self.store.state(c, 'refresh_request_id', 0),
+                request_id=req.request_id,
                 completed_id=self.store.state(c, 'refresh_completed_id', 0),
                 provider_status=provider_status(self.store, self.config),
             )
 
     def refresh(self) -> tuple[Response, int]:
-        from .diagnostics import validate_refresh_targets
+        import sqlite3
+        from .refresh import enqueue, validate_refresh_targets
 
         body = _json_object()
         if body.keys() - {'targets'}:
@@ -556,29 +560,13 @@ class _WebAppContext:
             targets = validate_refresh_targets(body.get('targets'))
         except ValueError as error:
             self._refused('refresh', error, '갱신 대상을 확인하세요.')
-        with self.store.connect() as c:
-            c.execute('BEGIN IMMEDIATE')
-            requested = self.store.state(c, 'refresh_requested', 0)
-            request_id = self.store.state(c, 'refresh_request_id', 0)
-            completed_id = self.store.state(c, 'refresh_completed_id', 0)
-            pending = request_id > completed_id
-            previous = (
-                self.store.state(c, 'refresh_targets', None)
-                if pending
-                else self.store.state(c, 'refresh_completed_targets', [])
-            )
-            covered = previous is None or (targets is not None and set(targets).issubset(previous))
-            if request_id and covered and (pending or time.time() - requested < 10):
-                targets = previous
-            else:
-                if pending and targets is not None:
-                    targets = list(dict.fromkeys([*previous, *targets]))
-                requested = time.time()
-                self.store.save_state(c, 'refresh_requested', requested)
-                self.store.save_state(c, 'refresh_targets', targets)
-                request_id += 1
-                self.store.save_state(c, 'refresh_request_id', request_id)
-        return jsonify(accepted=True, requested=requested, request_id=request_id, targets=targets or ['all']), 202
+        try:
+            req = enqueue(self.store, targets)
+        except (OSError, sqlite3.Error):
+            return jsonify(error='갱신 요청을 저장하지 못했습니다. 잠시 후 다시 시도하세요.'), 503
+        return jsonify(
+            accepted=True, requested=req.requested, request_id=req.request_id, targets=req.targets or ['all']
+        ), 202
 
     def persist(self, patch: Any, *, pricing: Any = None) -> dict[str, Any]:
         with self.config_lock:

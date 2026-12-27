@@ -211,6 +211,82 @@ def _project_event(store, c, row, project_name):
     c.execute('UPDATE codex_responses SET projected=1 WHERE id=?', (row['id'],))
 
 
+def _paired_suffix(c, session, boundary, point_ids):
+    """Return the newly linked points in strict time order, or None for a replay."""
+    previous = c.execute('SELECT * FROM codex_points WHERE session=? AND ts=?', (session, boundary)).fetchall()
+    if len(previous) != 1:
+        return None
+    # Extending the range could change the projection of an older, unlinked response
+    # within the two-second matching tolerance. Reconcile that case from scratch.
+    if c.execute(
+        """SELECT 1 FROM codex_responses r WHERE r.session=? AND r.ts BETWEEN ? AND ?
+           AND NOT EXISTS (SELECT 1 FROM codex_response_links l JOIN codex_points p ON p.id=l.point_id
+                           WHERE l.response_id=r.id AND p.session=r.session) LIMIT 1""",
+        (session, boundary - 2, boundary),
+    ).fetchone():
+        return None
+    points = c.execute(
+        """SELECT p.*,l.response_id FROM codex_points p
+           LEFT JOIN codex_response_links l ON l.point_id=p.id
+           WHERE p.session=? AND p.ts>? ORDER BY p.ts""",
+        (session, boundary),
+    ).fetchall()
+    if [p['id'] for p in points] != point_ids:
+        return None
+    prior = previous[0]
+    paired = []
+    fields = ('input', 'cached', 'output', 'creation', 'reasoning')
+    for row in points:
+        if row['ts'] <= prior['ts']:
+            return None
+        delta = tuple(row[k] - prior[k] for k in fields)
+        if any(delta):
+            if not row['response_id'] or delta != tuple(row['last_' + k] for k in fields):
+                return None
+            paired.append((row['response_id'], delta, prior['ts'], row['ts']))
+        elif row['response_id']:
+            return None
+        prior = row
+    return paired
+
+
+def project_paired_tail(store, c, session, keys, boundary, point_ids):
+    """Project only proven pairs. Validate the entire suffix before changing events.
+
+    Each explicitly linked response replaces exactly its own counter delta. The
+    provider's thread counter may use a different baseline from token_count.
+    """
+    if boundary is None or not point_ids:
+        return False
+    quality = c.execute(
+        'SELECT resets,partial,ambiguous,zero_baselines FROM session_quality WHERE session=?', (session,)
+    ).fetchone()
+    if not quality or any(quality):
+        return False
+    pairs = _paired_suffix(c, session, boundary, point_ids)
+    if pairs is None or [r[0] for r in pairs] != keys:
+        return False
+    rows = c.execute(
+        'SELECT r.*,e.id AS existing FROM codex_responses r LEFT JOIN events e ON e.id=r.id '
+        'WHERE r.session=? ORDER BY r.ts DESC LIMIT ?',
+        (session, len(keys) + 1),
+    ).fetchall()
+    if len(rows) != len(keys) + 1:
+        return False
+    previous = rows.pop()
+    if previous['ts'] > boundary or not previous['projected'] or previous['conflict']:
+        return False
+    rows.reverse()
+    for row, (key, delta, start, end) in zip(rows, pairs, strict=True):
+        if row['id'] != key or row['existing'] is not None or row['conflict']:
+            return False
+        if not start < row['ts'] <= end or tuple(json.loads(row['usage'])) != delta:
+            return False
+    for row in rows:
+        _project_event(store, c, row, row['project'])
+    return True
+
+
 def project_tail(store, c, session, keys):
     """Append only a continuous native response sequence with no legacy overlap.
 

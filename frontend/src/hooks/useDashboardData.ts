@@ -133,10 +133,11 @@ export function useDashboardData(view: ViewId, query: UsageQueryState, tab: Usag
     };
   }, []);
 
-  const fetchLimits = useCallback(async (signal?: AbortSignal, includeHistory = true) => {
-    const endpoint = includeHistory ? '/api/limits' : '/api/limits?history=0';
-    const data = await api<LimitsResponse>(endpoint, undefined, signal ? { signal } : {});
-    if (signal?.aborted) return;
+  const fetchLimits = useCallback(async (signal: AbortSignal, currentView: ViewId) => {
+    const endpoint = currentView === 'overview' ? '/api/limits?summary=1'
+      : currentView === 'quota' ? '/api/limits' : '/api/limits?history=0';
+    const data = await api<LimitsResponse>(endpoint, undefined, { signal });
+    if (signal.aborted) return;
     setClaudeAccounts(data.claude_accounts);
     setAntigravityAccounts(data.antigravity_accounts);
     limitsLoadedRef.current = true;
@@ -213,7 +214,7 @@ export function useDashboardData(view: ViewId, query: UsageQueryState, tab: Usag
       }
       if (view === 'usage' && !only) tasks.push(fetchUsage(signal));
       if (view !== 'usage' || !limitsLoadedRef.current || only === 'limits') {
-        run('limits', () => fetchLimits(signal, view === 'quota'));
+        run('limits', () => fetchLimits(signal, view));
       }
       if (view === 'reports' || (view === 'usage' && tab === 'efficiency')) {
         run('reports', async () => {
@@ -290,8 +291,12 @@ export function useDashboardData(view: ViewId, query: UsageQueryState, tab: Usag
         );
         if (signal.aborted) return;
         const requestId = response?.request_id;
+        const accepted = response?.accepted && Number.isSafeInteger(requestId) && requestId > 0;
+        if (accepted) {
+          dispatch({ type: 'patch', patch: { notice: '갱신 요청을 접수했습니다. 수집 결과를 기다리는 중입니다.' } });
+        }
         const message =
-          Number.isSafeInteger(requestId) && requestId > 0
+          accepted
             ? await waitForRefresh(requestId, signal, () => {
                 reload();
                 dispatch({ type: 'patch', patch: { notice: '기본 갱신 처리 · 후속 조회 중입니다.' } });

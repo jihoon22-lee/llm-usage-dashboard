@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as apiMod from '../lib/api';
+import { RecordStatus } from '../components/RecordStatus';
+import { ResetSchedule } from '../views/quota/ResetSchedule';
 import { DiagnosticsView } from '../views/DiagnosticsView';
 import { OverviewView } from '../views/OverviewView';
 import { QuotaView } from '../views/QuotaView';
@@ -21,6 +23,30 @@ vi.mock('../lib/api', () => ({
   clearStatisticsCache: vi.fn(),
   setCsrfToken: vi.fn(),
 }));
+
+describe('Collection and quota labels', () => {
+  it('distinguishes collection progress from warnings without concealing verification gaps', () => {
+    const health = { status: 'collecting', last_success: NOW_SEC, checked: NOW_SEC, verification: 'partial', verified_at: null };
+    const { rerender } = render(<RecordStatus health={health} empty={false} />);
+    expect(screen.getByText('수집 중')).toHaveClass('badge-neutral');
+    expect(screen.queryByText('기록 확인 필요')).toBeNull();
+    expect(screen.getByText('원본 일부만 대조')).toBeVisible();
+    rerender(<RecordStatus health={{ ...health, status: 'new', last_success: null }} empty />);
+    expect(screen.getByText('첫 수집 대기')).toHaveClass('badge-neutral');
+    rerender(<RecordStatus health={{ ...health, status: 'error' }} empty />);
+    expect(screen.getByText('기록 확인 필요')).toHaveClass('badge-mid');
+  });
+
+  it('does not display an old or missing observation as available in the reset schedule', () => {
+    const row = { ...makeLimits().limits[0]!, status: 'fresh', remaining: 80 };
+    const { rerender } = render(<ResetSchedule upcomingResets={[{ row: { ...row, status: 'stale' }, sec: 300 }]} low={20} />);
+    expect(screen.getByText(/이전 값 80/)).toHaveClass('badge-neutral');
+    rerender(<ResetSchedule upcomingResets={[{ row: { ...row, status: 'unavailable', remaining: null }, sec: 300 }]} low={20} />);
+    expect(screen.getByText('미확인')).toHaveClass('badge-neutral');
+    rerender(<ResetSchedule upcomingResets={[{ row, sec: 300 }]} low={20} />);
+    expect(screen.getByText(/^80/)).toHaveClass('badge-ok');
+  });
+});
 
 describe('OverviewView', () => {
   const noop = vi.fn();

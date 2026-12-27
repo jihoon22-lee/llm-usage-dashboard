@@ -23,6 +23,13 @@ def overview(page):
     page.get_by_role('button', name='한도 다시 조회').click()
     expect(page.get_by_text('실시간 구독 한도 요약')).to_be_visible()
     assert calls.count(URL + 'api/overview') == 1
+    assert [u for u in calls if '/api/limits' in u] == [URL + 'api/limits?summary=1'] * 2
+    with page.expect_response(URL + 'api/limits') as full:
+        page.get_by_role('button', name='한도 상세 보기').click()
+    assert full.value.json()['history_days'] == 1
+    expect(page.locator('#view-quota #limits')).to_be_visible()
+    page.locator('#tab-overview').click()
+    expect(page.locator('#view-overview article').first).to_be_visible()
     page.get_by_text('개요 편집', exact=True).click()
     page.get_by_role('button', name='이번 주 위로').click()
     page.get_by_role('checkbox', name='최근 30일', exact=True).uncheck()

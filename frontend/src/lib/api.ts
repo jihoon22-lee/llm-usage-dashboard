@@ -20,6 +20,7 @@ let csrfToken = '';
 const savedAt = new WeakMap<object, number>();
 let offlineCacheReady: Promise<Cache> | null = null;
 let offlineCacheEpoch = 0;
+const writes = new Map<string, Promise<void>>();
 
 /** The oldest cached response still rendered by this view, in milliseconds. */
 export function getOfflineSince(...responses: (object | null | undefined)[]): number {
@@ -56,18 +57,31 @@ async function statisticsCache(): Promise<Cache> {
   return offlineCacheReady;
 }
 
-async function keepCopy(path: string, data: unknown): Promise<void> {
-  if (typeof caches === 'undefined') return;
-  const epoch = offlineCacheEpoch;
+// Disk access must not delay live statistics. Serialize writes to the same URL
+// so a slow first copy cannot replace a more recent response.
+function queueCopy(path: string, data: unknown, epoch: number) {
+  if (typeof caches === 'undefined' || epoch !== offlineCacheEpoch) return;
+  const saved = Date.now();
+  const previous = writes.get(path) ?? Promise.resolve();
+  const current = previous.then(() => keepCopy(path, data, saved, epoch));
+  writes.set(path, current);
+  void current.finally(() => {
+    if (writes.get(path) === current) writes.delete(path);
+  });
+}
+
+async function keepCopy(path: string, data: unknown, saved: number, epoch: number): Promise<void> {
+  if (epoch !== offlineCacheEpoch) return;
   try {
     const cache = await statisticsCache();
     if (!cacheablePath(path) || epoch !== offlineCacheEpoch) return;
     await cache.put(
       path,
-      new Response(JSON.stringify({ saved: Date.now(), data }), {
+      new Response(JSON.stringify({ saved, data }), {
         headers: { 'Content-Type': 'application/json' },
       })
     );
+    if (epoch !== offlineCacheEpoch) return;
     const keys = await cache.keys();
     for (const key of keys.slice(0, Math.max(0, keys.length - OFFLINE_KEEP))) {
       await cache.delete(key);
@@ -91,6 +105,7 @@ async function lastCopy<T>(path: string): Promise<{ saved: number; data: T } | n
 
 export async function clearStatisticsCache(): Promise<void> {
   offlineCacheEpoch++;
+  writes.clear();
   if (offlineCacheReady) await offlineCacheReady.catch(() => {});
   if (typeof caches !== 'undefined') {
     await caches.delete(OFFLINE_CACHE);
@@ -122,6 +137,7 @@ export async function api<T>(
 ): Promise<T> {
   const deadline = options.deadline ?? Date.now() + (options.timeout ?? 30000);
   const external = options.signal;
+  const epoch = offlineCacheEpoch;
   if (external?.aborted) throw external.reason;
 
   const isWrite = body !== undefined || (options.method && options.method !== 'GET');
@@ -194,8 +210,7 @@ export async function api<T>(
 
   if (response.ok && !isWrite && cacheablePath(path)) {
     if (external?.aborted) throw external.reason;
-    await keepCopy(path, data);
-    if (external?.aborted) throw external.reason;
+    queueCopy(path, data, epoch);
   }
   if (response.status === 403 && isWrite && !retried) {
     csrfToken = '';

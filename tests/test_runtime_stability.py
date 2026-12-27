@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -138,10 +139,18 @@ class IsolatedCheckTests(unittest.TestCase):
 
     def test_the_loop_records_a_stopped_check(self):
         clock = [200000.0]
+        checking = threading.Event()
         with self.store.connect() as c:
             self.store.save_state(c, 'normalized_version', 4)
 
+        def fail_check(*args, **kwargs):
+            checking.set()
+            raise ReconcileFailed('TimeoutError')
+
         def sleep(_):
+            # The backup shares the worker. Stop only once verification has
+            # started, otherwise shutdown can legitimately cancel the queued job.
+            self.assertTrue(checking.wait(5), 'verification did not start')
             raise StopIteration
 
         with (
@@ -151,7 +160,7 @@ class IsolatedCheckTests(unittest.TestCase):
             patch('llm_usage.collect.collect_local'),
             patch('llm_usage.collect.faulthandler.enable'),
             patch('llm_usage.backup.backup_now', return_value=dict(ts=clock[0], ok=True)),
-            patch('llm_usage.reconcile_job.run_reconcile', side_effect=ReconcileFailed('TimeoutError')),
+            patch('llm_usage.reconcile_job.run_reconcile', side_effect=fail_check),
             patch('llm_usage.collect.time.time', side_effect=lambda: clock[0]),
             patch('llm_usage.collect.time.sleep', side_effect=sleep),
         ):

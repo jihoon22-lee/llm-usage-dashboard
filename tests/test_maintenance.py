@@ -211,6 +211,34 @@ class MaintenanceTests(unittest.TestCase):
         with self.store.connect() as c:
             self.assertEqual(self.store.state(c, 'verify'), old)
 
+    def test_completed_manual_backup_is_not_scheduled_again_from_an_old_request_id(self):
+        release = threading.Event()
+
+        def backup(*args, **kwargs):
+            if not release.wait(5):
+                raise TimeoutError
+            return dict(ts=200001, ok=True)
+
+        with self.store.connect() as c:
+            self.store.save_state(c, 'backup_request_id', 1)
+        with (
+            patch('llm_usage.maintenance.run_backup', side_effect=backup) as run,
+            patch('llm_usage.maintenance.prune_stale_file_state'),
+            DailyJobs(self.store, self.cfg, lambda *_: False) as jobs,
+        ):
+            try:
+                jobs.tick(200000, self.cfg)
+                self.assertIn('backup', jobs.pending)
+            finally:
+                release.set()
+            jobs.pending['backup'].result(timeout=5)
+            jobs.tick(200001, self.cfg)
+            self.assertNotIn('backup', jobs.pending)
+            jobs.tick(200002, self.cfg)
+            run.assert_called_once()
+            with self.store.connect() as c:
+                self.assertEqual(self.store.state(c, 'backup_completed_id'), 1)
+
     def test_manual_backup_queues_async_202_when_collector_holds_lock_and_daily_jobs_completes_it(self):
         import fcntl
         import os

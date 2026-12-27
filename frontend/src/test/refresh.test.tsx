@@ -117,6 +117,7 @@ describe('dashboard refresh lifecycle', () => {
     const fetch = vi.fn((path: string, _init: RequestInit) => {
       switch (path) {
         case '/api/limits':
+        case '/api/limits?summary=1':
         case '/api/limits?history=0': return reply(makeLimits());
         case '/api/overview': return reply(makeOverview());
         case '/api/bootstrap': return reply({ csrf: 'fixture', refresh_seconds: 45 });
@@ -139,6 +140,9 @@ describe('dashboard refresh lifecycle', () => {
     const { result, fetch } = dashboard(() => reply({ accepted: true, request_id: 8 }), poll);
     await tick();
     act(() => { void result.current.handleManualRefresh(['codex']); });
+    await tick();
+    expect(result.current.state.notice).toContain('갱신 요청을 접수');
+    expect(result.current.state.loads).toBe(1);
     await tick(1200);
     expect(result.current.state).toMatchObject({ loads: 2, refreshing: true });
     expect(result.current.state.notice).toContain('후속 조회 중');

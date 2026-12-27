@@ -281,12 +281,16 @@ class LimitsMixin:
             detail=USER_ENDED_DETAIL if user_ended else src.get('detail', ''),
             last_attempt=src.get('checked'),
         )
+        row['window'] = None
+        row['window_seconds'] = window_seconds(row['bucket'])
+        if history is None:
+            # The overview needs current observations and blocking, never inferred activity.
+            row.update(history=[], history_source=None, trends=[], decreases=[], events=None)
+            return
         row_hist = [] if previous_account else history.get((row['route'], row['bucket']), [])
         row['trends'] = quota_trends(row_hist, now, row['status'])
         row['decreases'] = quota_decreases(row_hist, now)
         row['history_source'] = row_hist[-1]['source'] if row_hist else None
-        row['window'] = None
-        row['window_seconds'] = window_seconds(row['bucket'])
         row['history'] = [{k: p[k] for k in HISTORY_FIELDS} for p in row_hist] if include_history else []
 
     @staticmethod
@@ -394,10 +398,17 @@ class LimitsMixin:
             )
 
     def limits(
-        self, now: Any = None, ended: Any = None, names: Any = None, *, include_history: bool = True
+        self,
+        now: Any = None,
+        ended: Any = None,
+        names: Any = None,
+        *,
+        include_history: bool = True,
+        summary: bool = False,
     ) -> dict[str, Any]:
         """Quota rows; `ended` holds the subscriptions the user marked as ended and
-        `names` the user's names for Claude accounts."""
+        `names` the user's names for Claude accounts. Summary skips historical work entirely,
+        while include_history=False only suppresses the raw observation arrays."""
         from ..insights import attach_scopes, quota_history
         from ..resources import inventory
         from ..store_ops import live_sources
@@ -428,11 +439,15 @@ class LimitsMixin:
             policies = {route: self.state(c, 'quota_policy:' + route, {}) for route in routes}
             snapshots = {route: self.state(c, 'quota_snapshot:' + route, {}) for route in routes}
             resources = inventory(c, now, sources, ended=ended)
-            history = quota_history(
-                c,
-                now,
-                selected_sources={(r['route'], r['bucket']): r['source'] for r in rows},
-                since_by_route={route: a['since'] for route, a in accounts.items()},
+            history = (
+                None
+                if summary
+                else quota_history(
+                    c,
+                    now,
+                    selected_sources={(r['route'], r['bucket']): r['source'] for r in rows},
+                    since_by_route={route: a['since'] for route, a in accounts.items()},
+                )
             )
             labels = {}
             if any(a['route'] != 'claude-code' for a in claude):
@@ -459,7 +474,8 @@ class LimitsMixin:
                     include_history=include_history,
                 )
             self._attach_blocking_and_notes(rows)
-            self._attach_window_usage(c, rows, now, accounts)
+            if not summary:
+                self._attach_window_usage(c, rows, now, accounts)
             public_sources = live_sources(self, c, now)
             collected_at = self.state(c, 'last_local')
         attach_scopes(rows)
@@ -468,7 +484,7 @@ class LimitsMixin:
             sources=public_sources,
             collected_at=collected_at,
             now=now,
-            history_days=1,
+            history_days=0 if summary else 1,
             claude_accounts=claude,
             antigravity_accounts=antigravity,
             resources=resources,

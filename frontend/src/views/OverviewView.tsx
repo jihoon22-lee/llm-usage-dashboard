@@ -72,7 +72,8 @@ export function OverviewView({
     return (
       <section id="view-overview" data-view="overview" className="space-y-4">
         {!failed && (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div role="status" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <span className="sr-only">개요 통계를 불러오는 중입니다.</span>
             {[0, 1, 2].map((i) => (
               <div key={i} className="card h-32 animate-pulse bg-[var(--surface-2)]" />
             ))}

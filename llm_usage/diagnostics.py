@@ -12,38 +12,12 @@ from typing import Any
 
 from .backup import backup_now, list_backups, save_result
 from .db.migrations import current_version
+from .refresh import AVAILABLE_REFRESH_TARGETS, latest, validate_refresh_targets as validate_refresh_targets
 
-AVAILABLE_REFRESH_TARGETS = (
-    'all',
-    'local',
-    'claude-code',
-    'codex',
-    'antigravity',
-    'devin',
-    'opencode-go',
-)
 MANUAL_BACKUP_COOLDOWN_SECONDS = 30
 _backup_lock = threading.Lock()
 _counts_lock = threading.Lock()
 _counts_cache: dict[str, tuple[tuple[Any, ...], dict[str, int]]] = {}
-
-
-def validate_refresh_targets(raw: Any) -> list[str] | None:
-    """Validate optional refresh targets list; returns normalized list or None (= all)."""
-    if raw is None:
-        return None
-    if not isinstance(raw, list) or not raw or len(raw) > len(AVAILABLE_REFRESH_TARGETS):
-        raise ValueError('갱신 대상 목록을 확인하세요.')
-    valid = set(AVAILABLE_REFRESH_TARGETS)
-    cleaned: list[str] = []
-    for item in raw:
-        if not isinstance(item, str) or item not in valid:
-            raise ValueError('알 수 없는 갱신 대상입니다.')
-        if item not in cleaned:
-            cleaned.append(item)
-    if 'all' in cleaned:
-        return None
-    return cleaned
 
 
 def _file_size(path: str | Path) -> int:
@@ -125,12 +99,13 @@ def system_diagnostics(store: Any) -> dict[str, Any]:
         counts = _table_counts(store, c)
         latest_backup = store.state(c, 'backup', {})
         hook_row = c.execute("SELECT status, detail, checked FROM sources WHERE name='hook-scripts'").fetchone()
+        req = latest(store, c)
         refresh = dict(
-            requested=store.state(c, 'refresh_requested', 0),
+            requested=req.requested,
             completed=store.state(c, 'refresh_completed', 0),
-            request_id=store.state(c, 'refresh_request_id', 0),
+            request_id=req.request_id,
             completed_id=store.state(c, 'refresh_completed_id', 0),
-            pending_targets=store.state(c, 'refresh_targets'),
+            pending_targets=req.targets,
             follow_up=store.state(c, 'refresh_follow_up'),
         )
         manual_backup_at = store.state(c, 'manual_backup_at', 0)

@@ -7,6 +7,27 @@ import time
 from .schema import DETAILS, METRICS, NAMED_EFFORT_ROUTES, TOKENS, clean_label, identity, model_effort
 
 
+# Reconciliation depends on links and attribution as well as the event totals.
+# Keep the existing event generation separate so cloud polls do not evict raw aggregates.
+_REVISION_INPUTS = {
+    'events': ('usage_rev', 'event_revision'),
+    'usage_links': ('links_rev', 'supplement_revision'),
+    'usage_evidence': ('evidence_rev', 'supplement_revision'),
+    'account_token_buckets': ('buckets_rev', 'supplement_revision'),
+    'codex_creator_accounts': ('creators_rev', 'supplement_revision'),
+}
+_REVISION_TRIGGERS = {
+    f'{prefix}_{action}': (table, action, key)
+    for table, (prefix, key) in _REVISION_INPUTS.items()
+    for action in ('insert', 'delete', 'update')
+}
+
+
+def revisions_ready(c: Any) -> bool:
+    active = {row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+    return _REVISION_TRIGGERS.keys() <= active
+
+
 class EventsMixin:
     if TYPE_CHECKING:
         INIT_TIMEOUT: float
@@ -26,19 +47,17 @@ class EventsMixin:
         and direct SQL corrections. Heartbeats and read-only scans never change it.
         """
         with self.connect(timeout=self.INIT_TIMEOUT) as c:
-            if (
-                c.execute(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('usage_rev_insert','usage_rev_delete','usage_rev_update')"
-                ).fetchone()[0]
-                == 3
-            ):
+            if revisions_ready(c):
                 return
             c.execute('BEGIN IMMEDIATE')
-            for action in ('insert', 'delete', 'update'):
-                c.execute(f"""CREATE TRIGGER IF NOT EXISTS usage_rev_{action} AFTER {action} ON events BEGIN
-                   INSERT INTO state(key,data) VALUES ('event_revision','1')
+            for name, (table, action, key) in _REVISION_TRIGGERS.items():
+                c.execute(f"""CREATE TRIGGER IF NOT EXISTS {name} AFTER {action} ON {table} BEGIN
+                   INSERT INTO state(key,data) VALUES ('{key}','1')
                    ON CONFLICT(key) DO UPDATE SET data=CAST(CAST(state.data AS INTEGER)+1 AS TEXT);
                 END""")
+            # Reinstalling a missing trigger (e.g. after table compaction) starts
+            # a new generation even if the counters did not move in the meantime.
+            self.save_state(c, 'supplement_revision', (self.state(c, 'supplement_revision') or 0) + 1)
 
     def _ensure_rollup(self) -> None:
         """Hourly sums of events, kept by triggers so every write path (upserts, codex
@@ -219,6 +238,8 @@ class EventsMixin:
         with self.connect(timeout=self.INIT_TIMEOUT) as c:
             compacted = compact_key_tables(c)
             deduped = dedup_limit_history(c)
+        if compacted:
+            self._ensure_event_revision()
         return dict(compacted=compacted, deduped=deduped)
 
     def rebuild_rollup(self) -> None:

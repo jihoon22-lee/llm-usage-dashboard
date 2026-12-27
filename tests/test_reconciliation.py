@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from llm_usage.store import Store, stamp
 from llm_usage.reconciliation import snapshot, link, supplements, total
@@ -51,6 +52,94 @@ class ReconciliationTests(unittest.TestCase):
 
     def usage(self, **kw):
         return self.store.usage(now=self.now, **kw)
+
+    def test_cache_tracks_committed_evidence_and_links_without_heartbeat_churn(self):
+        from llm_usage import reconciliation
+
+        self.evidence()
+        self.event()
+
+        def read():
+            with self.store.read_snapshot() as c:
+                return supplements(c)[0]
+
+        with patch.object(reconciliation, '_compute_supplements', wraps=reconciliation._compute_supplements) as work:
+            first = read()
+            self.assertEqual(first[0]['tokens'], 80)
+            first[0]['parts']['output'] = -1
+            self.evidence()
+            with self.store.connect() as c:
+                self.store.save_state(c, 'last_local', self.now)
+                self.store.save_state(c, 'collector', dict(status='idle', checked=self.now))
+                c.execute("DELETE FROM usage_links")
+                self.assertEqual(supplements(c)[0][0]['tokens'], 100)
+                c.rollback()
+            self.assertEqual(read()[0]['parts']['output'], 80)
+            self.assertEqual(work.call_count, 2)
+            with self.store.connect() as c:
+                c.execute("DELETE FROM usage_links")
+            self.assertEqual(read()[0]['tokens'], 100)
+            with self.store.connect() as c:
+                link(c, 'claude:s', 'a', 'local')
+                c.execute("UPDATE usage_evidence SET project='moved'")
+            self.assertEqual(read()[0]['project'], 'moved')
+            with self.store.connect() as c:
+                c.execute("UPDATE usage_evidence SET model='different'")
+            self.assertEqual(read()[0]['tokens'], 100)
+            with self.store.connect() as c:
+                c.execute("UPDATE usage_evidence SET account_key='workspace'")
+                self.store.save_state(c, 'claude_cloud_account:workspace', 'claude-code:one')
+            self.assertEqual(read()[0]['account'], 'claude-code:one')
+            with self.store.connect() as c:
+                self.store.save_state(c, 'claude_cloud_account:workspace', 'claude-code:two')
+            self.assertEqual(read()[0]['account'], 'claude-code:two')
+            self.assertEqual(work.call_count, 7)
+
+    def test_concurrent_evidence_readers_share_work_and_errors_do_not_poison_cache(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from llm_usage import reconciliation
+
+        self.evidence()
+        self.event()
+
+        def read():
+            with self.store.read_snapshot() as c:
+                return supplements(c)[0][0]['tokens']
+
+        key = reconciliation._supplements_cache_key
+        gate = Barrier(3, timeout=15)
+
+        def simultaneous(c):
+            k = key(c)
+            gate.wait()
+            return k
+
+        with patch.object(reconciliation, '_compute_supplements', side_effect=RuntimeError('reader failed')):
+            with self.assertRaises(RuntimeError):
+                read()
+        with (
+            patch.object(reconciliation, '_supplements_cache_key', side_effect=simultaneous),
+            patch.object(reconciliation, '_compute_supplements', wraps=reconciliation._compute_supplements) as work,
+            ThreadPoolExecutor(max_workers=3) as pool,
+        ):
+            futures = [pool.submit(read) for _ in range(3)]
+            self.assertEqual([item.result(timeout=15) for item in futures], [80, 80, 80])
+            self.assertEqual(work.call_count, 1)
+
+    def test_legacy_writer_and_missing_trigger_never_reuse_prior_evidence(self):
+        self.event()
+        self.evidence()
+        self.assertEqual(self.usage(period='today')['reconciliation']['supplemental_tokens'], 80)
+        with self.store.connect() as c:
+            c.execute("DROP TRIGGER links_rev_delete")
+            c.execute("DELETE FROM usage_links")
+        self.assertEqual(self.usage(period='today')['reconciliation']['supplemental_tokens'], 100)
+        self.store = Store(self.store.path)
+        self.assertEqual(self.usage(period='today')['reconciliation']['supplemental_tokens'], 100)
+        with self.store.connect() as c:
+            link(c, 'claude:s', 'a', 'local')
+        self.assertEqual(self.usage(period='today')['reconciliation']['supplemental_tokens'], 80)
 
     def test_late_records_shrink_supplement_and_do_not_mutate_cached_body(self):
         self.event()

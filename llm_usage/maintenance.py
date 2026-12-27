@@ -113,6 +113,8 @@ class DailyJobs:
                 prune_stale_file_state(self.store, current_settings)
 
     def tick(self, now: float, current_settings: dict[str, Any]) -> None:
+        # Publish completed requests before deciding which IDs are still pending.
+        self._finish(current_settings)
         manual_backup_id = 0
         compact_needed = False
         with self.store.connect() as c:
@@ -128,7 +130,6 @@ class DailyJobs:
                 compact_needed = storage_compaction_pending(c)
                 if not compact_needed:
                     self._compact_done = True
-        self._finish(current_settings)
         launched = []
         if manual_backup_id and 'backup' not in self.pending:
             self._backup_request_id = manual_backup_id

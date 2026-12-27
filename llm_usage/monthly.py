@@ -266,11 +266,11 @@ def ensure_months(
     return [m.strftime('%Y-%m') for m in reversed(due)]
 
 
-def recent(store: Any, limit: Any = KEEP) -> Any:
-    with store.connect() as c:
+def recent(store: Any, limit: Any = KEEP, *, connection: Any = None) -> Any:
+    with store.read_snapshot(connection) as c:
         return [
             store.state(c, r[0])
             for r in c.execute(
-                "SELECT key FROM state WHERE key LIKE 'month:%' ORDER BY key DESC LIMIT ?", (limit,)
+                "SELECT key FROM state WHERE key GLOB 'month:*' ORDER BY key DESC LIMIT ?", (limit,)
             ).fetchall()
         ]

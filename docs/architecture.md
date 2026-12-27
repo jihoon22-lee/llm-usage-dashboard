@@ -26,6 +26,8 @@ flowchart LR
 
 개요와 진행 중인 리포트는 사용량과 같은 기간 집계와 수집원 상태를 읽습니다. 사용량 화면에서만 쓰는 월별 프로젝트 예산, 계정 차이와 급증 진단은 생략합니다. 이 선택은 캐시된 기간 집계에 영향을 주지 않습니다.
 
+개요는 오늘·이번 주·최근 30일·이번 달 집계와 수집 상태, 저장된 리포트를 같은 SQLite 읽기 트랜잭션에서 가져옵니다. 보완량을 계산할 때는 필요한 기간과 겹친 누계의 이전 관측까지 유지합니다. 최초 수신 범위와 계정별 중복 판단에는 이전 기록도 사용합니다. 이벤트·연결·누계·계정 귀속 변경을 추적하는 트리거가 있을 때, 같은 DB와 같은 변경 버전·조회 범위의 읽기 요청은 보완량 계산을 공유합니다. 수집기의 상태 시각만 바뀌면 보완량은 재사용하고 최신 수집 상태는 다시 읽습니다.
+
 `/api/collection`과 `/api/diagnostics/system`의 갱신 정보에서 `completed_id`는 기본 처리를 마친 요청을 가리킵니다. `follow_up`은 해당 요청의 ID, 상태, 시작·종료 시각입니다. 로컬 처리만 한 경우에는 `null`입니다. 클라우드·스레드 등 후속 조회는 대기·실행 중(`pending`), 종료(`completed`), 일부 확인 필요(`partial`), 실패(`failed`), 수집기 재시작으로 중단(`interrupted`)을 구분합니다. 조회 종료 표시는 모든 제공사에서 새 값을 받았다는 보장이 없습니다. 실제 수신 결과는 수집원별 상태와 관측 시각에서 확인합니다.
 
 ### 요청과 합계
@@ -226,7 +228,7 @@ Serve는 0700 폴더의 socket으로 연결하며 Funnel을 거부합니다. 공
 
 설정 API `GET /api/config`의 `subscription_routes`는 지원 서비스·관측 route·등록된 Claude 및 Antigravity 계정·구독료 설정 route를 중복 없이 합친 문자열 배열입니다. 기본 홈 없이 식별된 별도 계정 하나도 포함합니다. 구독료 미설정과 편집 가능한 서비스 목록을 분리하며 기존 저장 API는 유지합니다.
 
-`GET /api/limits`는 한도·resources·quota_policies와 관측 이력을 제공합니다(`?history=0`을 넘기면 `trends`·`decreases`·`events`는 유지하고 `history` 배열만 비워 비한도 탭 전송량을 줄입니다). 한도 행의 `baseline`은 균등 사용 비교이며 없으면 `null`입니다. 0.4.0부터 planning 응답을 제공하지 않으며 이전 route/model/hours/pace/today_hours/week_hours 쿼리는 무시합니다. GET은 제공사 수집을 강제로 실행하지 않습니다.
+`GET /api/limits`는 한도·resources·quota_policies와 관측 이력을 제공합니다(`?history=0`을 넘기면 `trends`·`decreases`·`events`는 유지하고 `history` 배열만 비워 전송량을 줄입니다). 개요의 `?summary=1`은 현재 관측·이전 값 여부·차단 사유·자원을 유지하고 이력 계산을 생략합니다. `history_days`는 0, `history`·`trends`·`decreases`는 빈 배열, `history_source`·`window`·`events`는 `null`로 보냅니다. 한도 행의 `baseline`은 균등 사용 비교이며 없으면 `null`입니다. 0.4.0부터 planning 응답을 제공하지 않으며 이전 route/model/hours/pace/today_hours/week_hours 쿼리는 무시합니다. GET은 제공사 수집을 강제로 실행하지 않습니다.
 
 `GET /api/usage?period=1h`는 서버 기준 최근 60분을 원본 events에서 집계합니다. 응답의 period, start, end_exclusive로 범위를 확인할 수 있습니다. 선택적인 as_of(Unix 초)는 이 기간에서만 허용하며 과거의 동일 종료 시각으로 상세를 조회하는 데 사용합니다. 미래·비유한 값은 400입니다. 브라우저는 사용량 응답의 종료 시각을 1시간 시뮬레이션의 `as_of`로 전달합니다. 초 단위 종료 시각이 캐시 키에 포함돼 수집이 없더라도 구간이 이동합니다. 다른 기간은 기존 달력 경계와 롤업을 유지합니다.
 
